@@ -5,11 +5,11 @@
 export const TICK_RATE = 30;
 export const DT = 1 / TICK_RATE;
 
-/** 天台擂台半径（米） */
-export const ARENA_R = 5.4;
-/** 击退冲量超过该值时，破栏击落对手 */
-export const RINGOUT_KB = 11.5;
-export const MATCH_TIME = 60;
+/** 天台擂台半径（米）—— 扩大至 8.2m（面积 2.3 倍），走位与拉扯更充裕 */
+export const ARENA_R = 8.2;
+/** 击退冲量超过该值且贴近边缘时，破栏击落对手 */
+export const RINGOUT_KB = 13.5;
+export const MATCH_TIME = 90;
 export const LIVES = 2;
 export const GRAVITY = -26;
 export const RESPAWN_DELAY = 2.2;

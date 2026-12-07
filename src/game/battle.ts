@@ -20,6 +20,11 @@ const shortAngle = (a: number) => Math.atan2(Math.sin(a), Math.cos(a));
 export interface BattleCallbacks {
   onEnd: (winner: string | null, snap: Snapshot) => void;
   onToast: (msg: string) => void;
+  onExit: () => void;
+  getSound: () => boolean;
+  getHaptics: () => boolean;
+  onToggleSound: () => void;
+  onToggleHaptics: () => void;
   haptics: boolean;
 }
 
@@ -107,7 +112,13 @@ export class Battle {
     this.scene.add(this.arena.group);
     this.scene.add(this.fx.group);
 
-    this.hud = new Hud(hudHost, fxHost);
+    this.hud = new Hud(hudHost, fxHost, {
+      onExit: cb.onExit,
+      getSound: cb.getSound,
+      getHaptics: cb.getHaptics,
+      onToggleSound: cb.onToggleSound,
+      onToggleHaptics: cb.onToggleHaptics,
+    });
     this.hud.setRoster(roster, localId);
 
     this.buildViews();
@@ -646,12 +657,11 @@ export class Battle {
         spread = Math.max(spread, Math.hypot(list[i].x - list[j].x, list[i].z - list[j].z));
       }
     }
-    const dist = Math.min(9.4, Math.max(5.5, 5.4 + spread * 0.46));
-    // 拉远时额外抬高机位：3 人乱斗站位更散，否则擂台近端会被画面底边切掉
-    const height = 2.3 + dist * 0.26 + Math.max(0, dist - 6.4) * 0.34;
-    // 轻微右偏：给右下技能盘留出空间，但不要把人推到画面左三分之一
-    const mx = cx * 0.94 + 0.26;
-    const mz = cz * 0.94;
+    const dist = Math.min(13.8, Math.max(7.2, 6.8 + spread * 0.56));
+    // 扩大场地后同步抬高与拉远机位，保证大擂台和 3 人乱斗视角清晰开阔
+    const height = 3.2 + dist * 0.3 + Math.max(0, dist - 8.2) * 0.34;
+    const mx = cx * 0.92 + 0.25;
+    const mz = cz * 0.92;
     this.camCtl.update(dt, { x: mx, z: mz, dist, height, look: 1.05 }, this.shake, this.latest);
   }
 

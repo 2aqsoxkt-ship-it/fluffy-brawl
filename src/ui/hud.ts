@@ -22,6 +22,14 @@ interface FloatItem {
   vy: number;
 }
 
+export interface HudMenuCallbacks {
+  onExit: () => void;
+  getSound: () => boolean;
+  getHaptics: () => boolean;
+  onToggleSound: () => void;
+  onToggleHaptics: () => void;
+}
+
 export class Hud {
   root: HTMLDivElement;
   private fxHost: HTMLElement;
@@ -45,17 +53,26 @@ export class Hud {
   private cineTimer = 0;
   private pingEl: HTMLSpanElement;
   private maxHp = new Map<string, number>();
+  private modalEl: HTMLDivElement;
+  private menuCb?: HudMenuCallbacks;
 
-  constructor(host: HTMLElement, fxHost: HTMLElement) {
+  constructor(host: HTMLElement, fxHost: HTMLElement, menuCb?: HudMenuCallbacks) {
     this.fxHost = fxHost;
+    this.menuCb = menuCb;
     this.root = document.createElement('div');
     this.root.className = 'hud';
     this.root.innerHTML = `
       <div class="hud-top">
         <div class="side left"></div>
-        <div class="timer">
-          <div class="timer-ring"><span class="tval">60</span></div>
-          <div class="round-label">ROOFTOP · 2 LIVES</div>
+        <div class="center-col">
+          <div class="timer">
+            <div class="timer-ring"><span class="tval">90</span></div>
+            <div class="round-label">ROOFTOP · 2 LIVES</div>
+          </div>
+          <div class="hud-actions">
+            <button class="hbtn" data-a="settings" title="设置">⚙ 设置</button>
+            <button class="hbtn danger" data-a="exit" title="退出对局">✕ 退出</button>
+          </div>
         </div>
         <div class="side right"></div>
       </div>
@@ -69,6 +86,7 @@ export class Hud {
         <div class="cine-bar bottom"></div>
       </div>
       <div class="ping-badge"><i></i><span>--</span></div>
+      <div class="hud-modal hidden"></div>
     `;
     host.appendChild(this.root);
 
@@ -85,7 +103,77 @@ export class Hud {
     this.cineEl = this.root.querySelector('.cine')!;
     this.cineName = this.root.querySelector('.cine-name')!;
     this.pingEl = this.root.querySelector('.ping-badge span')!;
+    this.modalEl = this.root.querySelector('.hud-modal')!;
     void this.top;
+
+    this.root.querySelector('[data-a="settings"]')?.addEventListener('click', () => this.openSettings());
+    this.root.querySelector('[data-a="exit"]')?.addEventListener('click', () => this.openExitConfirm());
+  }
+
+  private openSettings() {
+    if (!this.menuCb) return;
+    const render = () => {
+      const sound = this.menuCb!.getSound();
+      const haptics = this.menuCb!.getHaptics();
+      this.modalEl.innerHTML = `
+        <div class="hud-card">
+          <h4>对局设置</h4>
+          <div class="hud-row">
+            <span>战斗音效</span>
+            <button class="hm-pill ${sound ? 'on' : ''}" data-m="sound">${sound ? '已开启' : '已关闭'}</button>
+          </div>
+          <div class="hud-row">
+            <span>受击震动</span>
+            <button class="hm-pill ${haptics ? 'on' : ''}" data-m="haptics">${haptics ? '已开启' : '已关闭'}</button>
+          </div>
+          <div class="hud-tip">左摇杆移动（推满冲刺） · 右键普攻/技能/闪避/大招<br/>键盘：WASD 移动 · J 普攻 · K/L 技能 · 空格 闪避 · U 大招 · E 换位</div>
+          <div class="hud-btns">
+            <button class="hm-btn danger" data-m="exit">退出本局</button>
+            <button class="hm-btn primary" data-m="close">继续战斗</button>
+          </div>
+        </div>
+      `;
+      this.modalEl.classList.remove('hidden');
+      this.modalEl.querySelector('[data-m="sound"]')?.addEventListener('click', () => {
+        this.menuCb?.onToggleSound();
+        render();
+      });
+      this.modalEl.querySelector('[data-m="haptics"]')?.addEventListener('click', () => {
+        this.menuCb?.onToggleHaptics();
+        render();
+      });
+      this.modalEl.querySelector('[data-m="close"]')?.addEventListener('click', () => this.closeModal());
+      this.modalEl.querySelector('[data-m="exit"]')?.addEventListener('click', () => {
+        this.closeModal();
+        this.menuCb?.onExit();
+      });
+    };
+    render();
+  }
+
+  private openExitConfirm() {
+    if (!this.menuCb) return;
+    this.modalEl.innerHTML = `
+      <div class="hud-card">
+        <h4>退出当前对局？</h4>
+        <div class="hud-tip">退出后将离开当前房间并返回主大厅。</div>
+        <div class="hud-btns">
+          <button class="hm-btn" data-m="close">取消</button>
+          <button class="hm-btn danger" data-m="confirm">确认退出</button>
+        </div>
+      </div>
+    `;
+    this.modalEl.classList.remove('hidden');
+    this.modalEl.querySelector('[data-m="close"]')?.addEventListener('click', () => this.closeModal());
+    this.modalEl.querySelector('[data-m="confirm"]')?.addEventListener('click', () => {
+      this.closeModal();
+      this.menuCb?.onExit();
+    });
+  }
+
+  private closeModal() {
+    this.modalEl.classList.add('hidden');
+    this.modalEl.innerHTML = '';
   }
 
   setRoster(players: PlayerBrief[], localId: string) {

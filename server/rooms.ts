@@ -163,7 +163,7 @@ export class Room {
       mem.latest = null;
       mem.botTemp = null;
       if (mem.bot || !mem.connected) {
-        mem.botTemp = new BotBrain(mem.id, mem.bot ? 1 : 0.85);
+        mem.botTemp = new BotBrain(mem.id, mem.bot ? 0.72 : 0.7);
       }
       if (mem.ws) {
         send(mem.ws, {
@@ -197,14 +197,14 @@ export class Room {
           };
         }
       } else {
-        if (!mem.botTemp) mem.botTemp = new BotBrain(mem.id, mem.bot ? 1 : 0.9);
+        if (!mem.botTemp) mem.botTemp = new BotBrain(mem.id, mem.bot ? 0.72 : 0.7);
         setPlayerInput(m, mem.id, mem.botTemp.update(m));
       }
     }
     const snap = stepMatch(m);
     this.tickCount += 1;
     this.lastSnapshot = snap;
-    if (this.tickCount % 2 === 0) {
+    if (this.tickCount % 2 === 0 || m.phase === 'ended') {
       const payload = { t: 'snap' as const, snap, serverTime: Date.now() };
       for (const mem of this.members) {
         if (mem.ws) send(mem.ws, payload);

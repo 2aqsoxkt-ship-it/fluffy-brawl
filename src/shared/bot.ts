@@ -93,9 +93,9 @@ export class BotBrain {
 
     const foeAttacking = foe.act !== null && foe.action !== 'idle';
     if (foeAttacking && d < 2.9 && this.dodgeCd <= 0) {
-      if (Math.random() < 0.35 * this.difficulty) {
+      if (Math.random() < 0.22 * this.difficulty) {
         input.dodge = true;
-        this.dodgeCd = 22;
+        this.dodgeCd = 34;
         return input;
       }
     }

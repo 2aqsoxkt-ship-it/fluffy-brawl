@@ -91,9 +91,8 @@ function leaveRoom(ctx: SocketCtx) {
   if (!room) return;
   if (ctx.member.bot) return;
   room.members = room.members.filter((m) => m !== ctx.member);
-  ctx.member.ws = null;
-  ctx.member.connected = false;
-  manager.tokens.delete(ctx.member.token);
+  // 离开房间不等于断开 WebSocket：保留 ws 与 connected，避免后续创建/加入新房间时 sendState 发不出去
+  manager.tokens.set(ctx.member.token, { id: ctx.member.id, name: ctx.member.name, room: null });
   room.ensureHost();
   if (room.isEmpty()) manager.remove(room);
   else room.sendState();
@@ -210,6 +209,7 @@ wss.on('connection', (ws: WebSocket) => {
       case 'create': {
         if (!member) return;
         leaveRoom(ctx);
+        bind(member, ws);
         const room = manager.create(msg.maxPlayers === 3 ? 3 : 2, false);
         if (!room.members.includes(member)) room.members.push(member);
         room.hostId = member.id;
@@ -217,6 +217,7 @@ wss.on('connection', (ws: WebSocket) => {
         member.ready = false;
         member.name = ctx.name;
         room.phase = 'select';
+        manager.tokens.set(member.token, { id: member.id, name: member.name, room: room.code });
         room.sendState();
         break;
       }
@@ -237,6 +238,7 @@ wss.on('connection', (ws: WebSocket) => {
           return;
         }
         leaveRoom(ctx);
+        bind(member, ws);
         const botIdx = target.members.findIndex((m) => m.bot);
         if (botIdx >= 0) target.members.splice(botIdx, 1);
         if (!target.members.includes(member)) target.members.push(member);

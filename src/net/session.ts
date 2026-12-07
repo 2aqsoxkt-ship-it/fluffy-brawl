@@ -265,7 +265,7 @@ export class LocalSession extends Emitter implements SessionLike {
       Math.floor(Math.random() * 1e9),
     );
     this.brains.clear();
-    for (const p of roster) if (p.bot) this.brains.set(p.id, new BotBrain(p.id, 0.72));
+    for (const p of roster) if (p.bot) this.brains.set(p.id, new BotBrain(p.id, 0.62));
     this.seq = 0;
     const start: MatchStartMsg = {
       seed: this.match.seed,
@@ -297,9 +297,12 @@ export class LocalSession extends Emitter implements SessionLike {
         guard += 1;
         for (const [id, brain] of this.brains) setPlayerInput(this.match, id, brain.update(this.match));
         const snap: Snapshot = stepMatch(this.match);
-        if (this.match.tick % 2 === 0) this.emit('snap', { snap, serverTime: Date.now() });
+        if (this.match.tick % 2 === 0 || snap.phase === 'ended') {
+          this.emit('snap', { snap, serverTime: Date.now() });
+        }
         if (snap.phase === 'ended' && this.match) {
-          void 0;
+          this.stop();
+          return;
         }
       }
       this.timer = requestAnimationFrame(loop);

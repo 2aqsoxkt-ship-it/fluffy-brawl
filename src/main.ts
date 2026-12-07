@@ -133,6 +133,21 @@ class App {
     s.on('room', (room) => this.handleRoom(room));
     s.on('matchStart', (start) => this.startBattle(start, s));
     s.on('snap', ({ snap }) => this.battle?.onSnapshot(snap));
+    s.on('matchEnd', ({ winner, players }) => {
+      if (!this.battle) return;
+      // 兜底：若终局 snap 因网络丢包或奇数帧未触发，直接用 matchEnd 弹出结算页
+      const selfId = this.session?.id ?? this.netId ?? 'local';
+      this.input?.setEnabled(false);
+      $('#hud-root').style.display = 'none';
+      $('#controls-root').style.display = 'none';
+      this.screens.showResult(
+        { winner, players, selfId },
+        {
+          onRematch: () => this.rematch(),
+          onLobby: () => this.backToLobby(),
+        },
+      );
+    });
     s.on('error', (e) => this.screens.toast(e.msg));
     s.on('toast', (msg) => this.screens.toast(msg));
     s.on('pong', () => {
@@ -233,6 +248,10 @@ class App {
       return;
     }
     if (this.net.status !== 'online') {
+      if (this.mode === 'friend') {
+        this.screens.toast('正在连接房间服，请稍等 2 秒再点创建房间');
+        return;
+      }
       this.screens.toast('联机服未连接，已切换单机对战');
       this.playLocal();
       return;
@@ -325,6 +344,18 @@ class App {
       {
         onEnd: (winner, snap) => this.finishMatch(winner, snap),
         onToast: (msg) => this.screens.toast(msg),
+        onExit: () => this.backToLobby(),
+        getSound: () => this.sound,
+        getHaptics: () => this.haptics,
+        onToggleSound: () => {
+          this.sound = !this.sound;
+          localStorage.setItem('fb_sound', this.sound ? '1' : '0');
+          this.sfx.enabled = this.sound;
+        },
+        onToggleHaptics: () => {
+          this.haptics = !this.haptics;
+          localStorage.setItem('fb_haptics', this.haptics ? '1' : '0');
+        },
         haptics: this.haptics,
       },
       this.input,

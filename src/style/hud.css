@@ -479,3 +479,139 @@
     width: min(260px, 30vw);
   }
 }
+
+/* ---------- 对局顶部设置与退出按钮 + 悬浮设置面板 ---------- */
+.center-col {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+}
+
+.hud-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  pointer-events: auto;
+}
+
+.hbtn {
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid rgba(140, 190, 255, 0.25);
+  background: rgba(10, 16, 32, 0.78);
+  color: #e4f0ff;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  backdrop-filter: blur(8px);
+  transition: transform 0.12s ease, background 0.15s ease;
+}
+
+.hbtn:active {
+  transform: scale(0.94);
+}
+
+.hbtn.danger {
+  border-color: rgba(255, 95, 130, 0.42);
+  color: #ff9ab2;
+}
+
+.hud-modal {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(5, 8, 18, 0.68);
+  backdrop-filter: blur(6px);
+  pointer-events: auto;
+  z-index: 60;
+}
+
+.hud-modal.hidden {
+  display: none;
+}
+
+.hud-card {
+  width: min(360px, 86%);
+  padding: 18px 20px;
+  border-radius: 16px;
+  background: linear-gradient(160deg, rgba(16, 24, 48, 0.96), rgba(9, 13, 28, 0.96));
+  border: 1px solid rgba(108, 245, 255, 0.28);
+  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.55);
+  color: #eef5ff;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.hud-card h4 {
+  margin: 0;
+  font-size: 16px;
+  letter-spacing: 0.06em;
+  text-align: center;
+}
+
+.hud-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 13px;
+  padding: 6px 2px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.hm-pill {
+  padding: 5px 14px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  background: rgba(255, 255, 255, 0.08);
+  color: #b7c8e6;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.hm-pill.on {
+  border-color: #6cf5ff;
+  background: rgba(108, 245, 255, 0.2);
+  color: #6cf5ff;
+}
+
+.hud-tip {
+  font-size: 11px;
+  line-height: 1.55;
+  color: rgba(200, 218, 245, 0.72);
+  text-align: center;
+}
+
+.hud-btns {
+  display: flex;
+  gap: 10px;
+  margin-top: 4px;
+}
+
+.hm-btn {
+  flex: 1;
+  padding: 9px 12px;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  background: rgba(255, 255, 255, 0.08);
+  color: #eef5ff;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.hm-btn.primary {
+  background: linear-gradient(90deg, #2de2e6, #5f8bff);
+  border: none;
+  color: #06101e;
+}
+
+.hm-btn.danger {
+  background: rgba(255, 77, 109, 0.22);
+  border-color: rgba(255, 95, 130, 0.55);
+  color: #ff9ab2;
+}

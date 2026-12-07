@@ -159,7 +159,7 @@ const SPAWN_ANGLE = [Math.PI * 0.5, Math.PI * 1.1667, Math.PI * 1.8333];
 function mkPlayer(id: string, charId: CharId, name: string, bot: boolean, idx: number, total: number): SimPlayer {
   const ch = getChar(charId);
   const angle = total === 3 ? SPAWN_ANGLE[idx] : idx === 0 ? Math.PI * 0.5 : Math.PI * 1.5;
-  const r = total === 3 ? 3.3 : 2.8;
+  const r = total === 3 ? ARENA_R * 0.48 : ARENA_R * 0.42;
   return {
     id,
     charId,
