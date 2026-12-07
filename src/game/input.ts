@@ -149,7 +149,7 @@ export class TouchInput {
   }
 
   private moveStick(px: number, py: number) {
-    const max = 64;
+    const max = 56;
     let dx = px - this.stickOrigin.x;
     let dy = py - this.stickOrigin.y;
     const len = Math.hypot(dx, dy);
@@ -158,13 +158,22 @@ export class TouchInput {
       dy = (dy / len) * max;
     }
     this.knob.style.transform = `translate(calc(-50% + ${dx}px), calc(-50% + ${dy}px))`;
-    const nx = dx / max;
-    const ny = dy / max;
-    this.dirX = nx;
-    // 屏幕向下 dy>0 对应 3D 世界 +Z（朝向镜头），向上 dy<0 对应 -Z（远离镜头），与 keyVec 保持一致
-    this.dirZ = ny;
-    this.mag = Math.min(1, len / max);
-    this.dash = this.mag > 0.9;
+    const rawMag = Math.min(1, len / max);
+    if (rawMag < 0.08) {
+      this.dirX = 0;
+      this.dirZ = 0;
+      this.mag = 0;
+      this.dash = false;
+      this.stick.classList.remove('dash');
+      return;
+    }
+    // 响应曲线加速：轻推过 30% 即可达到满额常规移速，极速跟手；推过 84% 触发冲刺
+    const norm = len > 0.001 ? 1 / len : 0;
+    const gain = Math.min(1, rawMag / 0.35);
+    this.dirX = dx * norm * gain;
+    this.dirZ = dy * norm * gain;
+    this.mag = rawMag;
+    this.dash = rawMag > 0.84;
     this.stick.classList.toggle('dash', this.dash);
   }
 
@@ -290,19 +299,22 @@ export class TouchInput {
     return { x, z };
   }
 
-  buildFrame(seq: number): InputFrame {
+  /** 返回当前生效的移动向量（兼顾触控摇杆与键盘，供客户端预测与网络发包共用） */
+  moveVector(): { x: number; z: number; mag: number; dash: boolean } {
     const kv = this.keyVec();
-    let mx = this.dirX;
-    let mz = this.dirZ;
-    let mag = this.mag;
-    let dash = this.dash;
     if (kv.x || kv.z) {
       const l = Math.hypot(kv.x, kv.z);
-      mx = kv.x / l;
-      mz = kv.z / l;
-      mag = 1;
-      dash = this.keys.has('shift');
+      return { x: kv.x / l, z: kv.z / l, mag: 1, dash: this.keys.has('shift') };
     }
+    return { x: this.dirX, z: this.dirZ, mag: this.mag, dash: this.dash };
+  }
+
+  buildFrame(seq: number): InputFrame {
+    const mv = this.moveVector();
+    const mx = mv.x;
+    const mz = mv.z;
+    const mag = mv.mag;
+    const dash = mv.dash;
     const p = this.pending;
     const f: InputFrame = {
       seq,

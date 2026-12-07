@@ -798,22 +798,41 @@ function stepZones(m: MatchState) {
   }
 }
 
+/**
+ * 统一的「边动边打」移速系数（客户端预测与服务端权威模拟共用，彻底杜绝拉回与冲突）：
+ * - 常规移动：1.0
+ * - 普攻：0.68（可顺滑走A，不僵直）
+ * - 持续旋转/冲锋类技能（转椅大风车、拆家龙卷风、火箭冲刺）：0.78（边转边追人）
+ * - 重型前摇/抛掷/突进技能（铁山靠、抛猫、泼咖啡、滑铲、甩包）：前摇与释放期 0（专注技能位移，不与摇杆抢控），进入后摇推摇杆立刻取消后摇
+ */
+export function moveSpeedFactor(action: ActionKind, skill: string): number {
+  if (action === 'idle' || action === 'run' || action === 'dash') return 1;
+  if (action === 'attack') return 0.68;
+  if (skill === 'office_s1' || skill === 'duo_ult' || skill === 'office_ult') return 0.78;
+  return 0;
+}
+
 function physics(m: MatchState, p: SimPlayer) {
   const slow = p.slowT > 0 ? 1 - p.slowMul : 1;
   if (p.hitstun <= 0 && p.alive) {
     const ch = getChar(p.charId);
-    const canMove = p.action === 'idle' || p.action === 'run' || p.action === 'dash';
-    if (canMove && (Math.abs(p.moveX) > 0.05 || Math.abs(p.moveZ) > 0.05)) {
-      let speed = ch.speed * slow;
-      if (p.dashing) speed *= p.charId === 'office' ? 1.72 : 1.42;
+    const hasMove = Math.abs(p.moveX) > 0.05 || Math.abs(p.moveZ) > 0.05;
+    const isFree = p.action === 'idle' || p.action === 'run' || p.action === 'dash';
+    const moveFactor = moveSpeedFactor(p.action, p.act?.skillId ?? '');
+
+    if (moveFactor > 0 && hasMove) {
+      let speed = ch.speed * slow * moveFactor;
+      if (isFree && p.dashing) speed *= p.charId === 'office' ? 1.65 : 1.38;
       p.pos.x += p.moveX * speed * DT;
       p.pos.z += p.moveZ * speed * DT;
-      p.action = p.dashing ? 'dash' : 'run';
-      p.drifting = p.dashing && p.charId === 'office';
-      const want = Math.atan2(p.moveX, p.moveZ);
-      p.face = p.face + wrapAngle(want - p.face) * 0.3;
-      p.trailT += 1;
-    } else if (canMove) {
+      if (isFree) {
+        p.action = p.dashing ? 'dash' : 'run';
+        p.drifting = p.dashing && p.charId === 'office';
+        const want = Math.atan2(p.moveX, p.moveZ);
+        p.face = p.face + wrapAngle(want - p.face) * 0.55;
+        p.trailT += 1;
+      }
+    } else if (isFree) {
       p.action = 'idle';
       p.drifting = false;
       p.trailT = Math.max(0, p.trailT - 2);
@@ -984,7 +1003,9 @@ function stepAction(m: MatchState, p: SimPlayer) {
   if (a.kind === 'attack' && a.t >= Math.max(2, a.recovery * 0.35)) {
     p.comboWindow = 12;
   }
-  if (a.t >= a.recovery) {
+  // 后摇阶段推摇杆可直接「移动取消后摇」，手感丝滑不卡顿
+  const moveCancel = a.phase === 'recover' && a.t >= 2 && (Math.abs(p.moveX) > 0.15 || Math.abs(p.moveZ) > 0.15);
+  if (a.t >= a.recovery || moveCancel) {
     p.action = 'idle';
     p.act = null;
     p.actT = 0;
@@ -1062,6 +1083,14 @@ export function stepMatch(m: MatchState): Snapshot {
       p.buf.swap = 0;
       p.lead = p.lead === 0 ? 1 : 0;
       ev(m, { t: 'swap', src: p.id, lead: p.lead });
+    }
+
+    // 闪避最高优先级：普攻或技能期间随时可以闪避取消，绝不吞键
+    if (p.buf.dodge > 0 && p.dodgeCd <= 0 && p.action !== 'dodge' && p.action !== 'ult') {
+      p.buf.dodge = 0;
+      p.act = null;
+      tryStartDodge(m, p);
+      continue;
     }
 
     const chainAttack = p.action === 'attack' && p.comboWindow > 0 && p.buf.attack > 0;

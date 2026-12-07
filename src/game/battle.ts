@@ -10,6 +10,7 @@ import { Hud } from '../ui/hud.js';
 import { Sfx } from './sfx.js';
 import { assets, glowSprite } from './assets.js';
 import { getChar } from '../shared/characters.js';
+import { moveSpeedFactor } from '../shared/sim.js';
 import type { InputFrame, MatchStartMsg, PlayerBrief, PlayerSnapshot, SimEvent, Snapshot } from '../shared/types.js';
 import type { SessionLike } from '../shared/protocol.js';
 
@@ -458,23 +459,41 @@ export class Battle {
     const me = this.getLocalPlayer();
     if (!me) return;
     const ch = getChar(me.charId);
-    const canMove = me.alive && me.hitstun <= 0 && (me.action === 'idle' || me.action === 'run' || me.action === 'dash');
+    const activeAction = this.override ? this.override.action : me.action;
+    const activeSkill = this.override ? this.override.skill : me.skill;
+    const factor = me.alive && me.hitstun <= 0 ? moveSpeedFactor(activeAction, activeSkill) : 0;
     const speedMul = 1 - (me.slow || 0);
-    if (canMove && this.input.mag > 0.06) {
-      let sp = ch.speed * speedMul;
-      if (this.input.dash) sp *= me.charId === 'office' ? 1.72 : 1.42;
-      this.pred.x += this.input.dirX * sp * dt;
-      this.pred.z += this.input.dirZ * sp * dt;
-      const want = Math.atan2(this.input.dirX, this.input.dirZ);
-      this.pred.face += shortAngle(want - this.pred.face) * Math.min(1, dt * 12);
+    const isFree = activeAction === 'idle' || activeAction === 'run' || activeAction === 'dash';
+    const vec = this.input.moveVector();
+    const moving = vec.mag > 0.06;
+
+    if (factor > 0 && moving) {
+      let sp = ch.speed * speedMul * factor;
+      if (isFree && vec.dash) sp *= me.charId === 'office' ? 1.65 : 1.38;
+      this.pred.x += vec.x * sp * dt;
+      this.pred.z += vec.z * sp * dt;
+      if (isFree) {
+        const want = Math.atan2(vec.x, vec.z);
+        this.pred.face += shortAngle(want - this.pred.face) * Math.min(1, dt * 18);
+      }
     }
     const dx = me.x - this.pred.x;
     const dz = me.z - this.pred.z;
     const err = Math.hypot(dx, dz);
-    const k = err > 2.4 ? 1 : Math.min(1, dt * (me.hitstun > 0 || me.action === 'hit' ? 16 : 6));
+    // 主动移动时只在大偏差(>0.45m)下柔和纠偏，避免旧快照把主角往回拽导致不跟手
+    const k =
+      err > 2.4
+        ? 1
+        : me.hitstun > 0 || me.action === 'hit' || me.action === 'dodge'
+          ? Math.min(1, dt * 16)
+          : moving && err < 0.45
+            ? Math.min(1, dt * 1.5)
+            : Math.min(1, dt * 7);
     this.pred.x += dx * k;
     this.pred.z += dz * k;
-    this.pred.face += shortAngle(me.face - this.pred.face) * Math.min(1, dt * 8);
+    if (!moving || !isFree) {
+      this.pred.face += shortAngle(me.face - this.pred.face) * Math.min(1, dt * 12);
+    }
 
     if (me.action === 'hit' || me.action === 'ko' || !me.alive) this.override = null;
     if (this.override) {
