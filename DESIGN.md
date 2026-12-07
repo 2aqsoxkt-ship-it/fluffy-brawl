@@ -28,7 +28,7 @@ fluffy-brawl/
 └─ src/
    ├─ main.ts                  # App：渲染器/页面流程/网络接线/URL 参数
    ├─ shared/                  # ★ 客户端与服务端共用（同一份 TypeScript 源码）
-   │  ├─ constants.ts          # 30Hz、擂台半径、重力、60s/2 命、输入缓冲…
+   │  ├─ constants.ts          # 30Hz、擂台半径 8.2m、重力、90s/2 命、输入缓冲…
    │  ├─ types.ts              # CharId / InputFrame / PlayerSnapshot / SimEvent / Snapshot
    │  ├─ characters.ts         # 三角色数值 + 连招段 + 技能定义（唯一数据源）
    │  ├─ sim.ts                # ★ 确定性模拟内核：stepMatch() 一次 tick
@@ -130,7 +130,7 @@ pointerup    ──┘         │
 手机 C ─┘                        └─ · 每 2 tick 广播快照（15Hz）
 ```
 
-**服务端权威 + 客户端预测 + 实体插值**，针对"3 人、60 秒、短局"做了取舍：不做回滚（rollback），成本高于收益。
+**服务端权威 + 客户端预测 + 实体插值**，针对"3 人、90 秒、短局"做了取舍：不做回滚（rollback），成本高于收益。
 
 ### 3.2 消息表
 

@@ -302,6 +302,14 @@ class App {
           this.sfx.ready();
         },
         onAddBot: () => this.net.addBot(),
+        onSize: (n) => {
+          this.net.setSize(n);
+          this.sfx.ui();
+        },
+        onPick: (c) => {
+          this.net.pickChar(c);
+          this.sfx.ui();
+        },
         onLeave: () => {
           this.net.leave();
           this.room = null;
@@ -439,6 +447,11 @@ class App {
 
   private onResize() {
     const { w, h } = this.logicalSize();
+    // 逻辑视口单位：竖屏强制旋转时，CSS 的 vw/vh 仍按物理竖屏求值，
+    // 因此把逻辑横屏尺寸写进变量，全站尺寸统一用 calc(N * var(--vw))。
+    const root = document.documentElement.style;
+    root.setProperty('--vw', `${w / 100}px`);
+    root.setProperty('--vh', `${h / 100}px`);
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     this.renderer.setSize(w, h, false);
     this.showcase.resize(w, h);

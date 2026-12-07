@@ -245,6 +245,25 @@ export class Room {
     this.sendState();
   }
 
+  /** 房主切换 2 人 / 3 人：只在准备阶段生效；缩容优先踢人机，真人不会被静默踢出 */
+  resize(n: 2 | 3): { ok: boolean; reason?: string } {
+    if (this.phase !== 'select') return { ok: false, reason: '对局进行中，无法切换人数' };
+    if (this.maxPlayers === n) return { ok: true };
+    if (n < this.members.length) {
+      const overflow = this.members.length - n;
+      const bots = this.members.filter((m) => m.bot);
+      if (bots.length < overflow) {
+        return { ok: false, reason: `房内已有 ${this.members.length} 人，先请真人离开再切到 ${n === 2 ? '1v1' : '三人乱斗'}` };
+      }
+      const drop = new Set(bots.slice(bots.length - overflow).map((m) => m.id));
+      this.members = this.members.filter((m) => !drop.has(m.id));
+    }
+    this.maxPlayers = n;
+    this.ensureHost();
+    this.sendState();
+    return { ok: true };
+  }
+
   detach(member: Member) {
     member.connected = false;
     member.ws = null;

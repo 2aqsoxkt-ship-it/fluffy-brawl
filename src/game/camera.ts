@@ -51,12 +51,12 @@ export class BattleCamera {
       const p = snap.players.find((x) => x.id === this.cineId);
       if (p) {
         const a = this.t * 1.1 + this.cineAngle;
-        const cx = p.x + Math.sin(a) * 3.4;
-        const cz = p.z + Math.cos(a) * 4.4;
-        const cy = 2.1 + p.y;
+        const cx = p.x + Math.sin(a) * 4.3;
+        const cz = p.z + Math.cos(a) * 5.4;
+        const cy = 2.5 + p.y;
         const blend = Math.min(1, this.cineT * 3);
         targetPos.lerp(new THREE.Vector3(cx, cy, cz), blend * 0.85);
-        targetLook.lerp(new THREE.Vector3(p.x, p.y + 1.0, p.z), blend * 0.9);
+        targetLook.lerp(new THREE.Vector3(p.x, p.y + 0.9, p.z), blend * 0.9);
       }
     }
 

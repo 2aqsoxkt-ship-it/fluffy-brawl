@@ -48,10 +48,10 @@ function floorTexture(): THREE.Texture {
   }
   ctx.beginPath();
   ctx.arc(0, 0, size * 0.075, 0, Math.PI * 2);
-  ctx.strokeStyle = 'rgba(255,209,102,0.65)';
+  ctx.strokeStyle = 'rgba(255,209,102,0.42)';
   ctx.lineWidth = 6;
   ctx.stroke();
-  ctx.fillStyle = 'rgba(255,255,255,0.55)';
+  ctx.fillStyle = 'rgba(255,255,255,0.3)';
   ctx.font = 'bold 78px system-ui, "PingFang SC", sans-serif';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';

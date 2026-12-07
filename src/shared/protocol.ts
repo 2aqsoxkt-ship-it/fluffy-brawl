@@ -14,6 +14,7 @@ export type ClientMsg =
   | { t: 'join'; code: string; charId: CharId }
   | { t: 'leave' }
   | { t: 'pick'; charId: CharId }
+  | { t: 'setSize'; maxPlayers: 2 | 3 }
   | { t: 'ready'; ready: boolean }
   | { t: 'addBot' }
   | { t: 'start' }
@@ -63,6 +64,7 @@ export interface SessionLike {
   createRoom(n: 2 | 3, charId: CharId): void;
   joinRoom(code: string, charId: CharId): void;
   pickChar(charId: CharId): void;
+  setSize(n: 2 | 3): void;
   ready(ready: boolean): void;
   addBot(): void;
   startMatch(): void;

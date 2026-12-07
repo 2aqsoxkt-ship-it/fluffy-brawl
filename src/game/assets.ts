@@ -145,8 +145,11 @@ export function setMaterialFlash(materials: THREE.Material[], amount: number) {
   for (const m of materials) {
     const mm = m as THREE.MeshToonMaterial;
     if (mm.emissive) {
+      // 闪白按材质基色亮度自适应：白猫、白团这类浅色模型加同样强度的自发光会直接过曝，
+      // 而青岚的深绿外套需要更亮才看得出受击。基色越亮，闪光越弱。
+      const lum = mm.color.r * 0.3 + mm.color.g * 0.59 + mm.color.b * 0.11;
       mm.emissive.setRGB(1, 1, 1);
-      mm.emissiveIntensity = 0.04 + amount * 1.6;
+      mm.emissiveIntensity = 0.04 + amount * Math.max(0.3, 0.9 - lum * 0.58);
     }
   }
 }

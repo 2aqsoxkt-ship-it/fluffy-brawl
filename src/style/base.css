@@ -15,6 +15,10 @@
   --safe-b: env(safe-area-inset-bottom, 0px);
   --font: "PingFang SC", "HarmonyOS Sans SC", "Noto Sans SC", "Microsoft YaHei", system-ui, -apple-system, sans-serif;
   --mono: ui-monospace, "SF Mono", "Roboto Mono", Menlo, monospace;
+  /* 逻辑视口单位：横屏时为真实视口，竖屏强制旋转时由 JS 改写为逻辑横屏尺寸。
+     所有尺寸请用 calc(N * var(--vw)) 而非 Nvw，否则竖屏下会按竖屏宽度求值。 */
+  --vw: 1vw;
+  --vh: 1vh;
 }
 
 * {
@@ -131,7 +135,7 @@ button {
   flex-direction: column;
   align-items: flex-start;
   gap: 2px;
-  width: min(330px, 40vw);
+  width: min(330px, calc(40 * var(--vw)));
   padding: 12px 20px;
   border-radius: 16px;
   background: linear-gradient(120deg, rgba(22, 32, 58, 0.92), rgba(12, 18, 34, 0.78));
@@ -223,7 +227,7 @@ button {
 }
 
 .boot-logo {
-  font-size: clamp(30px, 5.6vw, 54px);
+  font-size: clamp(30px, calc(5.6 * var(--vw)), 54px);
   font-weight: 900;
   letter-spacing: 0.08em;
   background: linear-gradient(100deg, #fff 10%, var(--gold) 45%, var(--magenta) 80%);
@@ -243,7 +247,7 @@ button {
 
 .boot-bar {
   margin: 26px auto 12px;
-  width: min(280px, 60vw);
+  width: min(280px, calc(60 * var(--vw)));
   height: 4px;
   border-radius: 3px;
   background: rgba(255, 255, 255, 0.1);
@@ -284,6 +288,14 @@ body.force-landscape #app {
   transform: translateX(100dvw) rotate(90deg);
 }
 
+/* 旋转 90° 后，物理上/下边缘变成逻辑下/上边缘，安全区需要跟着换轴 */
+body.force-landscape {
+  --safe-t: min(env(safe-area-inset-bottom, 0px), 24px);
+  --safe-b: min(env(safe-area-inset-top, 0px), 24px);
+  --safe-l: 0px;
+  --safe-r: 0px;
+}
+
 /* ---------- toast ---------- */
 #toast {
   position: absolute;
@@ -301,7 +313,7 @@ body.force-landscape #app {
   pointer-events: none;
   transition: opacity 0.25s ease, transform 0.25s ease;
   z-index: 80;
-  max-width: 70vw;
+  max-width: calc(70 * var(--vw));
   text-align: center;
 }
 
@@ -311,14 +323,14 @@ body.force-landscape #app {
 }
 
 /* ---------- 小屏适配 ---------- */
-@media (max-height: 430px) {
+@media (max-height: 430px), (max-width: 430px) {
   .screen {
     padding-top: calc(10px + var(--safe-t));
     padding-bottom: calc(10px + var(--safe-b));
   }
 }
 
-@media (max-height: 360px) {
+@media (max-height: 360px), (max-width: 360px) {
   .btn-big {
     padding: 9px 16px;
   }

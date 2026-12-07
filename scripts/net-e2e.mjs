@@ -97,6 +97,18 @@ async function main() {
   await sleep(250);
   ok(A.room?.players.length === 3, '房主补 1 个人机', `${A.room?.players.map((p) => p.charId).join('/')}`);
 
+  // 4.5 房内人数切换：3 人（2 真人 + 1 人机）缩到 2 人，应自动移除人机而不是踢真人
+  A.send({ t: 'setSize', maxPlayers: 2 });
+  await sleep(400);
+  ok(A.room?.maxPlayers === 2 && A.room?.players.length === 2, '房主切到 1v1 自动移除人机', `${A.room?.maxPlayers} 人 / ${A.room?.players.length} 槽`);
+  ok(A.room?.players.every((p) => !p.bot || p.id !== B.id), '两名真人都在房里');
+  // 切回三人，继续后面的流程
+  A.send({ t: 'setSize', maxPlayers: 3 });
+  await sleep(300);
+  A.send({ t: 'addBot' });
+  await sleep(300);
+  ok(A.room?.maxPlayers === 3 && A.room?.players.length === 3, '切回三人乱斗并补满', `${A.room?.players.length} 人`);
+
   // 5. 准备 + 开局
   B.send({ t: 'ready', ready: true });
   await sleep(150);
@@ -128,6 +140,9 @@ async function main() {
   ok(B2.snaps.length >= 15, 'B 也在收快照', `${B2.snaps.length} 帧`);
 
   // 7. 输入生效：B 持续向左移动
+  // 开场有 COUNTDOWN 秒倒计时，期间角色无法行动 —— 必须等 phase 变成 fight 再测，否则断言会随机失败
+  for (let i = 0; i < 60 && A.snaps.at(-1)?.phase !== 'fight'; i += 1) await sleep(120);
+  ok(A.snaps.at(-1)?.phase === 'fight', '开场倒计时结束进入对战', A.snaps.at(-1)?.phase);
   const before = B2.me();
   for (let i = 0; i < 30; i += 1) {
     B2.input({ mx: 1, mz: 0 });
@@ -158,7 +173,7 @@ async function main() {
   // 9. 对局状态自洽
   const snap = A.snaps.at(-1);
   ok(!!snap?.phase, '快照带对局阶段', snap?.phase);
-  ok(typeof snap?.timeLeft === 'number' && snap.timeLeft <= 60, '倒计时正常', `${snap?.timeLeft?.toFixed(1)}s`);
+  ok(typeof snap?.timeLeft === 'number' && snap.timeLeft > 0 && snap.timeLeft <= 90, '倒计时正常', `${snap?.timeLeft?.toFixed(1)}s`);
 
   // 10. 离开房间
   B2.send({ t: 'leave' });

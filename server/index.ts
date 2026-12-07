@@ -263,6 +263,17 @@ wss.on('connection', (ws: WebSocket) => {
         break;
       }
 
+      case 'setSize': {
+        if (!member || !room) return;
+        if (room.hostId !== member.id) {
+          send(ws, { t: 'error', code: 'NOT_HOST', msg: '只有房主可以切换人数' });
+          return;
+        }
+        const res = room.resize(msg.maxPlayers);
+        if (!res.ok) send(ws, { t: 'error', code: 'SIZE_LOCKED', msg: res.reason ?? '无法切换人数' });
+        break;
+      }
+
       case 'ready': {
         if (!member) return;
         member.ready = msg.ready;

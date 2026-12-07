@@ -170,6 +170,9 @@ export class NetSession extends Emitter implements SessionLike {
   pickChar(charId: CharId) {
     this.raw({ t: 'pick', charId });
   }
+  setSize(n: 2 | 3) {
+    this.raw({ t: 'setSize', maxPlayers: n });
+  }
   ready(ready: boolean) {
     this.raw({ t: 'ready', ready });
   }
@@ -230,6 +233,7 @@ export class LocalSession extends Emitter implements SessionLike {
   pickChar(c: CharId) {
     this.charId = c;
   }
+  setSize() {}
   ready() {}
   addBot() {}
   startMatch() {}

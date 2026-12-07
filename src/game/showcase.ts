@@ -19,6 +19,7 @@ export class Showcase {
   private solo = new THREE.Group();
   private root = new THREE.Group();
   private ring: THREE.Mesh;
+  private disc: THREE.Mesh;
   private glow: THREE.Sprite;
   private particles: THREE.Points;
   private mode: 'lobby' | 'select' = 'lobby';
@@ -57,7 +58,7 @@ export class Showcase {
     );
     this.ring.rotation.x = -Math.PI / 2;
     this.ring.position.y = 0.01;
-    this.scene.add(this.ring);
+    this.root.add(this.ring);
 
     const disc = new THREE.Mesh(
       new THREE.CircleGeometry(2.1, 48),
@@ -65,11 +66,12 @@ export class Showcase {
     );
     disc.rotation.x = -Math.PI / 2;
     disc.position.y = 0;
-    this.scene.add(disc);
+    this.disc = disc;
+    this.root.add(disc);
 
     this.glow = glowSprite(0xff4fa3, 5.2, 0.35);
     this.glow.position.set(0, 1.3, -1.6);
-    this.scene.add(this.glow);
+    this.root.add(this.glow);
 
     const count = 140;
     const pos = new Float32Array(count * 3);
@@ -105,22 +107,42 @@ export class Showcase {
     const base = assets.info(keys[0]);
     const effectiveTarget = charId === 'duo' ? target * 0.62 : target;
     const scale = base ? effectiveTarget / base.height : 1;
-    keys.forEach((k, i) => {
+    keys.forEach((k) => {
       const m = assets.instance(k, { color: ch.color, tint: 0.12, outline });
       m.scale.setScalar(scale);
-      if (charId === 'duo') {
-        if (i === 0) {
-          m.position.set(0.58, 0, 0.22);
-          m.rotation.y = -0.16;
-        } else {
-          m.position.set(-0.62, 0, -0.18);
-          m.rotation.y = 0.2;
-        }
-      }
       g.add(m);
     });
     g.userData.charId = charId;
     return g;
+  }
+
+  /**
+   * 猫狗并排：按缩放后的真实包围盒计算间距，而不是写死偏移。
+   * 必须在 group 进入场景之后再排布 —— 构造期节点的世界矩阵还是旧的，
+   * 量到的宽度只有实际的 1/3（未应用缩放），按那个值排会继续穿插。
+   */
+  private layoutDuo(g: THREE.Group) {
+    if (g.userData.charId !== 'duo') return;
+    const [cat, dog] = g.children as THREE.Object3D[];
+    if (!cat || !dog) return;
+    // 先归位（x=0），只保留前后错落，便于拿到纯粹的横向宽度
+    cat.position.set(0, 0, 0.07);
+    dog.position.set(0, 0, -0.07);
+    cat.rotation.set(0, -0.04, 0);
+    dog.rotation.set(0, 0.05, 0);
+    cat.updateMatrix();
+    dog.updateMatrix();
+    g.updateMatrixWorld(true);
+    cat.updateMatrixWorld(true);
+    dog.updateMatrixWorld(true);
+    const width = (m: THREE.Object3D) => {
+      const bb = new THREE.Box3().setFromObject(m);
+      return Math.max(0.2, bb.max.x - bb.min.x);
+    };
+    // 两中心距 = 半宽之和 + 固定缝隙；各自再除以 2 得到相对原点的偏移
+    const apart = (width(cat) + width(dog)) / 2 + 0.22;
+    cat.position.x = apart / 2;
+    dog.position.x = -apart / 2;
   }
 
   rebuild() {
@@ -132,16 +154,19 @@ export class Showcase {
   private buildTrio() {
     this.trio.clear();
     const layout: { id: CharId; x: number; z: number; yaw: number }[] = [
-      { id: 'duo', x: -0.9, z: -0.25, yaw: 0.3 },
-      { id: 'office', x: 0.3, z: 0.15, yaw: 0 },
-      { id: 'girl', x: 1.5, z: -0.12, yaw: -0.26 },
+      // 三人站成一列"合照"：视觉间距大致相等（duo 是宽组合，所以中心更靠外），
+      // 中间略靠前形成轻微弧线，两侧微微内收朝向镜头
+      { id: 'duo', x: -1.38, z: -0.16, yaw: 0.26 },
+      { id: 'office', x: 0.6, z: 0.16, yaw: 0.03 },
+      { id: 'girl', x: 2.02, z: -0.1, yaw: -0.18 },
     ];
     for (const l of layout) {
-      const g = this.makeChar(l.id, true, 1.72);
+      const g = this.makeChar(l.id, true, 1.66);
       g.position.set(l.x, 0, l.z);
       g.rotation.y = l.yaw;
       g.userData.phase = Math.random() * 6;
       this.trio.add(g);
+      this.layoutDuo(g);
       const sp = glowSprite(new THREE.Color(getChar(l.id).color).getHex(), 3, 0.2);
       sp.position.set(l.x, 0.12, l.z + 0.1);
       sp.scale.set(2.4, 1.2, 1);
@@ -156,6 +181,7 @@ export class Showcase {
     const ch = getChar(charId);
     g.position.set(0.05, 0, 0);
     this.solo.add(g);
+    this.layoutDuo(g);
     this.solo.userData.model = g;
     this.glow.material.color.set(ch.color);
     this.glow.material.opacity = 0.32;
@@ -178,13 +204,17 @@ export class Showcase {
       this.camera.position.set(-0.92, 1.8, 6.9);
       this.camera.lookAt(-0.78, 1.16, 0);
       this.ring.scale.setScalar(1.35);
+      this.disc.scale.set(1, 1, 1);
     } else {
       this.trio.visible = true;
       this.solo.visible = false;
-      this.root.position.x = 0.6;
-      this.camera.position.set(0.35, 2.2, 7.6);
-      this.camera.lookAt(-1.15, 1.0, 0);
-      this.ring.scale.setScalar(1);
+      // 左侧被按钮卡片占掉近一半屏宽，把整座"舞台"右移，让三人完整落在右侧安全区
+      this.root.position.x = 2.45;
+      this.camera.position.set(0.2, 2.15, 7.4);
+      this.camera.lookAt(0.2, 0.95, 0);
+      this.ring.scale.setScalar(1.25);
+      // 三人横向铺开，地面底座同步拉成椭圆，避免只罩住半边
+      this.disc.scale.set(1.45, 0.96, 1);
     }
   }
 
@@ -194,7 +224,16 @@ export class Showcase {
 
   resize(w: number, h: number) {
     this.camera.aspect = w / h;
-    this.camera.fov = 38;
+    // 按 16:9 设计机位：更窄的横屏（4:3 平板 / 分屏）下扩大垂直 FOV，
+    // 保证水平视野不被压缩，否则右侧的青岚会被切掉
+    const baseFov = 38;
+    const baseAspect = 16 / 9;
+    if (this.camera.aspect < baseAspect) {
+      const vHalf = (Math.tan((baseFov * Math.PI) / 360) * baseAspect) / this.camera.aspect;
+      this.camera.fov = (Math.atan(vHalf) * 360) / Math.PI;
+    } else {
+      this.camera.fov = baseFov;
+    }
     this.camera.updateProjectionMatrix();
   }
 
@@ -213,9 +252,9 @@ export class Showcase {
         g.rotation.z = Math.sin(this.t * 1.6 + ph) * 0.015;
         this.animateGroupRigs(g, this.t + ph);
       }
-      this.camera.position.y = 1.95 + Math.sin(this.t * 0.7) * 0.045;
-      // 看向左侧偏一点：把三人组推到画面右半边（避开左侧按钮），同时别推到广角边缘被放大裁脚
-      this.camera.lookAt(-1.15, 1.0, 0);
+      this.camera.position.y = 2.15 + Math.sin(this.t * 0.7) * 0.045;
+      // 舞台已整体右移，镜头保持近乎正视，避免大角度侧视把角色拉斜
+      this.camera.lookAt(0.2, 0.95, 0);
     } else {
       const model = this.solo.userData.model as THREE.Group | undefined;
       if (model) {
@@ -230,7 +269,8 @@ export class Showcase {
     this.ring.rotation.z += dt * 0.18;
     const pulse = 0.4 + Math.sin(this.t * 2) * 0.12;
     (this.ring.material as THREE.MeshBasicMaterial).opacity = pulse;
-    this.ring.scale.setScalar((this.mode === 'select' ? 1.35 : 1) * (1 + Math.sin(this.t * 2) * 0.015));
+    const rk = 1 + Math.sin(this.t * 2) * 0.015;
+    this.ring.scale.setScalar((this.mode === 'select' ? 1.35 : 1.25) * rk);
     this.light.intensity = 14 + Math.sin(this.t * 3.1) * 4;
     this.particles.rotation.y += dt * 0.03;
     void toonGradient;

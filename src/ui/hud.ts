@@ -189,7 +189,7 @@ export class Hud {
       el.className = `pcard ${local ? 'local' : 'foe'} ${p.bot ? 'bot' : ''}`;
       el.style.setProperty('--c', ch.color);
       el.innerHTML = `
-        <div class="pname"><i class="ch-dot"></i><span class="nm">${escapeHtml(p.name)}</span><span class="lives"></span></div>
+        <div class="pname"><i class="ch-dot"></i><span class="nm">${escapeHtml(p.name.replace(/·AI$/, ''))}</span><span class="lives"></span></div>
         <div class="hpbar"><div class="ghost"></div><div class="fill"></div><div class="ticks"></div></div>
         <div class="energy ${local ? '' : 'hide'}"><div class="efill"></div></div>
       `;

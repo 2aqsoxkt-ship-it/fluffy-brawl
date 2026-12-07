@@ -670,18 +670,30 @@ export class Battle {
     }
     cx /= list.length;
     cz /= list.length;
-    let spread = 4;
+    // 三人分散时纯质心取景会把自己甩到右下角、被技能盘压住 —— 往本地角色偏 28%
+    const self = list.find((p) => p.id === this.localId) ?? list[0];
+    cx = cx * 0.72 + self.x * 0.28;
+    cz = cz * 0.72 + self.z * 0.28;
+    let spread = 0;
     for (let i = 0; i < list.length; i += 1) {
       for (let j = i + 1; j < list.length; j += 1) {
         spread = Math.max(spread, Math.hypot(list[i].x - list[j].x, list[i].z - list[j].z));
       }
     }
-    const dist = Math.min(13.8, Math.max(7.2, 6.8 + spread * 0.56));
-    // 扩大场地后同步抬高与拉远机位，保证大擂台和 3 人乱斗视角清晰开阔
-    const height = 3.2 + dist * 0.3 + Math.max(0, dist - 8.2) * 0.34;
-    const mx = cx * 0.92 + 0.25;
+    // 拉近一版：机位距离与俯角同时收，让手机上的角色更大、更有临场感。
+    // 技能盘已在此前收缩 10% 贴边，中下部腾出了空间，不必再靠后仰来避让。
+    const base = Math.min(12.2, Math.max(6.4, 5.9 + spread * 0.44));
+    // 兜底：按透视反解一个"所有人都不出画"的最小距离，避免窄屏/极端站位上有人被裁掉
+    const vHalf = Math.tan((this.camera.fov * Math.PI) / 360);
+    const hHalf = vHalf * Math.max(1.2, this.camera.aspect);
+    const fit = (spread * 0.72 + 2.0) / Math.max(0.5, hHalf);
+    const dist = Math.min(12.8, Math.max(base, fit));
+    // 俯角约 28°：比原 31° 平一点（角色更大更立体），但要留住前后纵深，
+    // 否则贴身互殴时两个角色会糊成一团，分不清谁在上面
+    const height = 2.5 + dist * 0.29 + Math.max(0, dist - 8.0) * 0.3;
+    const mx = cx * 0.92 + 0.42;
     const mz = cz * 0.92;
-    this.camCtl.update(dt, { x: mx, z: mz, dist, height, look: 1.05 }, this.shake, this.latest);
+    this.camCtl.update(dt, { x: mx, z: mz, dist, height, look: 0.92 }, this.shake, this.latest);
   }
 
   dispose() {

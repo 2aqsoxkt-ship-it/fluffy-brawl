@@ -179,7 +179,7 @@ export class FighterView {
       this.body.scale.multiplyScalar(k);
     }
 
-    this.flash = Math.max(0, this.flash - dt * 6);
+    this.flash = Math.max(0, this.flash - dt * 9);
     for (const m of this.models) setMaterialFlash(m.mats, this.flash);
 
     const ult = act.action === 'ult';

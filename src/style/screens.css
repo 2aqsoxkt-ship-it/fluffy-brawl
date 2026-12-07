@@ -36,7 +36,7 @@
 
 .logo h1 {
   margin: 2px 0 0;
-  font-size: clamp(26px, 4.4vw, 44px);
+  font-size: clamp(26px, calc(4.4 * var(--vw)), 44px);
   line-height: 1.02;
   font-weight: 900;
   letter-spacing: 0.03em;
@@ -50,7 +50,7 @@
 .logo .en {
   margin-top: 2px;
   font-family: var(--mono);
-  font-size: clamp(9px, 1.1vw, 12px);
+  font-size: clamp(9px, calc(1.1 * var(--vw)), 12px);
   letter-spacing: 0.32em;
   color: rgba(150, 205, 255, 0.5);
 }
@@ -130,7 +130,7 @@
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 9px;
-  width: min(430px, 46vw);
+  width: min(430px, calc(46 * var(--vw)));
   margin-bottom: 4px;
 }
 
@@ -254,7 +254,7 @@
   left: calc(26px + var(--safe-l));
   top: 50%;
   transform: translateY(-46%);
-  width: min(310px, 36vw);
+  width: min(310px, calc(36 * var(--vw)));
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -270,7 +270,7 @@
 
 .sel-info h2 {
   margin: 0;
-  font-size: clamp(24px, 3.4vw, 36px);
+  font-size: clamp(24px, calc(3.4 * var(--vw)), 36px);
   font-weight: 900;
   line-height: 1.05;
   letter-spacing: 0.02em;
@@ -486,7 +486,7 @@
 }
 
 .room-panel {
-  width: min(540px, 72vw);
+  width: min(540px, calc(72 * var(--vw)));
   padding: 18px 20px;
   border-radius: 20px;
   background: linear-gradient(160deg, rgba(18, 27, 48, 0.97), rgba(9, 14, 27, 0.97));
@@ -538,6 +538,71 @@
   border: 1px solid rgba(108, 245, 255, 0.35);
   color: var(--cyan);
   background: rgba(108, 245, 255, 0.08);
+}
+
+.size-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.size-row .size-label,
+.pick-row .size-label {
+  font-family: var(--mono);
+  font-size: 10px;
+  letter-spacing: 0.14em;
+  color: var(--muted);
+  flex: 0 0 auto;
+}
+
+.seg {
+  flex: 1;
+  padding: 6px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: rgba(8, 13, 25, 0.7);
+  color: var(--muted);
+  font-size: 11px;
+  transition: border-color 0.18s, background 0.18s, color 0.18s;
+}
+
+.seg.on {
+  border-color: rgba(108, 245, 255, 0.55);
+  background: rgba(108, 245, 255, 0.14);
+  color: var(--cyan);
+}
+
+.seg:disabled {
+  opacity: 0.45;
+}
+
+.pick-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin-bottom: 12px;
+}
+
+.chip {
+  flex: 1;
+  min-width: 0;
+  padding: 6px 4px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: rgba(8, 13, 25, 0.7);
+  color: var(--muted);
+  font-size: 11px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  transition: border-color 0.18s, background 0.18s, color 0.18s;
+}
+
+.chip.on {
+  border-color: rgba(255, 110, 160, 0.6);
+  background: rgba(255, 79, 163, 0.16);
+  color: #ffd9e8;
 }
 
 .slots {
@@ -659,7 +724,7 @@
 }
 
 .res-title {
-  font-size: clamp(42px, 8vw, 86px);
+  font-size: clamp(42px, calc(8 * var(--vw)), 86px);
   font-weight: 900;
   letter-spacing: 0.12em;
   line-height: 1;
@@ -688,7 +753,7 @@
   grid-template-columns: repeat(3, minmax(80px, 1fr));
   gap: 8px;
   margin: 12px 0 10px;
-  width: min(420px, 70vw);
+  width: min(420px, calc(70 * var(--vw)));
 }
 
 .res-cell {
@@ -717,7 +782,7 @@
   display: flex;
   flex-direction: column;
   gap: 4px;
-  width: min(420px, 70vw);
+  width: min(420px, calc(70 * var(--vw)));
   margin: 0 0 16px;
 }
 
@@ -792,12 +857,12 @@
 }
 
 /* 横屏手机（高 ≤ 430px）压缩大厅纵向占用，避免底部"加入房间"行被挤出屏幕 */
-@media (max-height: 430px) {
+@media (max-height: 430px), (max-width: 430px) {
   .screen.lobby {
     gap: 6px;
   }
   .logo h1 {
-    font-size: clamp(24px, 3.8vw, 38px);
+    font-size: clamp(24px, calc(3.8 * var(--vw)), 38px);
   }
   .logo .desc {
     margin-top: 4px;

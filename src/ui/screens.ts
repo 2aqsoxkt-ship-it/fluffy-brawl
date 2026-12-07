@@ -36,6 +36,8 @@ export interface RoomHandlers {
   onStart: () => void;
   onAddBot: () => void;
   onLeave: () => void;
+  onSize: (n: 2 | 3) => void;
+  onPick: (c: CharId) => void;
 }
 
 export class Screens {
@@ -93,7 +95,7 @@ export class Screens {
           <span class="kicker">MOBILE · 3D ARENA · 60FPS</span>
           <h1>毛茸茸乱斗</h1>
           <div class="en">FLUFFY BRAWL MOBILE</div>
-          <p class="desc">霓虹天台，60 秒，2 条命。把对面打下去，或者被打下去。</p>
+          <p class="desc">霓虹天台，90 秒，2 条命。把对面打下去，或者被打下去。</p>
         </div>
         <div class="lobby-tools">
           <span class="chip connecting"><i></i><span class="net-txt">连接中</span></span>
@@ -289,7 +291,20 @@ export class Screens {
             <button class="copy" data-a="copy">复制邀请链接</button>
           </div>
         </div>
-        <div class="slots">${slots}</div>
+        ${
+          room.phase === 'select'
+            ? `<div class="size-row">
+          <span class="size-label">人数</span>
+          <button class="seg ${mp === 2 ? 'on' : ''}" data-size="2"${isHost ? '' : ' disabled'}>1v1 单挑</button>
+          <button class="seg ${mp === 3 ? 'on' : ''}" data-size="3"${isHost ? '' : ' disabled'}>三人乱斗</button>
+        </div>`
+            : ''
+        }
+        <div class="slots" style="grid-template-columns: repeat(${mp}, 1fr)">${slots}</div>
+        <div class="pick-row">
+          <span class="size-label">我的角色</span>
+          ${CHARS.map((c) => `<button class="chip ${me?.charId === c.id ? 'on' : ''}" data-pick="${c.id}">${AVA[c.id]} ${escapeHtml(c.name)}</button>`).join('')}
+        </div>
         <div class="room-actions">
           <button class="pill" data-a="leave">离开</button>
           ${isHost ? '<button class="pill" data-a="bot">＋ 人机</button>' : ''}
@@ -305,6 +320,19 @@ export class Screens {
     el.querySelector('[data-a="bot"]')?.addEventListener('click', h.onAddBot);
     el.querySelector('[data-a="start"]')?.addEventListener('click', h.onStart);
     el.querySelector('[data-a="leave"]')?.addEventListener('click', h.onLeave);
+    el.querySelectorAll<HTMLButtonElement>('[data-size]').forEach((b) => {
+      b.addEventListener('click', () => {
+        if (b.disabled) return;
+        const n = Number(b.dataset.size) === 3 ? 3 : 2;
+        if (n !== mp) h.onSize(n);
+      });
+    });
+    el.querySelectorAll<HTMLButtonElement>('[data-pick]').forEach((b) => {
+      b.addEventListener('click', () => {
+        const id = b.dataset.pick as CharId;
+        if (id && id !== me?.charId) h.onPick(id);
+      });
+    });
   }
 
   hideRoom() {

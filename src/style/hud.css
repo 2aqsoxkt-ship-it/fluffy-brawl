@@ -25,7 +25,7 @@
   display: flex;
   flex-direction: column;
   gap: 6px;
-  width: min(300px, 30vw);
+  width: min(300px, calc(30 * var(--vw)));
 }
 
 .side.right {
@@ -290,7 +290,7 @@
 }
 
 .banner .b-main {
-  font-size: clamp(30px, 4.6vw, 54px);
+  font-size: clamp(30px, calc(4.6 * var(--vw)), 54px);
   font-weight: 900;
   letter-spacing: 0.1em;
   color: #fff;
@@ -310,7 +310,7 @@
   left: 50%;
   top: 42%;
   transform: translate(-50%, -50%);
-  font-size: clamp(60px, 10vw, 120px);
+  font-size: clamp(60px, calc(10 * var(--vw)), 120px);
   font-weight: 900;
   font-style: italic;
   color: #fff;
@@ -324,7 +324,7 @@
 }
 
 .countdown.go {
-  font-size: clamp(44px, 7.6vw, 92px);
+  font-size: clamp(44px, calc(7.6 * var(--vw)), 92px);
   color: var(--gold);
   text-shadow: 0 0 60px rgba(255, 200, 90, 0.8);
 }
@@ -371,7 +371,7 @@
   position: absolute;
   left: 0;
   right: 0;
-  height: 9vh;
+  height: calc(9 * var(--vh));
   background: linear-gradient(180deg, rgba(0, 0, 0, 0.92), rgba(0, 0, 0, 0.75));
   transform: scaleY(0);
   transition: transform 0.3s ease;
@@ -392,9 +392,9 @@
 .cine-name {
   position: absolute;
   left: 50%;
-  bottom: calc(11vh + 10px);
+  bottom: calc(calc(11 * var(--vh)) + 10px);
   transform: translateX(-50%);
-  font-size: clamp(16px, 2.4vw, 26px);
+  font-size: clamp(16px, calc(2.4 * var(--vw)), 26px);
   font-weight: 900;
   letter-spacing: 0.16em;
   white-space: nowrap;
@@ -461,7 +461,7 @@
   color: #7bffb0;
 }
 
-@media (max-height: 420px) {
+@media (max-height: 420px), (max-width: 420px) {
   .combo-pop .cnum {
     font-size: 40px;
   }
@@ -476,7 +476,7 @@
     font-size: 20px;
   }
   .side {
-    width: min(260px, 30vw);
+    width: min(260px, calc(30 * var(--vw)));
   }
 }
 
