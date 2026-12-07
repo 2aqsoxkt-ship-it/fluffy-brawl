@@ -161,7 +161,8 @@ export class TouchInput {
     const nx = dx / max;
     const ny = dy / max;
     this.dirX = nx;
-    this.dirZ = -ny;
+    // 屏幕向下 dy>0 对应 3D 世界 +Z（朝向镜头），向上 dy<0 对应 -Z（远离镜头），与 keyVec 保持一致
+    this.dirZ = ny;
     this.mag = Math.min(1, len / max);
     this.dash = this.mag > 0.9;
     this.stick.classList.toggle('dash', this.dash);
