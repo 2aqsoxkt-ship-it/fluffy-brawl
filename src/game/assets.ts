@@ -1,7 +1,16 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { buildAutoRig } from './rig.js';
+import type { RigBones, RigKind } from './rig.js';
 
 export type ModelKey = 'cat' | 'dog' | 'office' | 'girl';
+
+const RIG_KIND: Record<ModelKey, RigKind> = {
+  cat: 'quad',
+  dog: 'quad',
+  office: 'office',
+  girl: 'girl',
+};
 
 const FILES: Record<ModelKey, string> = {
   cat: 'mobile_white_cat.glb',
@@ -93,13 +102,11 @@ export class Assets {
     }
     const clone = info.object.clone(true);
     const mats: THREE.Material[] = [];
-    const meshes: THREE.Mesh[] = [];
+    const rigs: RigBones[] = [];
+    const toReplace: { parent: THREE.Object3D; oldMesh: THREE.Mesh; mat: THREE.Material }[] = [];
     clone.traverse((child) => {
       const mesh = child as THREE.Mesh;
       if (!mesh.isMesh) return;
-      meshes.push(mesh);
-      mesh.castShadow = true;
-      mesh.receiveShadow = false;
       const prev = mesh.material as THREE.MeshStandardMaterial;
       const map = prev && 'map' in prev ? (prev.map as THREE.Texture | null) : null;
       if (map) map.colorSpace = THREE.SRGBColorSpace;
@@ -111,13 +118,23 @@ export class Assets {
         emissiveIntensity: opts.tint ?? 0.04,
       });
       mat.name = 'toon';
-      mesh.material = mat;
       mats.push(mat);
+      if (mesh.parent) {
+        toReplace.push({ parent: mesh.parent, oldMesh: mesh, mat });
+      }
     });
-    // 注：不采用整体 scale 放大 BackSide 黑壳描边（非球体模型等比放大会导致黑壳与本体互相穿插产生黑斑/杂线）
-    // 改用干净的 Toon 着色 + 轻微边缘自发光，保持模型表面完整无穿模
+    for (const item of toReplace) {
+      const { skinned, bones } = buildAutoRig(item.oldMesh, RIG_KIND[key], item.mat);
+      skinned.position.copy(item.oldMesh.position);
+      skinned.rotation.copy(item.oldMesh.rotation);
+      skinned.scale.copy(item.oldMesh.scale);
+      item.parent.add(skinned);
+      item.parent.remove(item.oldMesh);
+      rigs.push(bones);
+    }
     group.add(clone);
     group.userData.materials = mats;
+    group.userData.rigs = rigs;
     return group;
   }
 }

@@ -1,6 +1,8 @@
 import * as THREE from 'three';
 import { assets, glowSprite, toonGradient } from './assets.js';
 import type { ModelKey } from './assets.js';
+import { updateRigBones } from './rig.js';
+import type { RigBones } from './rig.js';
 import type { CharId } from '../shared/types.js';
 import { getChar } from '../shared/characters.js';
 
@@ -209,6 +211,7 @@ export class Showcase {
         const ph = (g.userData.phase as number) || 0;
         g.position.y = Math.abs(Math.sin(this.t * 2 + ph)) * 0.045;
         g.rotation.z = Math.sin(this.t * 1.6 + ph) * 0.015;
+        this.animateGroupRigs(g, this.t + ph);
       }
       this.camera.position.y = 1.95 + Math.sin(this.t * 0.7) * 0.045;
       // 看向左侧偏一点：把三人组推到画面右半边（避开左侧按钮），同时别推到广角边缘被放大裁脚
@@ -218,6 +221,7 @@ export class Showcase {
       if (model) {
         model.rotation.y = this.targetYaw + Math.sin(this.t * 0.5) * 0.12;
         model.position.y = Math.abs(Math.sin(this.t * 1.9)) * 0.04;
+        this.animateGroupRigs(model, this.t);
       }
       this.camera.position.x = -0.92 + Math.sin(this.t * 0.5) * 0.08;
       this.camera.lookAt(-0.78, 1.16, 0);
@@ -230,5 +234,25 @@ export class Showcase {
     this.light.intensity = 14 + Math.sin(this.t * 3.1) * 4;
     this.particles.rotation.y += dt * 0.03;
     void toonGradient;
+  }
+
+  private animateGroupRigs(group: THREE.Group, time: number) {
+    const cid = (group.userData.charId as CharId) || 'duo';
+    group.children.forEach((child, idx) => {
+      const rigs = (child.userData.rigs as RigBones[] | undefined) || [];
+      for (const r of rigs) {
+        updateRigBones(r, {
+          action: 'idle',
+          actT: 0,
+          actDur: 0,
+          time,
+          charId: cid,
+          comboIndex: 1,
+          skill: '',
+          alive: true,
+          isSub: idx > 0,
+        });
+      }
+    });
   }
 }

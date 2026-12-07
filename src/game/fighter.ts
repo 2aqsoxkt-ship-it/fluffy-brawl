@@ -3,6 +3,8 @@ import { assets, setMaterialFlash, glowSprite } from './assets.js';
 import type { ModelKey } from './assets.js';
 import { computePose } from './anim.js';
 import type { AnimInput } from './anim.js';
+import { updateRigBones } from './rig.js';
+import type { RigBones } from './rig.js';
 import type { ActionKind, CharId } from '../shared/types.js';
 import { getChar } from '../shared/characters.js';
 
@@ -32,7 +34,7 @@ export class FighterView {
   comboIndex = 1;
   readonly id: string;
   readonly charId: CharId;
-  private models: { group: THREE.Group; mats: THREE.Material[] }[] = [];
+  private models: { group: THREE.Group; mats: THREE.Material[]; rigs: RigBones[] }[] = [];
   private ring: THREE.Mesh;
   private aura: THREE.Sprite;
   private shield: THREE.Sprite;
@@ -61,7 +63,11 @@ export class FighterView {
         g.position.set(i === 0 ? 0.22 : -0.58, 0, i === 0 ? 0.08 : -0.26);
       }
       this.body.add(g);
-      this.models.push({ group: g, mats: (g.userData.materials as THREE.Material[]) || [] });
+      this.models.push({
+        group: g,
+        mats: (g.userData.materials as THREE.Material[]) || [],
+        rigs: (g.userData.rigs as RigBones[]) || [],
+      });
     });
 
     const ringMat = new THREE.MeshBasicMaterial({
@@ -148,6 +154,24 @@ export class FighterView {
         m.group.visible = isLead || (pose.subVisible && snap.alive);
       });
     }
+
+    // 驱动真实骨骼（手脚关节摆动、四足奔跑、摇尾巴、头部点头、转椅滚轮自转）
+    this.models.forEach((m, i) => {
+      const isSub = this.charId === 'duo' && i !== leadIdx;
+      for (const rig of m.rigs) {
+        updateRigBones(rig, {
+          action: anim.action,
+          actT: anim.actT,
+          actDur: anim.actDur,
+          time: now,
+          charId: this.charId,
+          comboIndex: anim.comboIndex,
+          skill: anim.skill,
+          alive: snap.alive,
+          isSub,
+        });
+      }
+    });
 
     this.swapPulse = Math.max(0, this.swapPulse - dt);
     if (this.swapPulse > 0) {
