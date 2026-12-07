@@ -1,0 +1,1174 @@
+import {
+  ARENA_R,
+  COUNTDOWN,
+  DT,
+  GRAVITY,
+  LIVES,
+  MATCH_TIME,
+  RESPAWN_DELAY,
+  RESPAWN_INVULN,
+  RINGOUT_KB,
+  TICK_RATE,
+  ULT_COST,
+} from './constants.js';
+import { getChar } from './characters.js';
+import type {
+  ActionKind,
+  AttackStep,
+  CharId,
+  InputFrame,
+  SimEvent,
+  SkillDef,
+  Snapshot,
+  UltDef,
+  Vec3,
+} from './types.js';
+
+const sec = (s: number) => Math.max(1, Math.round(s * TICK_RATE));
+
+export interface ActiveAction {
+  kind: ActionKind;
+  comboIndex: number;
+  windup: number;
+  active: number;
+  recovery: number;
+  dmg: number;
+  range: number;
+  arc: number;
+  radius: number;
+  kb: number;
+  hitstun: number;
+  launch: number;
+  lunge: number;
+  hits: number;
+  interval: number;
+  phase: 'windup' | 'active' | 'recover';
+  t: number;
+  hitCount: number;
+  hitIds: Set<string>;
+  skillId: string;
+  aim: { x: number; z: number } | null;
+  heavy: boolean;
+}
+
+export interface Proj {
+  id: number;
+  kind: string;
+  owner: string;
+  sx: number;
+  sz: number;
+  tx: number;
+  tz: number;
+  x: number;
+  y: number;
+  z: number;
+  t: number;
+  dur: number;
+  radius: number;
+  dmg: number;
+  kb: number;
+  hitstun: number;
+  done: boolean;
+}
+
+export interface Zone {
+  id: number;
+  kind: string;
+  owner: string;
+  x: number;
+  z: number;
+  r: number;
+  t: number;
+  dur: number;
+  dmg: number;
+  slow: number;
+  hitIds: Set<string>;
+}
+
+export interface SimPlayer {
+  id: string;
+  charId: CharId;
+  name: string;
+  bot: boolean;
+  lead: number;
+  pos: Vec3;
+  velX: number;
+  velZ: number;
+  vy: number;
+  face: number;
+  hp: number;
+  maxHp: number;
+  lives: number;
+  energy: number;
+  action: ActionKind;
+  actT: number;
+  actDur: number;
+  act: ActiveAction | null;
+  hitstun: number;
+  invuln: number;
+  slowT: number;
+  slowMul: number;
+  cd: [number, number];
+  dodgeCd: number;
+  comboIndex: number;
+  comboWindow: number;
+  comboCount: number;
+  comboT: number;
+  comboMax: number;
+  dmgDealt: number;
+  score: number;
+  falling: boolean;
+  respawnT: number;
+  alive: boolean;
+  buf: { attack: number; s1: number; s2: number; dodge: number; ult: number; swap: number };
+  perfectT: number;
+  drifting: boolean;
+  bouncedCd: number;
+  lastSkill: string;
+  moveX: number;
+  moveZ: number;
+  dashing: boolean;
+  spawnIndex: number;
+  lastHitTick: number;
+  lastHitBy: string;
+  hitDir: { x: number; z: number };
+  trailT: number;
+  input: InputFrame | null;
+  aim: { x: number; z: number } | null;
+  believeAction: ActionKind;
+}
+
+export interface MatchState {
+  tick: number;
+  phase: 'countdown' | 'fight' | 'ended';
+  timeLeftTicks: number;
+  players: SimPlayer[];
+  projs: Proj[];
+  zones: Zone[];
+  events: SimEvent[];
+  eventSeq: number;
+  nextId: number;
+  winner: string | null;
+  arenaR: number;
+  seed: number;
+}
+
+// 3 人局按 120° 均匀分布，否则三人全挤在 +x 半场，镜头质心偏到一侧、擂台会被推出画面
+const SPAWN_ANGLE = [Math.PI * 0.5, Math.PI * 1.1667, Math.PI * 1.8333];
+
+function mkPlayer(id: string, charId: CharId, name: string, bot: boolean, idx: number, total: number): SimPlayer {
+  const ch = getChar(charId);
+  const angle = total === 3 ? SPAWN_ANGLE[idx] : idx === 0 ? Math.PI * 0.5 : Math.PI * 1.5;
+  const r = total === 3 ? 3.3 : 2.8;
+  return {
+    id,
+    charId,
+    name,
+    bot,
+    lead: 0,
+    pos: { x: Math.sin(angle) * r, y: 0, z: Math.cos(angle) * r },
+    velX: 0,
+    velZ: 0,
+    vy: 0,
+    face: Math.atan2(-Math.sin(angle), -Math.cos(angle)),
+    hp: ch.hp,
+    maxHp: ch.hp,
+    lives: LIVES,
+    energy: 0,
+    action: 'idle',
+    actT: 0,
+    actDur: 0,
+    act: null,
+    hitstun: 0,
+    invuln: TICK_RATE,
+    slowT: 0,
+    slowMul: 0,
+    cd: [0, 0],
+    dodgeCd: 0,
+    comboIndex: 0,
+    comboWindow: 0,
+    comboCount: 0,
+    comboT: 0,
+    comboMax: 0,
+    dmgDealt: 0,
+    score: 0,
+    falling: false,
+    respawnT: 0,
+    alive: true,
+    buf: { attack: 0, s1: 0, s2: 0, dodge: 0, ult: 0, swap: 0 },
+    perfectT: 0,
+    drifting: false,
+    bouncedCd: 0,
+    lastSkill: '',
+    moveX: 0,
+    moveZ: 0,
+    dashing: false,
+    spawnIndex: idx,
+    lastHitTick: -999,
+    lastHitBy: '',
+    hitDir: { x: 0, z: 1 },
+    trailT: 0,
+    input: null,
+    aim: null,
+    believeAction: 'idle',
+  };
+}
+
+export interface MatchSetupPlayer {
+  id: string;
+  charId: CharId;
+  name: string;
+  bot?: boolean;
+}
+
+export function createMatch(setup: MatchSetupPlayer[], seed = Date.now()): MatchState {
+  const players = setup.map((p, i) => mkPlayer(p.id, p.charId, p.name, !!p.bot, i, setup.length));
+  return {
+    tick: 0,
+    phase: 'countdown',
+    timeLeftTicks: MATCH_TIME * TICK_RATE,
+    players,
+    projs: [],
+    zones: [],
+    events: [],
+    eventSeq: 0,
+    nextId: 1,
+    winner: null,
+    arenaR: ARENA_R,
+    seed,
+  };
+}
+
+export function setPlayerInput(m: MatchState, id: string, inp: InputFrame | null) {
+  const p = m.players.find((x) => x.id === id);
+  if (p) p.input = inp;
+}
+
+export function getPlayer(m: MatchState, id: string) {
+  return m.players.find((p) => p.id === id) ?? null;
+}
+
+type EvInput = SimEvent extends infer U ? (U extends SimEvent ? Omit<U, 'id'> : never) : never;
+
+function ev(m: MatchState, e: EvInput): void {
+  m.events.push({ ...e, id: ++m.eventSeq } as SimEvent);
+}
+
+function dist(ax: number, az: number, bx: number, bz: number) {
+  const dx = ax - bx;
+  const dz = az - bz;
+  return Math.sqrt(dx * dx + dz * dz);
+}
+
+function wrapAngle(a: number) {
+  while (a > Math.PI) a -= Math.PI * 2;
+  while (a < -Math.PI) a += Math.PI * 2;
+  return a;
+}
+
+export function nearestEnemy(m: MatchState, p: SimPlayer, maxDist = 999): SimPlayer | null {
+  let best: SimPlayer | null = null;
+  let bd = maxDist;
+  for (const o of m.players) {
+    if (o.id === p.id || !o.alive) continue;
+    const d = dist(p.pos.x, p.pos.z, o.pos.x, o.pos.z);
+    if (d < bd) {
+      bd = d;
+      best = o;
+    }
+  }
+  return best;
+}
+
+function canAct(p: SimPlayer) {
+  return p.hitstun <= 0 && (p.action === 'idle' || p.action === 'run' || p.action === 'dash');
+}
+
+interface ActionData {
+  windup: number;
+  active: number;
+  recovery: number;
+  dmg: number;
+  range: number;
+  arc: number;
+  radius: number;
+  kb: number;
+  hitstun: number;
+  launch: number;
+  lunge: number;
+  hits: number;
+  interval: number;
+  skillId: string;
+  aim: { x: number; z: number } | null;
+  heavy: boolean;
+}
+
+function startAction(m: MatchState, p: SimPlayer, kind: ActionKind, d: ActionData, comboIndex = 0) {
+  p.action = kind;
+  p.actT = 0;
+  p.actDur = d.windup + d.active + d.recovery;
+  p.act = {
+    kind,
+    comboIndex,
+    windup: d.windup,
+    active: d.active,
+    recovery: d.recovery,
+    dmg: d.dmg,
+    range: d.range,
+    arc: d.arc,
+    radius: d.radius,
+    kb: d.kb,
+    hitstun: d.hitstun,
+    launch: d.launch,
+    lunge: d.lunge,
+    hits: d.hits,
+    interval: d.interval,
+    phase: 'windup',
+    t: 0,
+    hitCount: 0,
+    hitIds: new Set(),
+    skillId: d.skillId,
+    aim: d.aim,
+    heavy: d.heavy,
+  };
+}
+
+function skillData(s: SkillDef, chRadius: number): ActionData {
+  return {
+    windup: sec(s.windup),
+    active: sec(s.active),
+    recovery: sec(s.recovery),
+    dmg: s.dmg,
+    range: s.kind === 'dashStrike' ? s.range : s.radius,
+    arc: s.kind === 'spin' || s.kind === 'zone' ? 360 : 170,
+    radius: s.radius || chRadius,
+    kb: s.kb,
+    hitstun: sec(s.hitstun),
+    launch: s.launch,
+    lunge: s.lunge,
+    hits: s.hits,
+    interval: s.interval,
+    skillId: s.id,
+    aim: null,
+    heavy: true,
+  };
+}
+
+function ultData(u: UltDef): ActionData {
+  return {
+    windup: 8,
+    active: Math.max(20, sec(u.dur) - 8),
+    recovery: 10,
+    dmg: u.dmg,
+    range: u.radius,
+    arc: 360,
+    radius: u.radius,
+    kb: u.kb,
+    hitstun: 12,
+    launch: 0,
+    lunge: u.lunge,
+    hits: u.hits,
+    interval: u.interval,
+    skillId: u.id,
+    aim: null,
+    heavy: true,
+  };
+}
+
+function lungeStep(p: SimPlayer) {
+  const a = p.act;
+  if (!a) return;
+  if (a.phase === 'windup' || a.phase === 'active') {
+    const speed = a.lunge * (a.phase === 'active' ? 1 : 0.1);
+    if (speed > 0) {
+      p.pos.x += Math.sin(p.face) * speed * DT;
+      p.pos.z += Math.cos(p.face) * speed * DT;
+    }
+  }
+}
+
+function applyHit(
+  m: MatchState,
+  src: SimPlayer,
+  dst: SimPlayer,
+  dmg: number,
+  kb: number,
+  hitstun: number,
+  launch: number,
+  heavy: boolean,
+  skillId: string,
+  dirX: number,
+  dirZ: number,
+) {
+  if (!dst.alive) return;
+  if (dst.invuln > 0) {
+    if (dst.perfectT > 0 && dst.action === 'dodge') {
+      dst.perfectT = 0;
+      dst.energy = Math.min(ULT_COST, dst.energy + 14);
+      ev(m, { t: 'perfect', src: dst.id });
+      if (src.act) src.act.t = Math.max(0, src.act.t - 8);
+    }
+    return;
+  }
+  if (dst.action === 'dodge') return;
+
+  const armor = dst.charId === 'office' && dst.action === 'attack' && dst.dashing;
+  const scale = Math.max(0.55, 1 - src.comboCount * 0.05);
+  const real = Math.max(1, Math.round(dmg * scale * (armor ? 0.7 : 1)));
+
+  dst.hp = Math.max(0, dst.hp - real);
+  src.dmgDealt += real;
+  src.comboCount += 1;
+  src.comboT = 40;
+  src.comboMax = Math.max(src.comboMax, src.comboCount);
+  src.energy = Math.min(ULT_COST, src.energy + 7);
+  dst.energy = Math.min(ULT_COST, dst.energy + 5);
+  dst.lastHitTick = m.tick;
+  dst.lastHitBy = src.id;
+  dst.hitDir = { x: dirX, z: dirZ };
+
+  if (!armor) {
+    dst.hitstun = Math.max(dst.hitstun, hitstun);
+    dst.action = 'hit';
+    dst.actT = 0;
+    dst.actDur = hitstun;
+    dst.act = null;
+    dst.comboIndex = 0;
+    dst.comboWindow = 0;
+    dst.buf.attack = 0;
+    dst.buf.s1 = 0;
+    dst.buf.s2 = 0;
+  }
+
+  const weight = getChar(dst.charId).weight;
+  const impulse = (kb / weight) * (heavy ? 1.05 : 0.9);
+  dst.velX += dirX * impulse;
+  dst.velZ += dirZ * impulse;
+  if (launch > 0) {
+    dst.vy = launch;
+    dst.pos.y = Math.max(dst.pos.y, 0.02);
+  }
+  dst.face = Math.atan2(-dirX, -dirZ);
+
+  ev(m, {
+    t: 'hit',
+    src: src.id,
+    dst: dst.id,
+    dmg: real,
+    combo: src.comboCount,
+    heavy,
+    x: dst.pos.x,
+    y: dst.pos.y + getChar(dst.charId).height * 0.62,
+    z: dst.pos.z,
+    kbx: dirX * impulse,
+    kbz: dirZ * impulse,
+    skill: skillId,
+  });
+
+  if (dst.hp <= 0) knockOut(m, dst, src.id, false);
+}
+
+function knockOut(m: MatchState, p: SimPlayer, by: string, ringout: boolean) {
+  if (!p.alive) return;
+  p.alive = false;
+  p.lives -= 1;
+  p.action = 'ko';
+  p.act = null;
+  p.actT = 0;
+  p.actDur = 0;
+  p.hitstun = 0;
+  p.hp = 0;
+  p.comboIndex = 0;
+  p.buf.attack = 0;
+  p.velX *= 0.35;
+  p.velZ *= 0.35;
+  p.vy = 0;
+  p.score = p.dmgDealt;
+  ev(m, { t: 'ko', src: p.id, by, ringout });
+  if (p.lives > 0) {
+    p.respawnT = sec(RESPAWN_DELAY);
+    p.falling = ringout;
+  } else {
+    p.falling = ringout;
+    p.respawnT = 0;
+  }
+}
+
+function respawn(m: MatchState, p: SimPlayer) {
+  const ch = getChar(p.charId);
+  let px = Math.sin(p.spawnIndex * 2.1 + 1.2) * 3.1;
+  let pz = Math.cos(p.spawnIndex * 2.1 + 1.2) * 3.1;
+  const foe = nearestEnemy(m, p);
+  if (foe) {
+    const away = Math.atan2(p.pos.x - foe.pos.x, p.pos.z - foe.pos.z);
+    px = Math.sin(away) * 3.1;
+    pz = Math.cos(away) * 3.1;
+  }
+  p.pos.x = px;
+  p.pos.z = pz;
+  p.pos.y = 0;
+  p.velX = 0;
+  p.velZ = 0;
+  p.vy = 0;
+  p.hp = ch.hp;
+  p.maxHp = ch.hp;
+  p.alive = true;
+  p.falling = false;
+  p.action = 'respawn';
+  p.actT = 0;
+  p.actDur = sec(0.45);
+  p.act = null;
+  p.hitstun = 0;
+  p.invuln = sec(RESPAWN_INVULN);
+  p.comboIndex = 0;
+  p.comboCount = 0;
+  p.respawnT = 0;
+  p.cd = [0, 0];
+  p.dodgeCd = 0;
+  p.face = Math.atan2(-px, -pz);
+  ev(m, { t: 'respawn', src: p.id });
+}
+
+function readInput(p: SimPlayer) {
+  const inp = p.input;
+  if (!inp) {
+    p.moveX = 0;
+    p.moveZ = 0;
+    p.dashing = false;
+    return;
+  }
+  let mx = inp.mx;
+  let mz = inp.mz;
+  const len = Math.hypot(mx, mz);
+  if (len > 1) {
+    mx /= len;
+    mz /= len;
+  }
+  p.moveX = mx;
+  p.moveZ = mz;
+  p.dashing = inp.dash && len > 0.88;
+  const B = 8;
+  if (inp.attack) p.buf.attack = B;
+  if (inp.s1) p.buf.s1 = B;
+  if (inp.s2) p.buf.s2 = B;
+  if (inp.dodge) p.buf.dodge = B;
+  if (inp.ult) p.buf.ult = B;
+  if (inp.swap) p.buf.swap = B;
+  if (inp.aimX !== null && inp.aimZ !== null) {
+    p.aim = { x: inp.aimX, z: inp.aimZ };
+    inp.aimX = null;
+    inp.aimZ = null;
+  }
+}
+
+function tryStartAttack(m: MatchState, p: SimPlayer) {
+  const ch = getChar(p.charId);
+  const inChain = p.comboWindow > 0 && p.comboIndex > 0;
+  const idx = inChain ? Math.min(p.comboIndex, ch.combo.length - 1) : 0;
+  const step: AttackStep = ch.combo[idx];
+  const target = nearestEnemy(m, p, 6.5);
+  if (target) p.face = Math.atan2(target.pos.x - p.pos.x, target.pos.z - p.pos.z);
+
+  const airborne = target && target.pos.y > 0.65 && dist(p.pos.x, p.pos.z, target.pos.x, target.pos.z) < 4.2;
+  if (airborne && p.charId === 'girl' && p.pos.y < 0.3) {
+    p.vy = 8.4;
+    p.pos.y = 0.32;
+  }
+
+  startAction(
+    m,
+    p,
+    'attack',
+    {
+      windup: sec(step.windup),
+      active: sec(step.active),
+      recovery: sec(step.recovery),
+      dmg: step.dmg,
+      range: step.range,
+      arc: step.arc,
+      radius: 0,
+      kb: step.kb,
+      hitstun: sec(step.hitstun),
+      launch: step.launch,
+      lunge: step.lunge,
+      hits: 1,
+      interval: 0,
+      skillId: 'combo' + (idx + 1),
+      aim: null,
+      heavy: !!step.heavy,
+    },
+    idx + 1,
+  );
+  p.comboIndex = idx + 1 >= ch.combo.length ? 0 : idx + 1;
+  p.comboWindow = 0;
+}
+
+function tryStartSkill(m: MatchState, p: SimPlayer, which: 0 | 1): boolean {
+  const ch = getChar(p.charId);
+  const s = ch.skills[which];
+  if (p.cd[which] > 0) return false;
+  const target = nearestEnemy(m, p, 9);
+  const aim = p.aim;
+  const data = skillData(s, ch.radius);
+  let dirX = p.moveX;
+  let dirZ = p.moveZ;
+
+  if (s.aim) {
+    if (aim) {
+      const dx = aim.x - p.pos.x;
+      const dz = aim.z - p.pos.z;
+      const d = Math.hypot(dx, dz) || 1;
+      dirX = dx / d;
+      dirZ = dz / d;
+      const maxRange = s.kind === 'projectile' ? 10 : 8;
+      const dd = Math.min(d, maxRange);
+      data.aim = { x: p.pos.x + dirX * dd, z: p.pos.z + dirZ * dd };
+      p.face = Math.atan2(dirX, dirZ);
+    } else if (target) {
+      p.face = Math.atan2(target.pos.x - p.pos.x, target.pos.z - p.pos.z);
+      data.aim = { x: target.pos.x, z: target.pos.z };
+    } else {
+      data.aim = { x: p.pos.x + Math.sin(p.face) * 5, z: p.pos.z + Math.cos(p.face) * 5 };
+    }
+  } else if (target) {
+    p.face = Math.atan2(target.pos.x - p.pos.x, target.pos.z - p.pos.z);
+  }
+
+  startAction(m, p, which === 0 ? 'skill1' : 'skill2', data);
+  p.cd[which] = sec(s.cd);
+  p.lastSkill = s.id;
+  ev(m, {
+    t: 'cast',
+    src: p.id,
+    skill: s.id,
+    aimX: data.aim ? data.aim.x : p.pos.x + Math.sin(p.face) * 3,
+    aimZ: data.aim ? data.aim.z : p.pos.z + Math.cos(p.face) * 3,
+  });
+  p.comboIndex = 0;
+  p.comboWindow = 0;
+  return true;
+}
+
+function tryStartDodge(m: MatchState, p: SimPlayer) {
+  if (p.dodgeCd > 0) return;
+  let dx = p.moveX;
+  let dz = p.moveZ;
+  if (Math.hypot(dx, dz) < 0.2) {
+    dx = -Math.sin(p.face);
+    dz = -Math.cos(p.face);
+  }
+  const len = Math.hypot(dx, dz) || 1;
+  p.action = 'dodge';
+  p.actT = 0;
+  p.actDur = sec(0.3);
+  p.act = null;
+  p.face = Math.atan2(dx / len, dz / len);
+  p.velX = (dx / len) * 15.5;
+  p.velZ = (dz / len) * 15.5;
+  p.invuln = sec(0.26);
+  p.perfectT = 7;
+  p.dodgeCd = sec(1.6);
+  p.hitstun = 0;
+  p.comboIndex = 0;
+  ev(m, { t: 'dodge', src: p.id, perfect: false });
+}
+
+function tryStartUlt(m: MatchState, p: SimPlayer) {
+  const ch = getChar(p.charId);
+  const target = nearestEnemy(m, p, 14);
+  if (target) p.face = Math.atan2(target.pos.x - p.pos.x, target.pos.z - p.pos.z);
+  startAction(m, p, 'ult', ultData(ch.ult));
+  p.energy = 0;
+  p.comboIndex = 0;
+  p.comboWindow = 0;
+  p.invuln = sec(0.55);
+  p.falling = false;
+  ev(m, { t: 'ult', src: p.id });
+}
+
+function meleeCheck(m: MatchState, p: SimPlayer, a: ActiveAction) {
+  for (const o of m.players) {
+    if (o.id === p.id || !o.alive) continue;
+    const d = dist(p.pos.x, p.pos.z, o.pos.x, o.pos.z);
+    const reach = a.range + getChar(o.charId).radius;
+    if (d > reach) continue;
+    const ang = Math.atan2(o.pos.x - p.pos.x, o.pos.z - p.pos.z);
+    const diff = Math.abs(wrapAngle(ang - p.face));
+    if (a.arc < 360 && diff > (a.arc * Math.PI) / 360) continue;
+    if (a.hits === 1) {
+      if (a.hitIds.has(o.id)) continue;
+      a.hitIds.add(o.id);
+    }
+    const dirX = d < 0.01 ? Math.sin(p.face) : (o.pos.x - p.pos.x) / d;
+    const dirZ = d < 0.01 ? Math.cos(p.face) : (o.pos.z - p.pos.z) / d;
+    applyHit(m, p, o, a.dmg, a.kb, a.hitstun, a.launch, a.heavy, a.skillId, dirX, dirZ);
+  }
+}
+
+function spawnSkill(m: MatchState, p: SimPlayer, a: ActiveAction) {
+  const ch = getChar(p.charId);
+  const s = ch.skills.find((x) => x.id === a.skillId);
+  if (!s) return;
+  if (s.kind === 'projectile') {
+    const tx = a.aim ? a.aim.x : p.pos.x + Math.sin(p.face) * 6;
+    const tz = a.aim ? a.aim.z : p.pos.z + Math.cos(p.face) * 6;
+    const d = dist(p.pos.x, p.pos.z, tx, tz);
+    const kind = p.charId === 'duo' ? (p.lead === 0 ? 'cat' : 'dog') : p.charId === 'office' ? 'coffee' : 'bag';
+    m.projs.push({
+      id: m.nextId++,
+      kind,
+      owner: p.id,
+      sx: p.pos.x + Math.sin(p.face) * 0.5,
+      sz: p.pos.z + Math.cos(p.face) * 0.5,
+      tx,
+      tz,
+      x: p.pos.x,
+      y: 1,
+      z: p.pos.z,
+      t: 0,
+      dur: Math.round(Math.max(0.35, d / s.projSpeed) * TICK_RATE),
+      radius: s.radius,
+      dmg: s.dmg,
+      kb: s.kb,
+      hitstun: sec(s.hitstun),
+      done: false,
+    });
+  } else if (s.kind === 'zone') {
+    const tx = a.aim ? a.aim.x : p.pos.x + Math.sin(p.face) * 3.5;
+    const tz = a.aim ? a.aim.z : p.pos.z + Math.cos(p.face) * 3.5;
+    m.zones.push({
+      id: m.nextId++,
+      kind: 'coffee',
+      owner: p.id,
+      x: tx,
+      z: tz,
+      r: s.radius,
+      t: 0,
+      dur: sec(4),
+      dmg: s.dmg,
+      slow: s.slow,
+      hitIds: new Set(),
+    });
+  }
+}
+
+function stepProjectiles(m: MatchState) {
+  for (const pr of m.projs) {
+    if (pr.done) continue;
+    pr.t += 1;
+    const k = Math.min(1, pr.t / pr.dur);
+    pr.x = pr.sx + (pr.tx - pr.sx) * k;
+    pr.z = pr.sz + (pr.tz - pr.sz) * k;
+    pr.y = 1.1 + Math.sin(Math.PI * k) * 1.7;
+    if (k >= 1) {
+      pr.done = true;
+      const owner = m.players.find((p) => p.id === pr.owner);
+      for (const o of m.players) {
+        if (o.id === pr.owner || !o.alive) continue;
+        const d = dist(pr.x, pr.z, o.pos.x, o.pos.z);
+        if (d > pr.radius + getChar(o.charId).radius) continue;
+        const dirX = d < 0.01 ? 0 : (o.pos.x - pr.x) / d;
+        const dirZ = d < 0.01 ? 1 : (o.pos.z - pr.z) / d;
+        if (owner) applyHit(m, owner, o, pr.dmg, pr.kb, pr.hitstun, 3.2, true, 'duo_s2', dirX, dirZ);
+      }
+      ev(m, { t: 'boom', x: pr.x, y: pr.y, z: pr.z, r: pr.radius, kind: pr.kind });
+    }
+  }
+  m.projs = m.projs.filter((p) => !p.done);
+  for (const z of m.zones) z.t += 1;
+  m.zones = m.zones.filter((z) => z.t < z.dur);
+}
+
+function stepZones(m: MatchState) {
+  for (const z of m.zones) {
+    const owner = m.players.find((p) => p.id === z.owner);
+    for (const o of m.players) {
+      if (o.id === z.owner || !o.alive) continue;
+      const d = dist(z.x, z.z, o.pos.x, o.pos.z);
+      if (d > z.r + getChar(o.charId).radius) continue;
+      o.slowT = Math.max(o.slowT, sec(0.7));
+      o.slowMul = z.slow;
+      if (owner && !z.hitIds.has(o.id)) {
+        z.hitIds.add(o.id);
+        const dirX = d < 0.01 ? 0 : (o.pos.x - z.x) / d;
+        const dirZ = d < 0.01 ? 1 : (o.pos.z - z.z) / d;
+        applyHit(m, owner, o, z.dmg, 2.5, sec(0.2), 0, false, 'office_s2', dirX, dirZ);
+      }
+    }
+  }
+}
+
+function physics(m: MatchState, p: SimPlayer) {
+  const slow = p.slowT > 0 ? 1 - p.slowMul : 1;
+  if (p.hitstun <= 0 && p.alive) {
+    const ch = getChar(p.charId);
+    const canMove = p.action === 'idle' || p.action === 'run' || p.action === 'dash';
+    if (canMove && (Math.abs(p.moveX) > 0.05 || Math.abs(p.moveZ) > 0.05)) {
+      let speed = ch.speed * slow;
+      if (p.dashing) speed *= p.charId === 'office' ? 1.72 : 1.42;
+      p.pos.x += p.moveX * speed * DT;
+      p.pos.z += p.moveZ * speed * DT;
+      p.action = p.dashing ? 'dash' : 'run';
+      p.drifting = p.dashing && p.charId === 'office';
+      const want = Math.atan2(p.moveX, p.moveZ);
+      p.face = p.face + wrapAngle(want - p.face) * 0.3;
+      p.trailT += 1;
+    } else if (canMove) {
+      p.action = 'idle';
+      p.drifting = false;
+      p.trailT = Math.max(0, p.trailT - 2);
+    }
+  } else if (p.action === 'dodge') {
+    p.pos.x += p.velX * DT;
+    p.pos.z += p.velZ * DT;
+    p.velX *= 0.84;
+    p.velZ *= 0.84;
+    p.trailT += 2;
+  }
+
+  p.pos.x += p.velX * DT;
+  p.pos.z += p.velZ * DT;
+  const decay = Math.exp(-7 * DT);
+  p.velX *= decay;
+  p.velZ *= decay;
+  if (Math.abs(p.velX) < 0.02) p.velX = 0;
+  if (Math.abs(p.velZ) < 0.02) p.velZ = 0;
+
+  if (p.pos.y > 0 || p.vy !== 0) {
+    p.vy += GRAVITY * DT;
+    p.pos.y += p.vy * DT;
+    if (p.pos.y <= 0) {
+      p.pos.y = 0;
+      if (p.vy < -8) {
+        if (p.action !== 'ult') p.hitstun = Math.max(p.hitstun, sec(0.14));
+      }
+      p.vy = 0;
+    }
+  }
+
+  const chBound = getChar(p.charId);
+  const maxR = Math.max(1, m.arenaR - chBound.radius - 0.12);
+  const r = Math.hypot(p.pos.x, p.pos.z);
+  if (r > maxR && p.alive) {
+    const kbMag = Math.hypot(p.velX, p.velZ);
+    if (kbMag >= RINGOUT_KB && p.bouncedCd <= 0) {
+      ev(m, { t: 'fence', x: (p.pos.x / r) * m.arenaR, z: (p.pos.z / r) * m.arenaR, angle: Math.atan2(p.pos.x, p.pos.z) });
+      knockOut(m, p, p.lastHitBy, true);
+      return;
+    }
+    const inv = maxR / r;
+    p.pos.x *= inv;
+    p.pos.z *= inv;
+    const nx = p.pos.x / maxR;
+    const nz = p.pos.z / maxR;
+    const vn = p.velX * nx + p.velZ * nz;
+    if (vn > 1.2 && p.bouncedCd <= 0) {
+      p.velX -= 1.7 * vn * nx;
+      p.velZ -= 1.7 * vn * nz;
+      p.bouncedCd = 9;
+      ev(m, { t: 'bounce', src: p.id, x: p.pos.x, z: p.pos.z });
+    } else if (vn > 0) {
+      p.velX -= vn * nx;
+      p.velZ -= vn * nz;
+    }
+  }
+}
+
+/** 角色之间硬碰撞推开（防止互相穿进对方身体） */
+function resolvePlayerCollisions(m: MatchState) {
+  const ps = m.players;
+  for (let iter = 0; iter < 2; iter += 1) {
+    for (let i = 0; i < ps.length; i += 1) {
+      const a = ps[i];
+      if (!a.alive) continue;
+      const ra = getChar(a.charId).radius;
+      for (let j = i + 1; j < ps.length; j += 1) {
+        const b = ps[j];
+        if (!b.alive) continue;
+        // 闪避无敌帧允许短暂错身穿过；高度差大（空中越过）时不互相阻挡
+        if (a.action === 'dodge' || b.action === 'dodge') continue;
+        if (Math.abs(a.pos.y - b.pos.y) > 1.1) continue;
+        const rb = getChar(b.charId).radius;
+        const minDist = ra + rb;
+        const dx = b.pos.x - a.pos.x;
+        const dz = b.pos.z - a.pos.z;
+        const d = Math.hypot(dx, dz);
+        if (d < minDist) {
+          const nx = d > 1e-4 ? dx / d : Math.cos(i * 2.1 + j);
+          const nz = d > 1e-4 ? dz / d : Math.sin(i * 2.1 + j);
+          const overlap = (minDist - d) * 0.52;
+          a.pos.x -= nx * overlap;
+          a.pos.z -= nz * overlap;
+          b.pos.x += nx * overlap;
+          b.pos.z += nz * overlap;
+        }
+      }
+    }
+    // 推开后重新限制在擂台安全半径内，防止把人挤进边缘灯柱
+    for (const p of ps) {
+      if (!p.alive) continue;
+      const maxR = Math.max(1, m.arenaR - getChar(p.charId).radius - 0.12);
+      const r = Math.hypot(p.pos.x, p.pos.z);
+      if (r > maxR) {
+        const inv = maxR / r;
+        p.pos.x *= inv;
+        p.pos.z *= inv;
+      }
+    }
+  }
+}
+
+function stepAction(m: MatchState, p: SimPlayer) {
+  if (!p.act) {
+    if (p.action === 'dodge' || p.action === 'respawn') {
+      p.actT += 1;
+      if (p.actT >= p.actDur) {
+        p.action = 'idle';
+        p.actT = 0;
+        p.actDur = 0;
+      }
+    }
+    return;
+  }
+  const a = p.act;
+  p.actT += 1;
+  a.t += 1;
+
+  if (a.phase === 'windup') {
+    lungeStep(p);
+    if (a.t >= a.windup) {
+      a.phase = 'active';
+      a.t = 0;
+    }
+    return;
+  }
+
+  if (a.phase === 'active') {
+    lungeStep(p);
+    if (a.t === 1 && (a.skillId === 'duo_s2' || a.skillId === 'office_s2')) {
+      spawnSkill(m, p, a);
+    }
+    if (a.kind === 'ult' && a.skillId === 'girl_ult') {
+      const target = nearestEnemy(m, p, 6);
+      if (target && a.t % a.interval === 0) {
+        const dx = target.pos.x - p.pos.x;
+        const dz = target.pos.z - p.pos.z;
+        const d = Math.hypot(dx, dz) || 1;
+        p.pos.x += (dx / d) * Math.min(Math.max(d - 1.2, 0), 1.6);
+        p.pos.z += (dz / d) * Math.min(Math.max(d - 1.2, 0), 1.6);
+        p.face = Math.atan2(dx, dz);
+      }
+    }
+
+    if (a.kind === 'ult') {
+      if (a.t >= 6 && (a.t - 6) % Math.max(1, a.interval) === 0 && a.hitCount < a.hits) {
+        a.hitCount += 1;
+        meleeCheck(m, p, a);
+      }
+    } else if (a.hits > 1 && a.interval > 0) {
+      if (a.t % a.interval === 0 && a.hitCount < a.hits) {
+        a.hitCount += 1;
+        meleeCheck(m, p, a);
+      }
+    } else {
+      meleeCheck(m, p, a);
+    }
+
+    if (a.t >= a.active) {
+      a.phase = 'recover';
+      a.t = 0;
+    }
+    return;
+  }
+
+  if (a.kind === 'attack' && a.t >= Math.max(2, a.recovery * 0.35)) {
+    p.comboWindow = 12;
+  }
+  if (a.t >= a.recovery) {
+    p.action = 'idle';
+    p.act = null;
+    p.actT = 0;
+    p.actDur = 0;
+    if (a.kind === 'attack') p.comboWindow = 14;
+  }
+}
+
+export function stepMatch(m: MatchState): Snapshot {
+  m.tick += 1;
+  const eventsStart = m.events.length;
+
+  if (m.phase === 'countdown') {
+    if (m.tick >= COUNTDOWN * TICK_RATE + 4) m.phase = 'fight';
+    for (const p of m.players) {
+      const foe = nearestEnemy(m, p);
+      if (foe) {
+        const want = Math.atan2(foe.pos.x - p.pos.x, foe.pos.z - p.pos.z);
+        p.face += wrapAngle(want - p.face) * 0.12;
+      }
+    }
+    m.timeLeftTicks = MATCH_TIME * TICK_RATE;
+    return buildSnapshot(m, eventsStart);
+  }
+
+  if (m.phase === 'ended') return buildSnapshot(m, eventsStart);
+
+  m.timeLeftTicks = Math.max(0, m.timeLeftTicks - 1);
+
+  for (const p of m.players) {
+    if (p.cd[0] > 0) p.cd[0] -= 1;
+    if (p.cd[1] > 0) p.cd[1] -= 1;
+    if (p.dodgeCd > 0) p.dodgeCd -= 1;
+    if (p.hitstun > 0) p.hitstun -= 1;
+    if (p.invuln > 0) p.invuln -= 1;
+    if (p.perfectT > 0) p.perfectT -= 1;
+    if (p.slowT > 0) p.slowT -= 1;
+    else p.slowMul = 0;
+    if (p.bouncedCd > 0) p.bouncedCd -= 1;
+    if (p.comboWindow > 0) p.comboWindow -= 1;
+    if (p.comboT > 0) {
+      p.comboT -= 1;
+      if (p.comboT === 0) {
+        p.comboCount = 0;
+        p.comboIndex = 0;
+      }
+    }
+    for (const k of Object.keys(p.buf) as (keyof SimPlayer['buf'])[]) {
+      if (p.buf[k] > 0) p.buf[k] -= 1;
+    }
+    if (!p.alive) {
+      if (p.lives > 0) {
+        p.respawnT -= 1;
+        if (p.respawnT <= 0) respawn(m, p);
+      }
+      continue;
+    }
+    if (p.hitstun > 0) {
+      p.action = 'hit';
+    } else if (p.action === 'hit') {
+      p.action = 'idle';
+    }
+  }
+
+  for (const p of m.players) {
+    if (!p.alive) continue;
+    readInput(p);
+    if (p.hitstun > 0) {
+      p.moveX = 0;
+      p.moveZ = 0;
+      continue;
+    }
+
+    if (p.charId === 'duo' && p.buf.swap > 0 && canAct(p)) {
+      p.buf.swap = 0;
+      p.lead = p.lead === 0 ? 1 : 0;
+      ev(m, { t: 'swap', src: p.id, lead: p.lead });
+    }
+
+    const chainAttack = p.action === 'attack' && p.comboWindow > 0 && p.buf.attack > 0;
+    if (canAct(p) || chainAttack) {
+      if (p.buf.ult > 0 && p.energy >= ULT_COST) {
+        p.buf.ult = 0;
+        tryStartUlt(m, p);
+        continue;
+      }
+      if (p.buf.dodge > 0) {
+        p.buf.dodge = 0;
+        tryStartDodge(m, p);
+        continue;
+      }
+      if (p.buf.s1 > 0 && p.cd[0] <= 0) {
+        p.buf.s1 = 0;
+        if (tryStartSkill(m, p, 0)) continue;
+      }
+      if (p.buf.s2 > 0 && p.cd[1] <= 0) {
+        p.buf.s2 = 0;
+        if (tryStartSkill(m, p, 1)) continue;
+      }
+      if (p.buf.attack > 0) {
+        p.buf.attack = 0;
+        tryStartAttack(m, p);
+        continue;
+      }
+    }
+  }
+
+  for (const p of m.players) {
+    if (!p.alive) continue;
+    stepAction(m, p);
+    physics(m, p);
+  }
+
+  resolvePlayerCollisions(m);
+
+  stepProjectiles(m);
+  stepZones(m);
+
+  const aliveList = m.players.filter((p) => p.lives > 0);
+  if (aliveList.length <= 1) {
+    m.phase = 'ended';
+    m.winner = aliveList[0]?.id ?? null;
+  } else if (m.timeLeftTicks <= 0) {
+    m.phase = 'ended';
+    const sorted = [...m.players].sort((a, b) => b.lives - a.lives || b.hp - a.hp || b.dmgDealt - a.dmgDealt);
+    m.winner = sorted[0].id;
+  }
+
+  return buildSnapshot(m, eventsStart);
+}
+
+function buildSnapshot(m: MatchState, eventsStart: number): Snapshot {
+  return {
+    tick: m.tick,
+    phase: m.phase,
+    timeLeft: m.timeLeftTicks / TICK_RATE,
+    countdown: Math.max(0, COUNTDOWN - Math.floor(m.tick / TICK_RATE)),
+    players: m.players.map((p) => {
+      const ch = getChar(p.charId);
+      return {
+        id: p.id,
+        charId: p.charId,
+        name: p.name,
+        bot: p.bot,
+        x: p.pos.x,
+        y: p.pos.y,
+        z: p.pos.z,
+        face: p.face,
+        hp: p.hp,
+        maxHp: p.maxHp,
+        lives: p.lives,
+        energy: p.energy,
+        action: p.action,
+        actT: p.act ? p.act.t + (p.act.phase === 'active' ? p.act.windup : 0) : p.actT,
+        actDur: p.act ? p.act.windup + p.act.active + p.act.recovery : p.actDur,
+        hitstun: p.hitstun,
+        invuln: p.invuln,
+        slow: p.slowT > 0 ? p.slowMul : 0,
+        cd1: Math.max(0, p.cd[0]) / TICK_RATE,
+        cd2: Math.max(0, p.cd[1]) / TICK_RATE,
+        cdDodge: Math.max(0, p.dodgeCd) / TICK_RATE,
+        comboIndex: p.comboIndex,
+        combo: p.comboCount,
+        skill: p.act ? p.act.skillId : '',
+        lead: p.lead,
+        alive: p.alive,
+        falling: p.falling,
+        score: p.score,
+        comboMax: p.comboMax,
+        dmgDealt: p.dmgDealt,
+      };
+    }),
+    projs: m.projs.map((p) => ({ id: p.id, kind: p.kind, x: p.x, y: p.y, z: p.z, t: p.t, dur: p.dur, owner: p.owner })),
+    zones: m.zones.map((z) => ({ id: z.id, kind: z.kind, x: z.x, z: z.z, r: z.r, t: z.t, dur: z.dur, owner: z.owner })),
+    events: m.events.slice(eventsStart),
+    winner: m.winner,
+    arenaR: m.arenaR,
+  };
+}
+
+export function drainEvents(m: MatchState): SimEvent[] {
+  const out = m.events;
+  m.events = [];
+  return out;
+}
+
+export { TICK_RATE };

@@ -1,0 +1,6 @@
+node_modules/
+dist/
+dist-server/
+_shot/
+.DS_Store
+*.log

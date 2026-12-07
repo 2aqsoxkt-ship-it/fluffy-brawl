@@ -1,0 +1,376 @@
+import * as THREE from 'three';
+import type { InputFrame, PlayerSnapshot, Snapshot } from '../shared/types.js';
+import { getChar } from '../shared/characters.js';
+
+export type ActionKind = 'attack' | 's1' | 's2' | 'dodge' | 'ult' | 'swap';
+
+interface Pending {
+  attack: boolean;
+  s1: boolean;
+  s2: boolean;
+  dodge: boolean;
+  ult: boolean;
+  swap: boolean;
+  aimX: number | null;
+  aimZ: number | null;
+}
+
+export class TouchInput {
+  enabled = true;
+  dirX = 0;
+  dirZ = 0;
+  mag = 0;
+  dash = false;
+  pending: Pending = { attack: false, s1: false, s2: false, dodge: false, ult: false, swap: false, aimX: null, aimZ: null };
+  camera: THREE.Camera | null = null;
+  private root: HTMLDivElement;
+  private stickZone: HTMLDivElement;
+  private stick: HTMLDivElement;
+  private knob: HTMLDivElement;
+  private pad: HTMLDivElement;
+  private reticle: HTMLDivElement;
+  private stickId: number | null = null;
+  private stickOrigin = { x: 0, y: 0 };
+  private buttons = new Map<ActionKind, HTMLButtonElement>();
+  private cdMaps = new Map<ActionKind, HTMLDivElement>();
+  private cdTexts = new Map<ActionKind, HTMLSpanElement>();
+  private holdAttack: number | null = null;
+  private aim: { kind: ActionKind; id: number; moved: boolean; point: THREE.Vector3 | null } | null = null;
+  private keys = new Set<string>();
+  private charId: 'duo' | 'office' | 'girl' = 'girl';
+  private keyHandler: (e: KeyboardEvent) => void;
+  private keyUpHandler: (e: KeyboardEvent) => void;
+  private onGesture: () => void;
+
+  constructor(host: HTMLElement, onGesture: () => void) {
+    this.onGesture = onGesture;
+    this.root = document.createElement('div');
+    this.root.className = 'controls';
+    this.root.innerHTML = `
+      <div class="stick-zone"></div>
+      <div class="stick">
+        <div class="stick-base"></div>
+        <div class="stick-knob"></div>
+        <div class="stick-hint">冲刺</div>
+      </div>
+      <div class="pad">
+        <button class="btn btn-ult" data-a="ult"><span class="ico">✦</span><em class="label">大招</em><div class="cd"></div><span class="cdt"></span><div class="gold-ring"></div></button>
+        <button class="btn btn-swap" data-a="swap"><span class="ico">⇄</span><em class="label">换位</em></button>
+        <button class="btn btn-s2" data-a="s2"><span class="ico">②</span><em class="label">技能2</em><div class="cd"></div><span class="cdt"></span></button>
+        <button class="btn btn-s1" data-a="s1"><span class="ico">①</span><em class="label">技能1</em><div class="cd"></div><span class="cdt"></span></button>
+        <button class="btn btn-dodge" data-a="dodge"><span class="ico">↯</span><em class="label">闪避</em><div class="cd"></div><span class="cdt"></span></button>
+        <button class="btn btn-atk" data-a="attack"><span class="ico">✊</span><em class="label">普攻</em></button>
+      </div>
+      <div class="aim-reticle"><div class="r-ring"></div><div class="r-dot"></div></div>
+    `;
+    host.appendChild(this.root);
+    this.stickZone = this.root.querySelector('.stick-zone')!;
+    this.stick = this.root.querySelector('.stick')!;
+    this.knob = this.root.querySelector('.stick-knob')!;
+    this.pad = this.root.querySelector('.pad')!;
+    this.reticle = this.root.querySelector('.aim-reticle')!;
+
+    for (const el of Array.from(this.root.querySelectorAll<HTMLButtonElement>('.btn'))) {
+      const kind = el.dataset.a as ActionKind;
+      this.buttons.set(kind, el);
+      this.cdMaps.set(kind, el.querySelector('.cd') as HTMLDivElement);
+      this.cdTexts.set(kind, el.querySelector('.cdt') as HTMLSpanElement);
+      this.bindButton(el, kind);
+    }
+
+    this.bindStick();
+    this.keyHandler = (e) => this.onKey(e, true);
+    this.keyUpHandler = (e) => this.onKey(e, false);
+    window.addEventListener('keydown', this.keyHandler);
+    window.addEventListener('keyup', this.keyUpHandler);
+    window.addEventListener('pointerup', () => this.resetStick());
+  }
+
+  setChar(charId: 'duo' | 'office' | 'girl') {
+    this.charId = charId;
+    const ch = getChar(charId);
+    const s1 = this.buttons.get('s1')!;
+    const s2 = this.buttons.get('s2')!;
+    s1.querySelector('.label')!.textContent = ch.skills[0].name.slice(0, 5);
+    s2.querySelector('.label')!.textContent = ch.skills[1].name.slice(0, 5);
+    const ultBtn = this.buttons.get('ult')!;
+    ultBtn.querySelector('.label')!.textContent = '大招';
+    ultBtn.style.setProperty('--c', ch.color2);
+    const swap = this.buttons.get('swap')!;
+    swap.classList.toggle('hidden', charId !== 'duo');
+    this.root.style.setProperty('--accent', ch.color2);
+  }
+
+  /** 将屏幕触控坐标映射为（可能已 CSS 旋转 90° 的）横屏逻辑坐标 */
+  private toAppPoint(clientX: number, clientY: number) {
+    if (document.body.classList.contains('force-landscape')) {
+      return { x: clientY, y: window.innerWidth - clientX, w: window.innerHeight, h: window.innerWidth };
+    }
+    return { x: clientX, y: clientY, w: window.innerWidth, h: window.innerHeight };
+  }
+
+  private bindStick() {
+    const zone = this.stickZone;
+    zone.addEventListener('pointerdown', (e) => {
+      if (!this.enabled) return;
+      if (this.stickId !== null) return;
+      this.stickId = e.pointerId;
+      const pt = this.toAppPoint(e.clientX, e.clientY);
+      this.stickOrigin = { x: pt.x, y: pt.y };
+      this.stick.style.left = `${pt.x}px`;
+      this.stick.style.top = `${pt.y}px`;
+      this.stick.classList.add('active');
+      this.knob.style.transform = 'translate(-50%,-50%)';
+      this.moveStick(pt.x, pt.y);
+      zone.setPointerCapture(e.pointerId);
+      this.onGesture();
+    });
+    zone.addEventListener('pointermove', (e) => {
+      if (this.stickId !== e.pointerId) return;
+      const pt = this.toAppPoint(e.clientX, e.clientY);
+      this.moveStick(pt.x, pt.y);
+    });
+    const end = (e: PointerEvent) => {
+      if (this.stickId !== e.pointerId) return;
+      this.resetStick();
+    };
+    zone.addEventListener('pointerup', end);
+    zone.addEventListener('pointercancel', end);
+  }
+
+  private resetStick() {
+    this.stickId = null;
+    this.dirX = 0;
+    this.dirZ = 0;
+    this.mag = 0;
+    this.dash = false;
+    this.stick.classList.remove('active', 'dash');
+    this.knob.style.transform = 'translate(-50%,-50%)';
+  }
+
+  private moveStick(px: number, py: number) {
+    const max = 64;
+    let dx = px - this.stickOrigin.x;
+    let dy = py - this.stickOrigin.y;
+    const len = Math.hypot(dx, dy);
+    if (len > max) {
+      dx = (dx / len) * max;
+      dy = (dy / len) * max;
+    }
+    this.knob.style.transform = `translate(calc(-50% + ${dx}px), calc(-50% + ${dy}px))`;
+    const nx = dx / max;
+    const ny = dy / max;
+    this.dirX = nx;
+    this.dirZ = -ny;
+    this.mag = Math.min(1, len / max);
+    this.dash = this.mag > 0.9;
+    this.stick.classList.toggle('dash', this.dash);
+  }
+
+  private bindButton(el: HTMLButtonElement, kind: ActionKind) {
+    const aimable = kind === 's1' || kind === 's2';
+    el.addEventListener('pointerdown', (e) => {
+      if (!this.enabled) return;
+      e.preventDefault();
+      this.onGesture();
+      el.classList.add('press');
+      el.setPointerCapture(e.pointerId);
+      if (kind === 'attack') {
+        this.pending.attack = true;
+        this.startHoldAttack();
+      } else if (aimable) {
+        this.aim = { kind, id: e.pointerId, moved: false, point: null };
+        this.reticle.classList.add('show');
+        this.updateAim(e.clientX, e.clientY);
+      } else {
+        this.fire(kind);
+      }
+    });
+    el.addEventListener('pointermove', (e) => {
+      if (!this.aim || this.aim.id !== e.pointerId) return;
+      const dx = e.clientX - (el.getBoundingClientRect().left + el.offsetWidth / 2);
+      const dy = e.clientY - (el.getBoundingClientRect().top + el.offsetHeight / 2);
+      if (Math.hypot(dx, dy) > 12) this.aim.moved = true;
+      this.updateAim(e.clientX, e.clientY);
+    });
+    const up = (e: PointerEvent) => {
+      el.classList.remove('press');
+      if (kind === 'attack') this.stopHoldAttack();
+      if (this.aim && this.aim.id === e.pointerId) {
+        const p = this.aim.point;
+        this.aim = null;
+        this.reticle.classList.remove('show');
+        if (p) {
+          this.pending.aimX = p.x;
+          this.pending.aimZ = p.z;
+        }
+        this.fire(kind);
+      }
+    };
+    el.addEventListener('pointerup', up);
+    el.addEventListener('pointercancel', () => {
+      el.classList.remove('press');
+      if (this.aim?.kind === kind) {
+        this.aim = null;
+        this.reticle.classList.remove('show');
+      }
+      this.stopHoldAttack();
+    });
+  }
+
+  private startHoldAttack() {
+    this.stopHoldAttack();
+    this.holdAttack = window.setInterval(() => {
+      if (!this.enabled) return;
+      this.pending.attack = true;
+    }, 190);
+  }
+
+  private stopHoldAttack() {
+    if (this.holdAttack !== null) {
+      clearInterval(this.holdAttack);
+      this.holdAttack = null;
+    }
+  }
+
+  private fire(kind: ActionKind) {
+    if (kind === 'attack') this.pending.attack = true;
+    else if (kind === 's1') this.pending.s1 = true;
+    else if (kind === 's2') this.pending.s2 = true;
+    else if (kind === 'dodge') this.pending.dodge = true;
+    else if (kind === 'ult') this.pending.ult = true;
+    else if (kind === 'swap') this.pending.swap = true;
+  }
+
+  private updateAim(cx: number, cy: number) {
+    if (!this.camera) return;
+    const pt = this.toAppPoint(cx, cy);
+    const p = this.screenToGround(pt.x, pt.y, pt.w, pt.h);
+    if (!p) return;
+    if (this.aim) this.aim.point = p;
+    const v = p.clone().project(this.camera);
+    this.reticle.style.left = `${(v.x * 0.5 + 0.5) * pt.w}px`;
+    this.reticle.style.top = `${(-v.y * 0.5 + 0.5) * pt.h}px`;
+  }
+
+  screenToGround(cx: number, cy: number, w = window.innerWidth, h = window.innerHeight): THREE.Vector3 | null {
+    if (!this.camera) return null;
+    const ndc = new THREE.Vector2((cx / w) * 2 - 1, -(cy / h) * 2 + 1);
+    const ray = new THREE.Raycaster();
+    ray.setFromCamera(ndc, this.camera);
+    const plane = new THREE.Plane(new THREE.Vector3(0, 1, 0), -0.06);
+    const hit = new THREE.Vector3();
+    return ray.ray.intersectPlane(plane, hit) ? hit : null;
+  }
+
+  private onKey(e: KeyboardEvent, down: boolean) {
+    if (!this.enabled) return;
+    const k = e.key.toLowerCase();
+    if (down) this.keys.add(k);
+    else this.keys.delete(k);
+    if (['arrowup', 'arrowdown', 'arrowleft', 'arrowright', ' '].includes(k)) e.preventDefault();
+    if (!down) return;
+    if (k === 'j') this.pending.attack = true;
+    if (k === 'k') this.pending.s1 = true;
+    if (k === 'l') this.pending.s2 = true;
+    if (k === ' ') this.pending.dodge = true;
+    if (k === 'u') this.pending.ult = true;
+    if (k === 'e') this.pending.swap = true;
+    this.onGesture();
+  }
+
+  private keyVec() {
+    let x = 0;
+    let z = 0;
+    if (this.keys.has('a') || this.keys.has('arrowleft')) x -= 1;
+    if (this.keys.has('d') || this.keys.has('arrowright')) x += 1;
+    if (this.keys.has('w') || this.keys.has('arrowup')) z -= 1;
+    if (this.keys.has('s') || this.keys.has('arrowdown')) z += 1;
+    return { x, z };
+  }
+
+  buildFrame(seq: number): InputFrame {
+    const kv = this.keyVec();
+    let mx = this.dirX;
+    let mz = this.dirZ;
+    let mag = this.mag;
+    let dash = this.dash;
+    if (kv.x || kv.z) {
+      const l = Math.hypot(kv.x, kv.z);
+      mx = kv.x / l;
+      mz = kv.z / l;
+      mag = 1;
+      dash = this.keys.has('shift');
+    }
+    const p = this.pending;
+    const f: InputFrame = {
+      seq,
+      mx: mag > 0.08 ? mx : 0,
+      mz: mag > 0.08 ? mz : 0,
+      dash,
+      attack: p.attack,
+      s1: p.s1,
+      s2: p.s2,
+      dodge: p.dodge,
+      ult: p.ult,
+      swap: p.swap,
+      aimX: p.aimX,
+      aimZ: p.aimZ,
+    };
+    p.attack = false;
+    p.s1 = false;
+    p.s2 = false;
+    p.dodge = false;
+    p.ult = false;
+    p.swap = false;
+    p.aimX = null;
+    p.aimZ = null;
+    return f;
+  }
+
+  update(snap: Snapshot, localId: string) {
+    const me: PlayerSnapshot | undefined = snap.players.find((p) => p.id === localId);
+    if (!me) return;
+    const ch = getChar(me.charId);
+    this.setCd('s1', me.cd1, ch.skills[0].cd);
+    this.setCd('s2', me.cd2, ch.skills[1].cd);
+    this.setCd('dodge', me.cdDodge, 1.6);
+    const ultBtn = this.buttons.get('ult')!;
+    ultBtn.classList.toggle('ready', me.energy >= 100);
+    ultBtn.style.setProperty('--ep', `${Math.min(100, me.energy)}%`);
+    const atk = this.buttons.get('attack')!;
+    atk.classList.toggle('combo', me.combo > 0 && me.action === 'attack');
+    this.root.classList.toggle('dim', !me.alive);
+    this.charId = me.charId;
+  }
+
+  private setCd(kind: ActionKind, remain: number, total: number) {
+    const el = this.cdMaps.get(kind);
+    const txt = this.cdTexts.get(kind);
+    if (!el || !txt) return;
+    const k = total > 0 ? Math.max(0, Math.min(1, remain / total)) : 0;
+    el.style.setProperty('--cd', `${k * 360}deg`);
+    el.classList.toggle('on', k > 0.01);
+    txt.textContent = remain > 0.15 ? (remain >= 1 ? String(Math.ceil(remain)) : remain.toFixed(1)) : '';
+  }
+
+  setEnabled(v: boolean) {
+    this.enabled = v;
+    this.root.classList.toggle('disabled', !v);
+    if (!v) {
+      this.stopHoldAttack();
+      this.resetStick();
+      this.aim = null;
+      this.reticle.classList.remove('show');
+    }
+  }
+
+  destroy() {
+    this.stopHoldAttack();
+    window.removeEventListener('keydown', this.keyHandler);
+    window.removeEventListener('keyup', this.keyUpHandler);
+    this.root.remove();
+    void this.pad;
+    void this.onGesture;
+  }
+}

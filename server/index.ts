@@ -1,0 +1,410 @@
+import { createServer } from 'node:http';
+import { readFile, stat } from 'node:fs/promises';
+import { extname, join, normalize, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { randomUUID } from 'node:crypto';
+import { WebSocketServer } from 'ws';
+import type { WebSocket } from 'ws';
+import { Room, manager, send } from './rooms.js';
+import type { Member } from './rooms.js';
+import type { ClientMsg } from '../src/shared/protocol.js';
+import type { CharId } from '../src/shared/types.js';
+
+const PORT = Number(process.env.PORT || 8787);
+const isBot = (m: Member) => m.bot;
+
+const here = fileURLToPath(import.meta.url);
+const ROOT = resolve(here, '../../..');
+const DIST = join(ROOT, 'dist');
+
+const MIME: Record<string, string> = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.glb': 'model/gltf-binary',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.svg': 'image/svg+xml',
+  '.webmanifest': 'application/manifest+json',
+  '.ico': 'image/x-icon',
+};
+
+const http = createServer(async (req, res) => {
+  const url = new URL(req.url || '/', `http://${req.headers.host}`);
+  if (url.pathname === '/health') {
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ ok: true, rooms: manager.rooms.size, uptime: process.uptime() }));
+    return;
+  }
+  if (url.pathname === '/version') {
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ name: 'fluffy-brawl', version: '1.0.0' }));
+    return;
+  }
+  let p = url.pathname === '/' ? '/index.html' : url.pathname;
+  p = normalize(p).replace(/^(\.\.[/\\])+/, '');
+  let file = join(DIST, p);
+  try {
+    const s = await stat(file);
+    if (s.isDirectory()) file = join(file, 'index.html');
+  } catch {
+    file = join(DIST, 'index.html');
+  }
+  try {
+    const buf = await readFile(file);
+    res.writeHead(200, {
+      'content-type': MIME[extname(file)] || 'application/octet-stream',
+      'cache-control': file.endsWith('index.html') ? 'no-cache' : 'public, max-age=86400',
+    });
+    res.end(buf);
+  } catch {
+    res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' });
+    res.end('Fluffy Brawl server: 前端尚未构建（npm run build）');
+  }
+});
+
+const wss = new WebSocketServer({ server: http, path: '/ws' });
+
+interface SocketCtx {
+  member: Member | null;
+  token: string | null;
+  name: string;
+  charId: CharId;
+}
+
+const ctxOf = new WeakMap<WebSocket, SocketCtx>();
+
+function bind(m: Member, ws: WebSocket) {
+  m.ws = ws;
+  m.connected = true;
+  m.lastSeen = Date.now();
+  if (m.botTemp) {
+    m.botTemp = null;
+    m.latest = null;
+  }
+}
+
+function leaveRoom(ctx: SocketCtx) {
+  if (!ctx.member) return;
+  const room = manager.roomOf(ctx.member);
+  if (!room) return;
+  if (ctx.member.bot) return;
+  room.members = room.members.filter((m) => m !== ctx.member);
+  ctx.member.ws = null;
+  ctx.member.connected = false;
+  manager.tokens.delete(ctx.member.token);
+  room.ensureHost();
+  if (room.isEmpty()) manager.remove(room);
+  else room.sendState();
+}
+
+wss.on('connection', (ws: WebSocket) => {
+  const ctx: SocketCtx = { member: null, token: null, name: '玩家', charId: 'girl' };
+  ctxOf.set(ws, ctx);
+
+  ws.on('message', (raw) => {
+    let msg: ClientMsg;
+    try {
+      msg = JSON.parse(String(raw));
+    } catch {
+      return;
+    }
+    const member = ctx.member;
+    const room = member ? manager.roomOf(member) : null;
+    if (member) member.lastSeen = Date.now();
+
+    switch (msg.t) {
+      case 'hello': {
+        ctx.token = msg.token;
+        ctx.name = (msg.name || '玩家').slice(0, 12);
+        let token = msg.token;
+        let restored: Member | null = null;
+        let restoredRoom: Room | null = null;
+        if (token) {
+          const rec = manager.tokens.get(token);
+          if (rec) {
+            for (const r of manager.rooms.values()) {
+              const m = r.members.find((x) => !x.bot && x.token === token);
+              if (m) {
+                restored = m;
+                restoredRoom = r;
+                break;
+              }
+            }
+          }
+        }
+        if (!token) {
+          token = randomUUID();
+        }
+        if (!restored) {
+          restored = {
+            id: `p${Math.random().toString(36).slice(2, 9)}`,
+            token,
+            name: ctx.name,
+            charId: ctx.charId,
+            ready: false,
+            bot: false,
+            ws,
+            connected: true,
+            latest: null,
+            botTemp: null,
+            lastSeen: Date.now(),
+          };
+        }
+        ctx.member = restored;
+        ctx.token = token;
+        manager.tokens.set(token, { id: restored.id, name: restored.name, room: restoredRoom?.code ?? null });
+        if (restoredRoom) {
+          restored.ws = ws;
+          restored.connected = true;
+          bind(restored, ws);
+          manager.sockets.set(ws, restored);
+          send(ws, { t: 'welcome', id: restored.id, token, name: restored.name });
+          const st = restoredRoom.state();
+          st.selfId = restored.id;
+          st.invite = `/index.html?room=${restoredRoom.code}`;
+          send(ws, { t: 'room', room: st });
+          if (restoredRoom.match) {
+            send(ws, {
+              t: 'matchStart',
+              start: {
+                seed: restoredRoom.seed,
+                startAt: Date.now(),
+                players: restoredRoom.briefs(),
+                arenaR: restoredRoom.match.arenaR,
+              },
+            });
+            if (restoredRoom.lastSnapshot) {
+              send(ws, { t: 'snap', snap: restoredRoom.lastSnapshot, serverTime: Date.now() });
+            }
+          }
+        } else {
+          send(ws, { t: 'welcome', id: restored.id, token, name: restored.name });
+        }
+        break;
+      }
+
+      case 'quick': {
+        if (!member) return;
+        const max = msg.maxPlayers === 3 ? 3 : 2;
+        let room = manager.findPublic(max);
+        if (!room) {
+          room = manager.create(max, true);
+        }
+        if (member.ws === null) bind(member, ws);
+        member.charId = msg.charId;
+        member.ready = true;
+        member.name = ctx.name;
+        for (const r of manager.rooms.values()) {
+          if (r.members.includes(member) && r !== room) r.members = r.members.filter((m) => m !== member);
+        }
+        if (!room.members.includes(member)) room.members.push(member);
+        room.hostId = room.hostId || member.id;
+        room.fillBots();
+        for (const m of room.members) m.ready = true;
+        room.startMatch();
+        break;
+      }
+
+      case 'create': {
+        if (!member) return;
+        leaveRoom(ctx);
+        const room = manager.create(msg.maxPlayers === 3 ? 3 : 2, false);
+        if (!room.members.includes(member)) room.members.push(member);
+        room.hostId = member.id;
+        member.charId = msg.charId;
+        member.ready = false;
+        member.name = ctx.name;
+        room.phase = 'select';
+        room.sendState();
+        break;
+      }
+
+      case 'join': {
+        if (!member) return;
+        const target = manager.rooms.get(msg.code.replace(/\D/g, '').slice(0, 4));
+        if (!target) {
+          send(ws, { t: 'error', code: 'NO_ROOM', msg: '房间不存在或已解散' });
+          return;
+        }
+        if (target.phase === 'playing' || target.phase === 'result') {
+          send(ws, { t: 'error', code: 'BUSY', msg: '这局已经开打了，等下一局吧' });
+          return;
+        }
+        if (target.members.filter((m) => !m.bot).length >= target.maxPlayers) {
+          send(ws, { t: 'error', code: 'FULL', msg: '房间满了' });
+          return;
+        }
+        leaveRoom(ctx);
+        const botIdx = target.members.findIndex((m) => m.bot);
+        if (botIdx >= 0) target.members.splice(botIdx, 1);
+        if (!target.members.includes(member)) target.members.push(member);
+        member.charId = msg.charId;
+        member.ready = false;
+        member.name = ctx.name;
+        manager.tokens.set(member.token, { id: member.id, name: member.name, room: target.code });
+        target.sendState();
+        break;
+      }
+
+      case 'leave': {
+        leaveRoom(ctx);
+        send(ws, { t: 'left' });
+        break;
+      }
+
+      case 'pick': {
+        if (!member) return;
+        member.charId = msg.charId;
+        room?.sendState();
+        break;
+      }
+
+      case 'ready': {
+        if (!member) return;
+        member.ready = msg.ready;
+        if (room) room.sendState();
+        break;
+      }
+
+      case 'addBot': {
+        if (!member || !room) return;
+        if (room.phase !== 'select') return;
+        room.addBot();
+        room.sendState();
+        break;
+      }
+
+      case 'start': {
+        if (!member || !room) return;
+        if (room.hostId !== member.id) {
+          send(ws, { t: 'error', code: 'NOT_HOST', msg: '只有房主可以开局' });
+          return;
+        }
+        startRoom(room);
+        break;
+      }
+
+      case 'rematch': {
+        if (!member || !room) return;
+        room.resetToSelect();
+        member.ready = false;
+        room.sendState();
+        break;
+      }
+
+      case 'input': {
+        if (!member || isBot(member)) return;
+        const f = msg.frame;
+        if (!f) return;
+        member.latest = {
+          seq: f.seq,
+          mx: Math.max(-1, Math.min(1, Number(f.mx) || 0)),
+          mz: Math.max(-1, Math.min(1, Number(f.mz) || 0)),
+          dash: !!f.dash,
+          attack: !!f.attack,
+          s1: !!f.s1,
+          s2: !!f.s2,
+          dodge: !!f.dodge,
+          ult: !!f.ult,
+          swap: !!f.swap,
+          aimX: typeof f.aimX === 'number' ? f.aimX : null,
+          aimZ: typeof f.aimZ === 'number' ? f.aimZ : null,
+        };
+        break;
+      }
+
+      case 'ping': {
+        send(ws, { t: 'pong', ts: msg.ts, serverTime: Date.now() });
+        break;
+      }
+    }
+  });
+
+  ws.on('close', () => {
+    if (ctx.member) {
+      const room = manager.roomOf(ctx.member);
+      ctx.member.ws = null;
+      ctx.member.connected = false;
+      ctx.member.lastSeen = Date.now();
+      if (room) {
+        // 只在 select 阶段保留掉线成员（给手机端网络抖动/切后台留 90s 的归位窗口），
+        // 真正的移除交给下面的清理定时器，这样 hello 才能按 token 把人接回去。
+        room.detach(ctx.member);
+        room.sendState();
+      }
+    }
+  });
+});
+
+function startRoom(room: Room) {
+  if (room.phase !== 'select') return;
+  if (room.humanCount === 1) room.fillBots();
+  while (room.members.length < 2) {
+    if (!room.addBot()) break;
+  }
+  for (const m of room.members) m.ready = true;
+  room.startMatch();
+}
+
+// ---- 30Hz 固定步长主循环 ----
+const STEP_MS = 1000 / 30;
+let last = performance.now();
+let acc = 0;
+
+setInterval(() => {
+  const now = performance.now();
+  acc += now - last;
+  last = now;
+  let guard = 0;
+  while (acc >= STEP_MS && guard < 6) {
+    acc -= STEP_MS;
+    guard += 1;
+    for (const room of manager.rooms.values()) {
+      try {
+        room.tick();
+      } catch (e) {
+        console.error('[tick]', e);
+      }
+    }
+  }
+  if (acc > STEP_MS * 20) acc = 0;
+}, 8);
+
+// ---- 清理 ----
+setInterval(() => {
+  const now = Date.now();
+  for (const [code, room] of manager.rooms) {
+    const humans = room.members.filter((m) => !m.bot);
+    if (humans.length === 0) {
+      if (room.emptySince === null) room.emptySince = now;
+      if (now - room.emptySince > 60_000) {
+        manager.remove(room);
+        continue;
+      }
+    } else {
+      room.emptySince = null;
+    }
+    if (room.phase === 'result' && now - room.resultAt > 120_000) {
+      room.resetToSelect();
+    }
+    if (now - room.createdAt > 3 * 3600_000) manager.remove(room);
+    const before = room.members.length;
+    room.members = room.members.filter(
+      (m) => !(!m.bot && !m.connected && now - m.lastSeen > 90_000 && room.phase !== 'playing'),
+    );
+    const hostChanged = room.ensureHost();
+    if (room.members.length !== before || hostChanged) room.sendState();
+    if (code && manager.rooms.has(code) && room.members.length === 0) manager.remove(room);
+  }
+}, 5000);
+
+http.listen(PORT, '0.0.0.0', () => {
+  console.log(`🐾 Fluffy Brawl server  http://0.0.0.0:${PORT}  (ws://0.0.0.0:${PORT}/ws)`);
+});
+
+process.on('SIGINT', () => {
+  console.log('\nbye');
+  process.exit(0);
+});

@@ -1,0 +1,179 @@
+/**
+ * 联机端到端自测：起两个 WebSocket 客户端跑完整房间流程。
+ * 用法：npm run test:e2e   （需先 npm start 或 npm run dev 起房服）
+ */
+import WebSocket from 'ws';
+
+const URL = process.env.WS_URL || 'ws://127.0.0.1:8787/ws';
+const log = (...a) => console.log('  ', ...a);
+let failures = 0;
+
+function ok(cond, label, extra = '') {
+  if (cond) console.log(`✓ ${label}${extra ? ' · ' + extra : ''}`);
+  else {
+    failures += 1;
+    console.log(`✗ ${label}${extra ? ' · ' + extra : ''}`);
+  }
+}
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+class Client {
+  constructor(name) {
+    this.name = name;
+    this.id = null;
+    this.token = null;
+    this.msgs = [];
+    this.room = null;
+    this.snaps = [];
+    this.started = null;
+    this.ws = null;
+  }
+
+  connect() {
+    return new Promise((resolve, reject) => {
+      const ws = new WebSocket(URL);
+      this.ws = ws;
+      ws.on('open', () => {
+        ws.send(JSON.stringify({ t: 'hello', token: this.token, name: this.name }));
+      });
+      ws.on('message', (raw) => {
+        const m = JSON.parse(String(raw));
+        this.msgs.push(m);
+        if (m.t === 'welcome') {
+          this.id = m.id;
+          this.token = m.token;
+          resolve(this);
+        }
+        if (m.t === 'room') this.room = m.room;
+        if (m.t === 'matchStart') this.started = m.start;
+        if (m.t === 'snap') this.snaps.push(m.snap);
+        if (m.t === 'error') log(`${this.name} ← error ${m.code}: ${m.msg}`);
+      });
+      ws.on('error', reject);
+    });
+  }
+
+  send(msg) {
+    this.ws.send(JSON.stringify(msg));
+  }
+
+  input(patch) {
+    this.seq = (this.seq || 0) + 1;
+    this.send({ t: 'input', frame: { seq: this.seq, mx: 0, mz: 0, dash: false, attack: false, s1: false, s2: false, dodge: false, ult: false, swap: false, ...patch } });
+  }
+
+  close() {
+    this.ws?.close();
+  }
+
+  me() {
+    return this.snaps.length ? this.snaps[this.snaps.length - 1].players.find((p) => p.id === this.id) : null;
+  }
+}
+
+async function main() {
+  console.log(`房间服自测 → ${URL}\n`);
+
+  // 1. 建号
+  const A = await new Client('测试A').connect();
+  const B = await new Client('测试B').connect();
+  ok(!!A.id && !!A.token, '两名玩家拿到 id / token', `${A.id} / ${B.id}`);
+
+  // 2. A 开 3 人房
+  A.send({ t: 'create', maxPlayers: 3, charId: 'duo' });
+  await sleep(250);
+  ok(A.room?.phase === 'select', 'A 创建房间成功', `房号 ${A.room?.code}`);
+  const code = A.room.code;
+
+  // 3. B 按房号加入
+  B.send({ t: 'join', code, charId: 'girl' });
+  await sleep(250);
+  ok(B.room?.players.length === 2, 'B 加入房间', `${B.room?.players.length} 人`);
+  ok(A.room?.players.length === 2, 'A 收到成员更新');
+
+  // 4. 补人机到满员
+  A.send({ t: 'addBot' });
+  await sleep(250);
+  ok(A.room?.players.length === 3, '房主补 1 个人机', `${A.room?.players.map((p) => p.charId).join('/')}`);
+
+  // 5. 准备 + 开局
+  B.send({ t: 'ready', ready: true });
+  await sleep(150);
+  B.close();
+  await sleep(200);
+  const B2 = new Client('测试B');
+  B2.token = B.token;
+  await B2.connect();
+  await sleep(250);
+  ok(B2.id === B.id, '断线重连后 id 保持', B2.id);
+  ok(B2.room?.players.some((p) => p.id === B.id), '重连回到原房间', B2.room?.code);
+
+  A.send({ t: 'ready', ready: true });
+  await sleep(120);
+  A.send({ t: 'start' });
+  await sleep(400);
+  ok(A.started?.players.length === 3, '开局快照包含 3 名玩家');
+  ok(B2.started?.players.length === 3, 'B 收到 matchStart');
+
+  // 6. 快照流
+  A.snaps.length = 0;
+  B2.snaps.length = 0;
+  await sleep(1500);
+  const ticks = A.snaps.map((s) => s.tick);
+  const mono = ticks.every((t, i) => i === 0 || t > ticks[i - 1]);
+  ok(A.snaps.length >= 15, '1.5s 内收到足够快照', `${A.snaps.length} 帧`);
+  ok(mono, '快照 tick 单调递增');
+  ok(A.snaps.at(-1)?.players.length === 3, '快照包含 3 名玩家');
+  ok(B2.snaps.length >= 15, 'B 也在收快照', `${B2.snaps.length} 帧`);
+
+  // 7. 输入生效：B 持续向左移动
+  const before = B2.me();
+  for (let i = 0; i < 30; i += 1) {
+    B2.input({ mx: 1, mz: 0 });
+    await sleep(33);
+  }
+  const after = B2.me();
+  const moved = before && after ? Math.hypot(after.x - before.x, after.z - before.z) : 0;
+  ok(moved > 0.25, 'B 的输入驱动了角色移动', `位移 ${moved.toFixed(2)}`);
+
+  // 8. 靠近并攻击：先朝最近对手移动，再连点普攻，验证伤害链路
+  for (let i = 0; i < 24; i += 1) {
+    const me = B2.me();
+    const foes = (B2.snaps.at(-1)?.players ?? []).filter((p) => p.id !== B2.id && p.alive);
+    const t = foes.sort((a, b) => Math.hypot(a.x - me.x, a.z - me.z) - Math.hypot(b.x - me.x, b.z - me.z))[0];
+    if (!me || !t) break;
+    const d = Math.hypot(t.x - me.x, t.z - me.z) || 1;
+    B2.input({ mx: (t.x - me.x) / d, mz: (t.z - me.z) / d, dash: d > 2 });
+    await sleep(33);
+  }
+  for (let i = 0; i < 8; i += 1) {
+    B2.input({ attack: true });
+    await sleep(140);
+  }
+  await sleep(400);
+  const total = A.snaps.at(-1)?.players.reduce((s, p) => s + p.dmgDealt, 0) ?? 0;
+  ok(total > 0, '攻击命中产生了伤害', `总输出 ${total.toFixed(0)}`);
+
+  // 9. 对局状态自洽
+  const snap = A.snaps.at(-1);
+  ok(!!snap?.phase, '快照带对局阶段', snap?.phase);
+  ok(typeof snap?.timeLeft === 'number' && snap.timeLeft <= 60, '倒计时正常', `${snap?.timeLeft?.toFixed(1)}s`);
+
+  // 10. 离开房间
+  B2.send({ t: 'leave' });
+  await sleep(300);
+  ok(A.room?.players.length === 2, 'B 离开后房间剩 2 人（含人机）', `${A.room?.players.length}`);
+
+  A.close();
+  B2.close();
+  await sleep(200);
+
+  console.log(`\n${failures === 0 ? '全部通过 🎉' : failures + ' 项失败'}`);
+  process.exit(failures === 0 ? 0 : 1);
+}
+
+main().catch((e) => {
+  console.error('测试异常:', e);
+  process.exit(1);
+});

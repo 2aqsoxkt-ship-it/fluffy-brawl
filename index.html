@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1, maximum-scale=1, minimum-scale=1, user-scalable=no, viewport-fit=cover, shrink-to-fit=no"
+    />
+    <meta name="theme-color" content="#070b18" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="format-detection" content="telephone=no" />
+    <meta name="description" content="毛茸茸乱斗 Fluffy Brawl Mobile —— 横屏 3D 联机动作格斗，手机浏览器点开即玩" />
+    <title>毛茸茸乱斗 · Fluffy Brawl Mobile</title>
+  </head>
+  <body>
+    <div id="app">
+      <canvas id="gl"></canvas>
+      <div id="scrim"></div>
+      <div id="screens"></div>
+      <div id="hud-root"></div>
+      <div id="fx-layer"></div>
+      <div id="controls-root"></div>
+
+      <div id="toast"></div>
+
+      <div id="boot">
+        <div class="boot-inner">
+          <div class="boot-logo">毛茸茸乱斗</div>
+          <div class="boot-sub">FLUFFY BRAWL MOBILE</div>
+          <div class="boot-bar"><i></i></div>
+          <div class="boot-tip" id="boot-tip">正在把毛球们搬上天台…</div>
+        </div>
+      </div>
+
+      <div id="rotate">
+        <div class="rot-icon">
+          <svg viewBox="0 0 64 64" width="76" height="76" aria-hidden="true">
+            <rect x="20" y="8" width="24" height="48" rx="6" fill="none" stroke="currentColor" stroke-width="3" />
+            <circle cx="32" cy="49" r="2.4" fill="currentColor" />
+          </svg>
+        </div>
+        <h3>请横过手机</h3>
+        <p>横屏才能装下整个天台擂台</p>
+      </div>
+
+      <div id="unsupported"></div>
+    </div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

@@ -1,0 +1,180 @@
+import * as THREE from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+
+export type ModelKey = 'cat' | 'dog' | 'office' | 'girl';
+
+const FILES: Record<ModelKey, string> = {
+  cat: 'mobile_white_cat.glb',
+  dog: 'mobile_yellow_dog.glb',
+  office: 'mobile_office_cat.glb',
+  girl: 'mobile_street_girl.glb',
+};
+
+let gradientMap: THREE.DataTexture | null = null;
+export function toonGradient(): THREE.DataTexture {
+  if (gradientMap) return gradientMap;
+  const data = new Uint8Array([48, 120, 196, 255]);
+  const tex = new THREE.DataTexture(data, data.length, 1, THREE.RedFormat);
+  tex.minFilter = THREE.NearestFilter;
+  tex.magFilter = THREE.NearestFilter;
+  tex.generateMipmaps = false;
+  tex.needsUpdate = true;
+  gradientMap = tex;
+  return tex;
+}
+
+export interface ModelInfo {
+  object: THREE.Object3D;
+  height: number;
+  radius: number;
+}
+
+export class Assets {
+  models = new Map<ModelKey, ModelInfo>();
+  loaded = 0;
+  total = 4;
+
+  async loadAll(onProgress?: (p: number) => void): Promise<void> {
+    const loader = new GLTFLoader();
+    const base = import.meta.env.BASE_URL || '/';
+    await Promise.all(
+      (Object.keys(FILES) as ModelKey[]).map(
+        (key) =>
+          new Promise<void>((resolve) => {
+            loader.load(
+              `${base}assets/models/${FILES[key]}`,
+              (gltf) => {
+                const obj = gltf.scene;
+                obj.updateMatrixWorld(true);
+                const box = new THREE.Box3().setFromObject(obj);
+                const size = new THREE.Vector3();
+                box.getSize(size);
+                const center = new THREE.Vector3();
+                box.getCenter(center);
+                // 统一：脚底贴 y=0，水平居中
+                obj.position.x -= center.x;
+                obj.position.z -= center.z;
+                obj.position.y -= box.min.y;
+                this.models.set(key, {
+                  object: obj,
+                  height: Math.max(0.4, size.y),
+                  radius: Math.max(0.25, Math.max(size.x, size.z) * 0.5),
+                });
+                this.loaded += 1;
+                onProgress?.(this.loaded / this.total);
+                resolve();
+              },
+              undefined,
+              () => {
+                this.loaded += 1;
+                onProgress?.(this.loaded / this.total);
+                resolve();
+              },
+            );
+          }),
+      ),
+    );
+  }
+
+  info(key: ModelKey): ModelInfo | null {
+    return this.models.get(key) ?? null;
+  }
+
+  /** 复制一份可独立着色的模型（共享几何体，克隆材质） */
+  instance(key: ModelKey, opts: { toon?: boolean; outline?: boolean; color?: string | number; tint?: number } = {}): THREE.Group {
+    const info = this.models.get(key);
+    const group = new THREE.Group();
+    if (!info) {
+      const geo = new THREE.CapsuleGeometry(0.28, 0.5, 4, 10);
+      const mesh = new THREE.Mesh(geo, new THREE.MeshToonMaterial({ color: opts.color ?? 0xffd166, gradientMap: toonGradient() }));
+      mesh.castShadow = true;
+      group.add(mesh);
+      return group;
+    }
+    const clone = info.object.clone(true);
+    const mats: THREE.Material[] = [];
+    const meshes: THREE.Mesh[] = [];
+    clone.traverse((child) => {
+      const mesh = child as THREE.Mesh;
+      if (!mesh.isMesh) return;
+      meshes.push(mesh);
+      mesh.castShadow = true;
+      mesh.receiveShadow = false;
+      const prev = mesh.material as THREE.MeshStandardMaterial;
+      const map = prev && 'map' in prev ? (prev.map as THREE.Texture | null) : null;
+      if (map) map.colorSpace = THREE.SRGBColorSpace;
+      const mat = new THREE.MeshToonMaterial({
+        map: map ?? null,
+        color: prev && 'color' in prev ? prev.color.clone() : new THREE.Color(0xffffff),
+        gradientMap: toonGradient(),
+        emissive: new THREE.Color(opts.color ?? 0xffffff),
+        emissiveIntensity: opts.tint ?? 0.04,
+      });
+      mat.name = 'toon';
+      mesh.material = mat;
+      mats.push(mat);
+    });
+    // 注：不采用整体 scale 放大 BackSide 黑壳描边（非球体模型等比放大会导致黑壳与本体互相穿插产生黑斑/杂线）
+    // 改用干净的 Toon 着色 + 轻微边缘自发光，保持模型表面完整无穿模
+    group.add(clone);
+    group.userData.materials = mats;
+    return group;
+  }
+}
+
+export const assets = new Assets();
+
+export function setMaterialFlash(materials: THREE.Material[], amount: number) {
+  for (const m of materials) {
+    const mm = m as THREE.MeshToonMaterial;
+    if (mm.emissive) {
+      mm.emissive.setRGB(1, 1, 1);
+      mm.emissiveIntensity = 0.04 + amount * 1.6;
+    }
+  }
+}
+
+export function setMaterialTint(materials: THREE.Material[], color: THREE.Color, amount: number) {
+  for (const m of materials) {
+    const mm = m as THREE.MeshToonMaterial;
+    if (mm.emissive) {
+      mm.emissive.copy(color);
+      mm.emissiveIntensity = amount;
+    }
+  }
+}
+
+const texCache = new Map<string, THREE.Texture>();
+
+export function radialTexture(inner = 'rgba(255,255,255,1)', outer = 'rgba(255,255,255,0)'): THREE.Texture {
+  const key = inner + outer;
+  const hit = texCache.get(key);
+  if (hit) return hit;
+  const c = document.createElement('canvas');
+  c.width = c.height = 128;
+  const ctx = c.getContext('2d')!;
+  const g = ctx.createRadialGradient(64, 64, 4, 64, 64, 64);
+  g.addColorStop(0, inner);
+  g.addColorStop(0.55, inner.replace(/,\s*[\d.]+\)$/, ',0.5)'));
+  g.addColorStop(1, outer);
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, 128, 128);
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  texCache.set(key, t);
+  return t;
+}
+
+export function glowSprite(color: number, size = 1, opacity = 0.8): THREE.Sprite {
+  const mat = new THREE.SpriteMaterial({
+    map: radialTexture(),
+    color,
+    transparent: true,
+    opacity,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+  });
+  const s = new THREE.Sprite(mat);
+  s.scale.set(size, size, 1);
+  return s;
+}

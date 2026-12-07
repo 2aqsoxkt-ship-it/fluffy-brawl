@@ -1,0 +1,242 @@
+import * as THREE from 'three';
+import { radialTexture, glowSprite } from './assets.js';
+
+interface Item {
+  obj: THREE.Object3D;
+  t: number;
+  dur: number;
+  tick: (obj: THREE.Object3D, k: number, dt: number) => void;
+  onEnd?: () => void;
+}
+
+const shared = {
+  quad: new THREE.PlaneGeometry(1, 1),
+  ring: new THREE.RingGeometry(0.4, 0.62, 32, 1),
+  sphere: new THREE.SphereGeometry(0.22, 8, 6),
+};
+
+export class Fx {
+  group = new THREE.Group();
+  private items: Item[] = [];
+  private trailTimer = 0;
+
+  add(obj: THREE.Object3D, dur: number, tick: Item['tick'], onEnd?: () => void) {
+    this.group.add(obj);
+    this.items.push({ obj, t: 0, dur, tick, onEnd });
+    if (this.items.length > 90) {
+      const old = this.items.shift();
+      if (old) this.kill(old);
+    }
+  }
+
+  private kill(it: Item) {
+    it.obj.removeFromParent();
+    it.onEnd?.();
+  }
+
+  update(dt: number) {
+    for (let i = this.items.length - 1; i >= 0; i -= 1) {
+      const it = this.items[i];
+      it.t += dt;
+      const k = Math.min(1, it.t / it.dur);
+      it.tick(it.obj, k, dt);
+      if (k >= 1) {
+        this.kill(it);
+        this.items.splice(i, 1);
+      }
+      void i;
+    }
+  }
+
+  clear() {
+    for (const it of this.items) this.kill(it);
+    this.items.length = 0;
+  }
+
+  glow(pos: THREE.Vector3, color: number, size: number, dur = 0.25) {
+    const s = glowSprite(color, size, 0.9);
+    s.position.copy(pos);
+    this.add(s, dur, (o, k) => {
+      const m = (o as THREE.Sprite).material as THREE.SpriteMaterial;
+      m.opacity = (1 - k) * 0.9;
+      o.scale.setScalar(size * (0.7 + k * 1.3));
+    });
+  }
+
+  hitSpark(pos: THREE.Vector3, color: number, heavy = false) {
+    const group = new THREE.Group();
+    group.position.copy(pos);
+    const n = heavy ? 12 : 7;
+    const parts: { s: THREE.Sprite; vx: number; vy: number; vz: number }[] = [];
+    for (let i = 0; i < n; i += 1) {
+      const s = glowSprite(i % 3 === 0 ? 0xffffff : color, heavy ? 0.5 : 0.32, 1);
+      const a = Math.random() * Math.PI * 2;
+      const sp = (heavy ? 5 : 3.4) + Math.random() * 3;
+      parts.push({ s, vx: Math.cos(a) * sp, vy: 1 + Math.random() * 4, vz: Math.sin(a) * sp * 0.6 });
+      group.add(s);
+    }
+    this.add(
+      group,
+      heavy ? 0.42 : 0.3,
+      (o, k, dt) => {
+        for (const p of parts) {
+          p.s.position.x += p.vx * dt;
+          p.s.position.y += p.vy * dt;
+          p.s.position.z += p.vz * dt;
+          p.vy -= 18 * dt;
+          (p.s.material as THREE.SpriteMaterial).opacity = 1 - k;
+          p.s.scale.setScalar((heavy ? 0.5 : 0.32) * (1 - k * 0.7));
+        }
+        o.rotation.y += dt * 6;
+      },
+      () => {
+        for (const p of parts) p.s.material.dispose();
+      },
+    );
+    this.glow(pos, 0xffffff, heavy ? 2.4 : 1.5, 0.16);
+    this.ringShock(pos, heavy ? 1.5 : 0.9, 0xffffff, 0.22);
+  }
+
+  ringShock(pos: THREE.Vector3, size: number, color: number, dur = 0.36) {
+    const mat = new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.8, side: THREE.DoubleSide, blending: THREE.AdditiveBlending, depthWrite: false });
+    const m = new THREE.Mesh(shared.ring, mat);
+    m.position.copy(pos);
+    m.position.y = Math.max(0.08, pos.y * 0.25);
+    m.rotation.x = -Math.PI / 2;
+    m.scale.setScalar(size);
+    this.add(
+      m,
+      dur,
+      (o, k) => {
+        (o as THREE.Mesh).scale.setScalar(size * (0.5 + k * 2.4));
+        mat.opacity = (1 - k) * 0.7;
+      },
+      () => mat.dispose(),
+    );
+  }
+
+  slash(pos: THREE.Vector3, angle: number, color: number, radius = 1.5, dur = 0.2, wide = 100) {
+    const geo = new THREE.RingGeometry(radius * 0.45, radius, 24, 1, -Math.PI / 2 - (wide * Math.PI) / 360, (wide * Math.PI) / 180);
+    const mat = new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.95, side: THREE.DoubleSide, blending: THREE.AdditiveBlending, depthWrite: false });
+    const m = new THREE.Mesh(geo, mat);
+    m.position.copy(pos);
+    m.position.y = 0.35;
+    m.rotation.x = -Math.PI / 2 + 0.35;
+    m.rotation.z = -angle;
+    this.add(
+      m,
+      dur,
+      (o, k) => {
+        (o as THREE.Mesh).scale.setScalar(0.85 + k * 0.5);
+        mat.opacity = (1 - k) * 0.9;
+      },
+      () => {
+        geo.dispose();
+        mat.dispose();
+      },
+    );
+  }
+
+  dust(pos: THREE.Vector3, color = 0xbfeaff, count = 6) {
+    for (let i = 0; i < count; i += 1) {
+      const s = glowSprite(color, 0.3, 0.6);
+      s.position.copy(pos);
+      s.position.y = 0.06;
+      const a = Math.random() * Math.PI * 2;
+      const sp = 1.2 + Math.random() * 1.8;
+      this.add(s, 0.4, (o, k, dt) => {
+        o.position.x += Math.cos(a) * sp * dt;
+        o.position.z += Math.sin(a) * sp * dt;
+        o.position.y += 0.5 * dt;
+        (o as THREE.Sprite).material.opacity = (1 - k) * 0.5;
+        o.scale.setScalar(0.3 * (1 + k));
+      }, () => (s.material as THREE.SpriteMaterial).dispose());
+    }
+  }
+
+  auraBurst(pos: THREE.Vector3, color: number, radius = 2.4) {
+    this.ringShock(pos, radius, color, 0.5);
+    for (let i = 0; i < 16; i += 1) {
+      const s = glowSprite(color, 0.4, 0.9);
+      s.position.copy(pos);
+      const a = (i / 16) * Math.PI * 2;
+      const up = 1.5 + Math.random() * 3;
+      this.add(s, 0.55, (o, k, dt) => {
+        o.position.x += Math.cos(a) * 5 * dt;
+        o.position.z += Math.sin(a) * 5 * dt;
+        o.position.y += up * dt;
+        (o as THREE.Sprite).material.opacity = (1 - k) * 0.9;
+        o.scale.setScalar(0.4 * (1 - k * 0.5));
+      }, () => (s.material as THREE.SpriteMaterial).dispose());
+    }
+  }
+
+  /** 冲刺残影 */
+  trail(pos: THREE.Vector3, color: number) {
+    const s = glowSprite(color, 0.9, 0.5);
+    s.position.copy(pos);
+    s.position.y += 0.35;
+    this.add(s, 0.26, (o, k) => {
+      (o as THREE.Sprite).material.opacity = (1 - k) * 0.45;
+      o.scale.setScalar(0.9 * (1 - k * 0.5));
+    }, () => (s.material as THREE.SpriteMaterial).dispose());
+  }
+
+  beam(from: THREE.Vector3, to: THREE.Vector3, color: number, dur = 0.4, width = 1.1) {
+    const len = from.distanceTo(to);
+    const geo = new THREE.CylinderGeometry(width * 0.4, width, len, 10, 1, true);
+    const mat = new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.9, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide });
+    const m = new THREE.Mesh(geo, mat);
+    const mid = from.clone().add(to).multiplyScalar(0.5);
+    m.position.copy(mid);
+    m.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), to.clone().sub(from).normalize());
+    this.add(m, dur, (o, k) => {
+      mat.opacity = (1 - k) * 0.85;
+      mat.map = null;
+      (o as THREE.Mesh).scale.set(1 + k * 0.6, 1, 1 + k * 0.6);
+    }, () => {
+      geo.dispose();
+      mat.dispose();
+    });
+    this.glow(mid, color, width * 2.4, dur * 0.7);
+  }
+
+  coffeeZone(pos: THREE.Vector3, radius: number, dur: number) {
+    const g = new THREE.CircleGeometry(radius, 40);
+    const c = document.createElement('canvas');
+    c.width = c.height = 128;
+    const ctx = c.getContext('2d')!;
+    const grad = ctx.createRadialGradient(64, 64, 4, 64, 64, 64);
+    grad.addColorStop(0, 'rgba(96,52,22,0.95)');
+    grad.addColorStop(0.7, 'rgba(70,36,14,0.8)');
+    grad.addColorStop(1, 'rgba(50,24,8,0)');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, 128, 128);
+    const tex = new THREE.CanvasTexture(c);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    const mat = new THREE.MeshBasicMaterial({ map: tex, transparent: true, opacity: 0.8, depthWrite: false });
+    const m = new THREE.Mesh(g, mat);
+    m.rotation.x = -Math.PI / 2;
+    m.position.set(pos.x, 0.05, pos.z);
+    this.add(m, dur, (o, k) => {
+      mat.opacity = k > 0.85 ? (1 - k) / 0.15 * 0.8 : 0.8;
+      o.rotation.z += 0.002;
+    }, () => {
+      g.dispose();
+      mat.map?.dispose();
+      mat.dispose();
+    });
+    for (let i = 0; i < 10; i += 1) {
+      const s = glowSprite(0xd8a06a, 0.5, 0.5);
+      s.position.copy(pos).setY(0.1);
+      s.position.x += (Math.random() - 0.5) * radius;
+      s.position.z += (Math.random() - 0.5) * radius;
+      this.add(s, 1.2 + Math.random(), (o, k) => {
+        o.position.y = 0.1 + k * 1.1;
+        (o as THREE.Sprite).material.opacity = (1 - k) * 0.35;
+        o.scale.setScalar(0.5 * (1 + k));
+      }, () => (s.material as THREE.SpriteMaterial).dispose());
+    }
+    void radialTexture;
+  }
+}

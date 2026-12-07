@@ -1,0 +1,30 @@
+/**
+ * 全局常量：客户端与服务端共用，保证模拟与表现一致。
+ * 所有时间相关数值最终都以 30Hz tick 为单位参与模拟。
+ */
+export const TICK_RATE = 30;
+export const DT = 1 / TICK_RATE;
+
+/** 天台擂台半径（米） */
+export const ARENA_R = 5.4;
+/** 击退冲量超过该值时，破栏击落对手 */
+export const RINGOUT_KB = 11.5;
+export const MATCH_TIME = 60;
+export const LIVES = 2;
+export const GRAVITY = -26;
+export const RESPAWN_DELAY = 2.2;
+export const RESPAWN_INVULN = 1.4;
+export const COUNTDOWN = 3;
+export const ULT_COST = 100;
+
+/** 输入缓冲窗口：网络抖动时按下指令不会被吞掉 */
+export const INPUT_BUFFER_TICKS = 8;
+
+/** 完美闪避：闪避起始的无敌帧里躲开一次命中 */
+export const PERFECT_DODGE_TICKS = 7;
+/** 完美闪避后视觉子弹时间时长（秒，客户端表现层） */
+export const BULLET_TIME = 0.55;
+
+export const MAX_PLAYERS = 3;
+
+export const BOT_NAMES = ['阿团', '橘老板', '小岚', '奶茶怪', '周末战神', '打工人'];

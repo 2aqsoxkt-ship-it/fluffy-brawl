@@ -1,0 +1,335 @@
+:root {
+  --bg: #070b18;
+  --panel: rgba(12, 18, 34, 0.78);
+  --panel-2: rgba(18, 26, 46, 0.9);
+  --line: rgba(140, 190, 255, 0.16);
+  --text: #e9f3ff;
+  --muted: rgba(190, 212, 240, 0.62);
+  --cyan: #6cf5ff;
+  --magenta: #ff2e97;
+  --gold: #ffd166;
+  --coral: #ff7a5c;
+  --safe-l: env(safe-area-inset-left, 0px);
+  --safe-r: env(safe-area-inset-right, 0px);
+  --safe-t: env(safe-area-inset-top, 0px);
+  --safe-b: env(safe-area-inset-bottom, 0px);
+  --font: "PingFang SC", "HarmonyOS Sans SC", "Noto Sans SC", "Microsoft YaHei", system-ui, -apple-system, sans-serif;
+  --mono: ui-monospace, "SF Mono", "Roboto Mono", Menlo, monospace;
+}
+
+* {
+  box-sizing: border-box;
+  -webkit-tap-highlight-color: transparent;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  height: 100%;
+  overflow: hidden;
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--font);
+  overscroll-behavior: none;
+  touch-action: none;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+}
+
+#app {
+  position: fixed;
+  inset: 0;
+  overflow: hidden;
+  background: radial-gradient(circle at 62% 45%, #17224a 0%, #070b18 60%, #04060f 100%);
+}
+
+#gl {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+  touch-action: none;
+}
+
+#scrim {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background:
+    linear-gradient(100deg, rgba(4, 7, 16, 0.92) 0%, rgba(4, 7, 16, 0.55) 28%, rgba(4, 7, 16, 0) 58%),
+    radial-gradient(120% 90% at 50% 50%, transparent 45%, rgba(2, 4, 10, 0.72) 100%);
+  transition: opacity 0.45s ease;
+}
+
+#scrim.battle {
+  background: radial-gradient(120% 95% at 50% 48%, transparent 55%, rgba(2, 4, 10, 0.6) 100%);
+}
+
+#screens,
+#hud-root,
+#fx-layer,
+#controls-root {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+#screens > *,
+#controls-root > * {
+  pointer-events: auto;
+}
+
+#fx-layer {
+  overflow: hidden;
+}
+
+.screen {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  padding: calc(18px + var(--safe-t)) calc(24px + var(--safe-r)) calc(16px + var(--safe-b)) calc(24px + var(--safe-l));
+  opacity: 1;
+  transform: translateZ(0);
+}
+
+.screen.hidden {
+  display: none;
+}
+
+.screen.enter {
+  animation: screenIn 0.42s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@keyframes screenIn {
+  from {
+    opacity: 0;
+    transform: translateY(14px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+button {
+  font-family: var(--font);
+  color: var(--text);
+  border: none;
+  background: none;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+/* ---------- 通用按钮 ---------- */
+.btn-big {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  width: min(330px, 40vw);
+  padding: 12px 20px;
+  border-radius: 16px;
+  background: linear-gradient(120deg, rgba(22, 32, 58, 0.92), rgba(12, 18, 34, 0.78));
+  border: 1px solid var(--line);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  transition: transform 0.14s ease, border-color 0.2s ease, box-shadow 0.2s ease;
+  overflow: hidden;
+}
+
+.btn-big::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(100deg, transparent 30%, rgba(255, 255, 255, 0.13) 48%, transparent 62%);
+  transform: translateX(-120%);
+  transition: transform 0.6s ease;
+}
+
+.btn-big:active {
+  transform: scale(0.975);
+}
+
+.btn-big.primary {
+  background: linear-gradient(115deg, rgba(255, 122, 92, 0.95), rgba(255, 46, 151, 0.85));
+  border-color: rgba(255, 180, 160, 0.55);
+  box-shadow: 0 12px 34px rgba(255, 60, 120, 0.32), inset 0 1px 0 rgba(255, 255, 255, 0.28);
+}
+
+.btn-big.primary span {
+  color: #1b0510;
+  font-weight: 800;
+}
+
+.btn-big span {
+  font-size: 19px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+}
+
+.btn-big small {
+  font-size: 11px;
+  color: var(--muted);
+  letter-spacing: 0.04em;
+}
+
+.btn-big.primary small {
+  color: rgba(27, 5, 16, 0.7);
+}
+
+.btn-big.ghost {
+  background: rgba(10, 15, 28, 0.5);
+  border-style: dashed;
+}
+
+.btn-big:active::after {
+  transform: translateX(120%);
+}
+
+@media (hover: hover) {
+  .btn-big:hover {
+    border-color: rgba(108, 245, 255, 0.6);
+    box-shadow: 0 14px 36px rgba(0, 0, 0, 0.45), 0 0 0 1px rgba(108, 245, 255, 0.22);
+  }
+  .btn-big:hover::after {
+    transform: translateX(120%);
+  }
+}
+
+/* ---------- 载入 ---------- */
+#boot {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: radial-gradient(circle at 50% 45%, #16224a 0%, #070b18 62%, #03050c 100%);
+  z-index: 60;
+  transition: opacity 0.5s ease;
+}
+
+#boot.done {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.boot-inner {
+  text-align: center;
+  padding: 20px;
+}
+
+.boot-logo {
+  font-size: clamp(30px, 5.6vw, 54px);
+  font-weight: 900;
+  letter-spacing: 0.08em;
+  background: linear-gradient(100deg, #fff 10%, var(--gold) 45%, var(--magenta) 80%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  filter: drop-shadow(0 6px 24px rgba(255, 90, 140, 0.35));
+}
+
+.boot-sub {
+  margin-top: 8px;
+  font-family: var(--mono);
+  font-size: 11px;
+  letter-spacing: 0.42em;
+  color: rgba(180, 215, 255, 0.55);
+}
+
+.boot-bar {
+  margin: 26px auto 12px;
+  width: min(280px, 60vw);
+  height: 4px;
+  border-radius: 3px;
+  background: rgba(255, 255, 255, 0.1);
+  overflow: hidden;
+}
+
+.boot-bar i {
+  display: block;
+  height: 100%;
+  width: 6%;
+  border-radius: 3px;
+  background: linear-gradient(90deg, var(--cyan), var(--magenta));
+  box-shadow: 0 0 12px rgba(108, 245, 255, 0.8);
+  transition: width 0.25s ease;
+}
+
+.boot-tip {
+  font-size: 12px;
+  color: var(--muted);
+  letter-spacing: 0.06em;
+}
+
+/* ---------- 自动强制横屏（竖屏/微信锁定方向时直接旋转 90° 横向显示，不弹窗挡路） ---------- */
+#rotate {
+  display: none !important;
+}
+
+body.force-landscape #app {
+  position: fixed;
+  top: 0;
+  left: 0;
+  width: 100vh;
+  height: 100vw;
+  width: 100dvh;
+  height: 100dvw;
+  transform-origin: top left;
+  transform: translateX(100vw) rotate(90deg);
+  transform: translateX(100dvw) rotate(90deg);
+}
+
+/* ---------- toast ---------- */
+#toast {
+  position: absolute;
+  left: 50%;
+  top: calc(18px + var(--safe-t));
+  transform: translate(-50%, -20px);
+  padding: 10px 20px;
+  border-radius: 999px;
+  background: rgba(10, 16, 30, 0.9);
+  border: 1px solid rgba(108, 245, 255, 0.35);
+  color: var(--text);
+  font-size: 13px;
+  letter-spacing: 0.03em;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.25s ease, transform 0.25s ease;
+  z-index: 80;
+  max-width: 70vw;
+  text-align: center;
+}
+
+#toast.show {
+  opacity: 1;
+  transform: translate(-50%, 0);
+}
+
+/* ---------- 小屏适配 ---------- */
+@media (max-height: 430px) {
+  .screen {
+    padding-top: calc(10px + var(--safe-t));
+    padding-bottom: calc(10px + var(--safe-b));
+  }
+}
+
+@media (max-height: 360px) {
+  .btn-big {
+    padding: 9px 16px;
+  }
+  .btn-big span {
+    font-size: 16px;
+  }
+  .btn-big small {
+    font-size: 10px;
+  }
+}
+
+.hidden {
+  display: none !important;
+}
