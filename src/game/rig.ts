@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import type { ActionKind, CharId } from '../shared/types.js';
-import { buildHumanRig, poseHumanRig } from './humanRig.js';
+import { poseHumanRig } from './humanRig.js';
 import type { HumanBones } from './humanRig.js';
 
 export type RigKind = 'girl' | 'quad' | 'office';
@@ -10,10 +10,6 @@ export interface RigBones {
   root: THREE.Bone;
   torso: THREE.Bone;
   head: THREE.Bone;
-  armL?: THREE.Bone;
-  armR?: THREE.Bone;
-  legL?: THREE.Bone;
-  legR?: THREE.Bone;
   legFL?: THREE.Bone;
   legFR?: THREE.Bone;
   legBL?: THREE.Bone;
@@ -24,12 +20,6 @@ export interface RigBones {
   hum?: HumanBones;
 }
 
-/** 新骨架默认关闭，只有显式 ?rig=human 才启用，方便逐帧比对旧版画面 */
-export function humanRigEnabled(): boolean {
-  if (typeof location === 'undefined') return false;
-  return new URLSearchParams(location.search).get('rig') === 'human';
-}
-
 const smoothstep = (e0: number, e1: number, x: number) => {
   const t = Math.max(0, Math.min(1, (x - e0) / (e1 - e0)));
   return t * t * (3 - 2 * t);
@@ -37,18 +27,17 @@ const smoothstep = (e0: number, e1: number, x: number) => {
 
 /**
  * 为无骨骼静态网格自动生成平滑蒙皮权重与真实 THREE.Skeleton，
- * 让少女、白猫、黄狗、办公椅橘猫都拥有真正的四肢摆动、甩尾、抬头、出拳踢腿与椅轮自转。
+ * 让白猫、黄狗、办公椅橘猫都拥有真正的四肢摆动、甩尾、抬头、出拳踢腿与椅轮自转。
+ *
+ * 少女不走这里：她用 tools/rig_in_blender.py 在 Blender 里预绑好的 glb（见 assets.ts）。
  */
 export function buildAutoRig(
   sourceMesh: THREE.Mesh,
   kind: RigKind,
   material: THREE.Material,
 ): { skinned: THREE.SkinnedMesh; bones: RigBones } {
-  if (kind === 'girl' && humanRigEnabled()) {
-    // 少女走 Mixamo 标准人形骨架 + 真实骨段距离权重（见 humanRig.ts）
-    // 默认关闭：新骨架还在做极端姿态验收，未过关前不上默认路径，避免把画面打烂。
-    const { skinned, bones: hum } = buildHumanRig(sourceMesh, material);
-    return { skinned, bones: { kind, root: hum.hips, torso: hum.spine1, head: hum.head, hum } };
+  if (kind === 'girl') {
+    throw new Error('[rig] 少女模型使用 Blender 预绑 glb，不应再走程序化绑定');
   }
 
   const geo = sourceMesh.geometry.clone();
@@ -77,59 +66,7 @@ export function buildAutoRig(
 
   let bones: RigBones;
 
-  if (kind === 'girl') {
-    // 0: root, 1: torso, 2: head, 3: armL(+X), 4: armR(-X), 5: legL(+X), 6: legR(-X)
-    const hipY = minY + h * 0.48;
-    const torso = makeBone('torso', root, 0, hipY, 0);
-    const head = makeBone('head', torso, 0, h * 0.32, 0);
-    const armL = makeBone('armL', torso, 0.14, h * 0.27, 0);
-    const armR = makeBone('armR', torso, -0.14, h * 0.27, 0);
-    const legL = makeBone('legL', root, 0.085, hipY, 0);
-    const legR = makeBone('legR', root, -0.085, hipY, 0);
-    bones = { kind, root, torso, head, armL, armR, legL, legR };
-
-    for (let i = 0; i < count; i += 1) {
-      const x = pos.getX(i);
-      const y = (pos.getY(i) - minY) / h; // 0..1
-
-      const wHead = smoothstep(0.77, 0.84, y);
-      const wLegZone = 1 - smoothstep(0.43, 0.52, y);
-      const wArmBand = smoothstep(0.44, 0.56, y) * (1 - smoothstep(0.76, 0.83, y));
-      const wArmSide = smoothstep(0.11, 0.18, Math.abs(x));
-      const wArm = wArmBand * wArmSide;
-
-      const isLeft = x >= 0;
-      const wLegL = isLeft ? wLegZone * smoothstep(-0.02, 0.03, x) : 0;
-      const wLegR = !isLeft ? wLegZone * smoothstep(-0.02, 0.03, -x) : 0;
-      const wArmL = isLeft ? wArm : 0;
-      const wArmR = !isLeft ? wArm : 0;
-
-      const used = Math.min(1, wHead + wLegL + wLegR + wArmL + wArmR);
-      const wTorso = Math.max(0, 1 - used);
-
-      const pairs: [number, number][] = [
-        [1, wTorso],
-        [2, wHead],
-        [3, wArmL],
-        [4, wArmR],
-        [5, wLegL],
-        [6, wLegR],
-      ].filter(([, w]) => w > 0.001) as [number, number][];
-      pairs.sort((a, b) => b[1] - a[1]);
-
-      let sum = 0;
-      for (let k = 0; k < Math.min(4, pairs.length); k += 1) sum += pairs[k][1];
-      if (sum <= 0) {
-        skinIndices[i * 4] = 1;
-        skinWeights[i * 4] = 1;
-      } else {
-        for (let k = 0; k < Math.min(4, pairs.length); k += 1) {
-          skinIndices[i * 4 + k] = pairs[k][0];
-          skinWeights[i * 4 + k] = pairs[k][1] / sum;
-        }
-      }
-    }
-  } else if (kind === 'quad') {
+  if (kind === 'quad') {
     // 0: root, 1: torso, 2: head, 3: tail, 4: legFL(+X,+Z), 5: legFR(-X,+Z), 6: legBL(+X,-Z), 7: legBR(-X,-Z)
     const bodyY = minY + h * 0.45;
     const torso = makeBone('torso', root, 0, bodyY, 0);
@@ -258,10 +195,6 @@ export function updateRigBones(b: RigBones, a: LimbAnimInput) {
   // 重置所有骨骼旋转
   b.torso.rotation.set(0, 0, 0);
   b.head.rotation.set(0, 0, 0);
-  b.armL?.rotation.set(0, 0, 0);
-  b.armR?.rotation.set(0, 0, 0);
-  b.legL?.rotation.set(0, 0, 0);
-  b.legR?.rotation.set(0, 0, 0);
   b.legFL?.rotation.set(0, 0, 0);
   b.legFR?.rotation.set(0, 0, 0);
   b.legBL?.rotation.set(0, 0, 0);
@@ -270,130 +203,6 @@ export function updateRigBones(b: RigBones, a: LimbAnimInput) {
 
   if (!a.alive) {
     b.head.rotation.x = 0.35;
-    if (b.armL && b.armR) {
-      b.armL.rotation.z = 0.5;
-      b.armR.rotation.z = -0.5;
-    }
-    return;
-  }
-
-  if (b.kind === 'girl') {
-    const { torso, head, armL, armR, legL, legR } = b;
-    if (!armL || !armR || !legL || !legR) return;
-
-    switch (a.action) {
-      case 'idle':
-      case 'respawn': {
-        const s = Math.sin(t * 3.4);
-        torso.rotation.x = 0.05 + s * 0.03;
-        head.rotation.y = Math.sin(t * 1.7) * 0.14;
-        head.rotation.x = -0.04 + s * 0.04;
-        // 格斗微抬手护架姿态
-        armL.rotation.x = -0.45 + s * 0.08;
-        armL.rotation.z = 0.18;
-        armR.rotation.x = -0.35 - s * 0.08;
-        armR.rotation.z = -0.18;
-        legL.rotation.x = 0.08;
-        legR.rotation.x = -0.08;
-        break;
-      }
-      case 'run':
-      case 'dash': {
-        const freq = a.action === 'dash' ? 16 : 12;
-        const amp = a.action === 'dash' ? 0.92 : 0.72;
-        const s = Math.sin(t * freq);
-        legL.rotation.x = s * amp;
-        legR.rotation.x = -s * amp;
-        armL.rotation.x = -s * amp * 0.95;
-        armR.rotation.x = s * amp * 0.95;
-        armL.rotation.z = 0.14;
-        armR.rotation.z = -0.14;
-        torso.rotation.x = a.action === 'dash' ? 0.25 : 0.14;
-        torso.rotation.y = -s * 0.16;
-        head.rotation.x = -0.16;
-        break;
-      }
-      case 'attack': {
-        const combo = ((Math.max(1, a.comboIndex || 1) - 1) % 4) + 1;
-        const hit = Math.sin(prog * Math.PI);
-        if (combo === 1) {
-          // 右直拳 + 左臂后拉
-          torso.rotation.y = 0.45 * hit;
-          armR.rotation.x = -1.45 * hit;
-          armL.rotation.x = 0.55 * hit;
-          legL.rotation.x = -0.32 * hit;
-          legR.rotation.x = 0.38 * hit;
-        } else if (combo === 2) {
-          // 左摆拳横扫
-          torso.rotation.y = -0.5 * hit;
-          armL.rotation.x = -1.4 * hit;
-          armL.rotation.z = 0.35 * hit;
-          armR.rotation.x = 0.45 * hit;
-          legR.rotation.x = -0.35 * hit;
-          legL.rotation.x = 0.35 * hit;
-        } else if (combo === 3) {
-          // 回旋高踢腿
-          legR.rotation.x = -1.25 * hit;
-          legR.rotation.z = -0.35 * hit;
-          armL.rotation.z = 0.75 * hit;
-          armR.rotation.z = -0.75 * hit;
-          torso.rotation.x = -0.18 * hit;
-        } else {
-          // 跃起双手重砸
-          armL.rotation.x = -1.65 * hit;
-          armR.rotation.x = -1.65 * hit;
-          legL.rotation.x = 0.45 * hit;
-          legR.rotation.x = -0.55 * hit;
-          torso.rotation.x = 0.3 * hit;
-        }
-        break;
-      }
-      case 'skill1':
-      case 'skill2': {
-        const hit = Math.sin(prog * Math.PI);
-        if (a.skill === 'girl_s1') {
-          // 滑铲踢：右腿猛伸向前，左腿屈后
-          legR.rotation.x = -1.15 * hit - 0.25;
-          legL.rotation.x = 0.75 * hit;
-          armL.rotation.z = 0.85 * hit;
-          armR.rotation.x = 0.6 * hit;
-        } else {
-          // 抡包重甩：双臂张开猛甩
-          armL.rotation.x = -1.3 * hit;
-          armL.rotation.z = 0.65 * hit;
-          armR.rotation.x = -0.8 * hit;
-          armR.rotation.z = -0.65 * hit;
-          torso.rotation.y = 0.55 * hit;
-        }
-        break;
-      }
-      case 'ult': {
-        const s = Math.sin(t * 26);
-        armL.rotation.x = -1.35 + s * 0.6;
-        armR.rotation.x = -1.35 - s * 0.6;
-        armL.rotation.z = 0.5;
-        armR.rotation.z = -0.5;
-        legL.rotation.x = s * 0.9;
-        legR.rotation.x = -s * 0.9;
-        break;
-      }
-      case 'hit': {
-        const k = 1 - prog;
-        torso.rotation.x = -0.35 * k;
-        head.rotation.x = -0.4 * k;
-        armL.rotation.z = 0.7 * k;
-        armR.rotation.z = -0.7 * k;
-        break;
-      }
-      case 'dodge': {
-        const hit = Math.sin(prog * Math.PI);
-        legL.rotation.x = 0.65 * hit;
-        legR.rotation.x = 0.65 * hit;
-        armL.rotation.x = -0.8 * hit;
-        armR.rotation.x = -0.8 * hit;
-        break;
-      }
-    }
     return;
   }
 
