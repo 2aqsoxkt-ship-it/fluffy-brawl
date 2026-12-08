@@ -71,7 +71,7 @@ export class Assets {
           if (settled) return;
           settled = true;
           clearTimeout(timer);
-          if (!ok && attempt < 1) {
+          if (!ok && attempt < 2) {
             loadOne(key, attempt + 1).then(resolve);
             return;
           }
@@ -80,9 +80,10 @@ export class Assets {
           report();
           resolve();
         };
-        const timer = window.setTimeout(() => finish(false), 18000);
+        const timer = window.setTimeout(() => finish(false), 45000);
+        const suffix = attempt > 0 ? `?r=${attempt}` : '';
         loader.load(
-          `${base}assets/models/${FILES[key]}`,
+          `${base}assets/models/${FILES[key]}${suffix}`,
           (gltf) => {
             try {
               const obj = gltf.scene;

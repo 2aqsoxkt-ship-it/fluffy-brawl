@@ -32,7 +32,8 @@ const MIME: Record<string, string> = {
 };
 
 const gzipCache = new Map<string, Buffer>();
-const COMPRESSIBLE = new Set(['.html', '.js', '.css', '.json', '.svg', '.glb']);
+// 仅对文本资源启用 Gzip；二进制 .glb 本身内含 JPEG 压缩贴图，直接原样返回避免移动端代理/GLTFLoader 异常
+const COMPRESSIBLE = new Set(['.html', '.js', '.css', '.json', '.svg']);
 
 const http = createServer(async (req, res) => {
   const url = new URL(req.url || '/', `http://${req.headers.host}`);

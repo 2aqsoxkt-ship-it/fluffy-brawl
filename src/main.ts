@@ -42,19 +42,21 @@ class App {
 
   constructor() {
     const canvas = $('#gl') as unknown as HTMLCanvasElement;
+    const isMobile = /Mobi|Android|iPhone|iPad/i.test(navigator.userAgent) || window.matchMedia('(pointer: coarse)').matches;
     this.renderer = new THREE.WebGLRenderer({
       canvas,
-      antialias: window.devicePixelRatio < 2,
+      antialias: !isMobile && window.devicePixelRatio < 2,
       powerPreference: 'high-performance',
       alpha: false,
       stencil: false,
     });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, isMobile ? 1.25 : 1.75));
     this.renderer.setSize(window.innerWidth, window.innerHeight, false);
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.06;
-    this.renderer.shadowMap.enabled = true;
+    // 移动端关闭实时阴影贴图（角色脚下已有接触阴影 blob），省去每帧双倍骨骼渲染开销，帧率大幅提升
+    this.renderer.shadowMap.enabled = !isMobile;
     this.renderer.shadowMap.type = THREE.PCFShadowMap;
 
     this.screens = new Screens($('#screens'), $('#toast'));
@@ -458,7 +460,8 @@ class App {
     const root = document.documentElement.style;
     root.setProperty('--vw', `${w / 100}px`);
     root.setProperty('--vh', `${h / 100}px`);
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    const isMobile = /Mobi|Android|iPhone|iPad/i.test(navigator.userAgent) || window.matchMedia('(pointer: coarse)').matches;
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, isMobile ? 1.25 : 1.75));
     this.renderer.setSize(w, h, false);
     this.showcase.resize(w, h);
     this.battle?.resize(w, h);

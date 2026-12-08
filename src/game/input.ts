@@ -83,7 +83,12 @@ export class TouchInput {
     this.keyUpHandler = (e) => this.onKey(e, false);
     window.addEventListener('keydown', this.keyHandler);
     window.addEventListener('keyup', this.keyUpHandler);
-    window.addEventListener('pointerup', () => this.resetStick());
+    // 多点触控修复：仅当抬起的是操控摇杆的那根手指时才重置摇杆，避免右手点普攻/技能打断左手摇杆
+    const releaseStick = (e: PointerEvent) => {
+      if (this.stickId !== null && e.pointerId === this.stickId) this.resetStick();
+    };
+    window.addEventListener('pointerup', releaseStick);
+    window.addEventListener('pointercancel', releaseStick);
   }
 
   setChar(charId: 'duo' | 'office' | 'girl') {
