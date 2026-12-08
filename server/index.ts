@@ -3,6 +3,7 @@ import { readFile, stat } from 'node:fs/promises';
 import { extname, join, normalize, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
+import { gzipSync } from 'node:zlib';
 import { WebSocketServer } from 'ws';
 import type { WebSocket } from 'ws';
 import { Room, manager, send } from './rooms.js';
@@ -30,6 +31,9 @@ const MIME: Record<string, string> = {
   '.ico': 'image/x-icon',
 };
 
+const gzipCache = new Map<string, Buffer>();
+const COMPRESSIBLE = new Set(['.html', '.js', '.css', '.json', '.svg', '.glb']);
+
 const http = createServer(async (req, res) => {
   const url = new URL(req.url || '/', `http://${req.headers.host}`);
   if (url.pathname === '/health') {
@@ -52,12 +56,32 @@ const http = createServer(async (req, res) => {
     file = join(DIST, 'index.html');
   }
   try {
-    const buf = await readFile(file);
-    res.writeHead(200, {
-      'content-type': MIME[extname(file)] || 'application/octet-stream',
+    const ext = extname(file);
+    const acceptGzip = /\bgzip\b/i.test(String(req.headers['accept-encoding'] || ''));
+    const canGzip = acceptGzip && COMPRESSIBLE.has(ext);
+    let body: Buffer;
+    if (canGzip) {
+      let cached = gzipCache.get(file);
+      if (!cached) {
+        const raw = await readFile(file);
+        cached = gzipSync(raw, { level: 6 });
+        if (!file.endsWith('index.html')) gzipCache.set(file, cached);
+      }
+      body = cached;
+    } else {
+      body = await readFile(file);
+    }
+    const headers: Record<string, string | number> = {
+      'content-type': MIME[ext] || 'application/octet-stream',
+      'content-length': body.length,
       'cache-control': file.endsWith('index.html') ? 'no-cache' : 'public, max-age=86400',
-    });
-    res.end(buf);
+    };
+    if (canGzip) {
+      headers['content-encoding'] = 'gzip';
+      headers['vary'] = 'Accept-Encoding';
+    }
+    res.writeHead(200, headers);
+    res.end(body);
   } catch {
     res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' });
     res.end('Fluffy Brawl server: 前端尚未构建（npm run build）');

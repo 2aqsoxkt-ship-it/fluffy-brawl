@@ -56,43 +56,67 @@ export class Assets {
   async loadAll(onProgress?: (p: number) => void): Promise<void> {
     const loader = new GLTFLoader();
     const base = import.meta.env.BASE_URL || '/';
-    await Promise.all(
-      (Object.keys(FILES) as ModelKey[]).map(
-        (key) =>
-          new Promise<void>((resolve) => {
-            loader.load(
-              `${base}assets/models/${FILES[key]}`,
-              (gltf) => {
-                const obj = gltf.scene;
-                obj.updateMatrixWorld(true);
-                const box = new THREE.Box3().setFromObject(obj);
-                const size = new THREE.Vector3();
-                box.getSize(size);
-                const center = new THREE.Vector3();
-                box.getCenter(center);
-                // 统一：脚底贴 y=0，水平居中
-                obj.position.x -= center.x;
-                obj.position.z -= center.z;
-                obj.position.y -= box.min.y;
-                this.models.set(key, {
-                  object: obj,
-                  height: Math.max(0.4, size.y),
-                  radius: Math.max(0.25, Math.max(size.x, size.z) * 0.5),
-                });
-                this.loaded += 1;
-                onProgress?.(this.loaded / this.total);
-                resolve();
-              },
-              undefined,
-              () => {
-                this.loaded += 1;
-                onProgress?.(this.loaded / this.total);
-                resolve();
-              },
-            );
-          }),
-      ),
-    );
+    const keys = Object.keys(FILES) as ModelKey[];
+    const prog = new Map<ModelKey, number>(keys.map((k) => [k, 0]));
+    const report = () => {
+      let sum = 0;
+      for (const v of prog.values()) sum += v;
+      onProgress?.(sum / keys.length);
+    };
+
+    const loadOne = (key: ModelKey, attempt = 0): Promise<void> =>
+      new Promise<void>((resolve) => {
+        let settled = false;
+        const finish = (ok: boolean) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          if (!ok && attempt < 1) {
+            loadOne(key, attempt + 1).then(resolve);
+            return;
+          }
+          prog.set(key, 1);
+          this.loaded = Math.min(this.total, this.loaded + 1);
+          report();
+          resolve();
+        };
+        const timer = window.setTimeout(() => finish(false), 18000);
+        loader.load(
+          `${base}assets/models/${FILES[key]}`,
+          (gltf) => {
+            try {
+              const obj = gltf.scene;
+              obj.updateMatrixWorld(true);
+              const box = new THREE.Box3().setFromObject(obj);
+              const size = new THREE.Vector3();
+              box.getSize(size);
+              const center = new THREE.Vector3();
+              box.getCenter(center);
+              // 统一：脚底贴 y=0，水平居中
+              obj.position.x -= center.x;
+              obj.position.z -= center.z;
+              obj.position.y -= box.min.y;
+              this.models.set(key, {
+                object: obj,
+                height: Math.max(0.4, size.y),
+                radius: Math.max(0.25, Math.max(size.x, size.z) * 0.5),
+              });
+              finish(true);
+            } catch {
+              finish(false);
+            }
+          },
+          (ev) => {
+            if (ev.total > 0) {
+              prog.set(key, Math.min(0.95, ev.loaded / ev.total));
+              report();
+            }
+          },
+          () => finish(false),
+        );
+      });
+
+    await Promise.all(keys.map((key) => loadOne(key)));
   }
 
   info(key: ModelKey): ModelInfo | null {
@@ -138,8 +162,12 @@ export class Assets {
         mesh.frustumCulled = false;
         const sm = mesh as THREE.SkinnedMesh;
         if (sm.isSkinnedMesh) {
-          const hum = humanBonesFromSkeleton(sm.skeleton);
-          rigs.push({ kind: RIG_KIND[key], root: hum.hips, torso: hum.spine1, head: hum.head, hum });
+          try {
+            const hum = humanBonesFromSkeleton(sm.skeleton);
+            rigs.push({ kind: RIG_KIND[key], root: hum.hips, torso: hum.spine1, head: hum.head, hum });
+          } catch (err) {
+            console.warn('[assets] pre-rigged skeleton init failed:', err);
+          }
         }
         return;
       }

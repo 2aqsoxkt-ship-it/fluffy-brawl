@@ -102,21 +102,27 @@ class App {
   private async boot() {
     const bar = document.querySelector('.boot-bar i') as HTMLElement;
     const tip = $('#boot-tip');
-    await assets.loadAll((p) => {
-      bar.style.width = `${Math.max(6, p * 100)}%`;
-      if (p > 0.5) tip.textContent = '给毛球们擦亮霓虹灯牌…';
-      if (p >= 1) tip.textContent = '布置天台擂台…';
-    });
-    bar.style.width = '100%';
-    this.showcase.rebuild();
-    await new Promise((r) => setTimeout(r, 220));
-    $('#boot').classList.add('done');
-    this.booted = true;
-    setTimeout(() => ($('#boot') as HTMLElement).style.display = 'none', 600);
-    this.showLobby();
-    if (this.joinCode) {
-      this.screens.toast(`房间 ${this.joinCode} · 选个角色加入`);
-      this.openSelect('join');
+    try {
+      await assets.loadAll((p) => {
+        bar.style.width = `${Math.max(6, Math.round(p * 100))}%`;
+        if (p > 0.35 && p < 0.85) tip.textContent = '给毛球们擦亮霓虹灯牌…';
+        if (p >= 0.85) tip.textContent = '布置天台擂台…';
+      });
+      bar.style.width = '100%';
+      this.showcase.rebuild();
+      await new Promise((r) => setTimeout(r, 180));
+    } catch (err) {
+      console.error('[boot] error:', err);
+      this.screens.toast('部分资源加载异常，已进入大厅');
+    } finally {
+      $('#boot').classList.add('done');
+      this.booted = true;
+      setTimeout(() => ($('#boot') as HTMLElement).style.display = 'none', 500);
+      this.showLobby();
+      if (this.joinCode) {
+        this.screens.toast(`房间 ${this.joinCode} · 选个角色加入`);
+        this.openSelect('join');
+      }
     }
   }
 
