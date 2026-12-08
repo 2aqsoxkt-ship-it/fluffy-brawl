@@ -1,6 +1,8 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { clone as cloneSkinned } from 'three/addons/utils/SkeletonUtils.js';
 import { buildAutoRig } from './rig.js';
+import { humanBonesFromSkeleton } from './humanRig.js';
 import type { RigBones, RigKind } from './rig.js';
 
 export type ModelKey = 'cat' | 'dog' | 'office' | 'girl';
@@ -16,7 +18,15 @@ const FILES: Record<ModelKey, string> = {
   cat: 'mobile_white_cat.glb',
   dog: 'mobile_yellow_dog.glb',
   office: 'mobile_office_cat.glb',
-  girl: 'mobile_street_girl.glb',
+  girl: 'mobile_street_girl_rigged.glb',
+};
+
+/** 少女用 Blender Bone Heat 预绑的 glb（自带 22 骨 Mixamo 骨架与权重），不再程序化生成 */
+const PRE_RIGGED: Record<ModelKey, boolean> = {
+  cat: false,
+  dog: false,
+  office: false,
+  girl: true,
 };
 
 let gradientMap: THREE.DataTexture | null = null;
@@ -100,7 +110,8 @@ export class Assets {
       group.add(mesh);
       return group;
     }
-    const clone = info.object.clone(true);
+    // 蒙皮网格必须用 SkeletonUtils.clone，普通 clone 不会重绑骨架，骨骼会跟着原件走
+    const clone = PRE_RIGGED[key] ? cloneSkinned(info.object) : info.object.clone(true);
     const mats: THREE.Material[] = [];
     const rigs: RigBones[] = [];
     const toReplace: { parent: THREE.Object3D; oldMesh: THREE.Mesh; mat: THREE.Material }[] = [];
@@ -119,6 +130,19 @@ export class Assets {
       });
       mat.name = 'toon';
       mats.push(mat);
+      if (PRE_RIGGED[key]) {
+        // 预绑模型：只换材质，骨架与权重原样使用
+        mesh.material = mat;
+        mesh.castShadow = true;
+        mesh.receiveShadow = false;
+        mesh.frustumCulled = false;
+        const sm = mesh as THREE.SkinnedMesh;
+        if (sm.isSkinnedMesh) {
+          const hum = humanBonesFromSkeleton(sm.skeleton);
+          rigs.push({ kind: RIG_KIND[key], root: hum.hips, torso: hum.spine1, head: hum.head, hum });
+        }
+        return;
+      }
       if (mesh.parent) {
         toReplace.push({ parent: mesh.parent, oldMesh: mesh, mat });
       }

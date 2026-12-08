@@ -1,5 +1,7 @@
 import * as THREE from 'three';
 import type { ActionKind, CharId } from '../shared/types.js';
+import { buildHumanRig, poseHumanRig } from './humanRig.js';
+import type { HumanBones } from './humanRig.js';
 
 export type RigKind = 'girl' | 'quad' | 'office';
 
@@ -18,6 +20,14 @@ export interface RigBones {
   legBR?: THREE.Bone;
   tail?: THREE.Bone;
   chairBase?: THREE.Bone;
+  /** 少女使用 Mixamo 标准人形骨架时的完整关节表 */
+  hum?: HumanBones;
+}
+
+/** 新骨架默认关闭，只有显式 ?rig=human 才启用，方便逐帧比对旧版画面 */
+export function humanRigEnabled(): boolean {
+  if (typeof location === 'undefined') return false;
+  return new URLSearchParams(location.search).get('rig') === 'human';
 }
 
 const smoothstep = (e0: number, e1: number, x: number) => {
@@ -34,6 +44,13 @@ export function buildAutoRig(
   kind: RigKind,
   material: THREE.Material,
 ): { skinned: THREE.SkinnedMesh; bones: RigBones } {
+  if (kind === 'girl' && humanRigEnabled()) {
+    // 少女走 Mixamo 标准人形骨架 + 真实骨段距离权重（见 humanRig.ts）
+    // 默认关闭：新骨架还在做极端姿态验收，未过关前不上默认路径，避免把画面打烂。
+    const { skinned, bones: hum } = buildHumanRig(sourceMesh, material);
+    return { skinned, bones: { kind, root: hum.hips, torso: hum.spine1, head: hum.head, hum } };
+  }
+
   const geo = sourceMesh.geometry.clone();
   geo.computeBoundingBox();
   const bb = geo.boundingBox!;
@@ -231,6 +248,10 @@ const clamp01 = (v: number) => Math.max(0, Math.min(1, v));
 
 /** 每帧驱动真实骨骼关节：手臂挥拳、双腿迈步/飞踢、四足奔跑、摇尾巴、头部摆动、转椅底座自转 */
 export function updateRigBones(b: RigBones, a: LimbAnimInput) {
+  if (b.hum) {
+    poseHumanRig(b.hum, a);
+    return;
+  }
   const t = a.time + (a.isSub ? 1.4 : 0);
   const prog = a.actDur > 0 ? clamp01(a.actT / a.actDur) : 0;
 
