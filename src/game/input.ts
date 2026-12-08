@@ -35,11 +35,12 @@ export class TouchInput {
   private cdMaps = new Map<ActionKind, HTMLDivElement>();
   private cdTexts = new Map<ActionKind, HTMLSpanElement>();
   private holdAttack: number | null = null;
-  private aim: { kind: ActionKind; id: number; moved: boolean; point: THREE.Vector3 | null } | null = null;
+  private aim: { kind: ActionKind; id: number; startX: number; startY: number; moved: boolean; point: THREE.Vector3 | null } | null = null;
   private keys = new Set<string>();
   private charId: 'duo' | 'office' | 'girl' = 'girl';
   private keyHandler: (e: KeyboardEvent) => void;
   private keyUpHandler: (e: KeyboardEvent) => void;
+  private releaseStickHandler: (e: PointerEvent) => void;
   private onGesture: () => void;
 
   constructor(host: HTMLElement, onGesture: () => void) {
@@ -84,11 +85,11 @@ export class TouchInput {
     window.addEventListener('keydown', this.keyHandler);
     window.addEventListener('keyup', this.keyUpHandler);
     // 多点触控修复：仅当抬起的是操控摇杆的那根手指时才重置摇杆，避免右手点普攻/技能打断左手摇杆
-    const releaseStick = (e: PointerEvent) => {
+    this.releaseStickHandler = (e: PointerEvent) => {
       if (this.stickId !== null && e.pointerId === this.stickId) this.resetStick();
     };
-    window.addEventListener('pointerup', releaseStick);
-    window.addEventListener('pointercancel', releaseStick);
+    window.addEventListener('pointerup', this.releaseStickHandler);
+    window.addEventListener('pointercancel', this.releaseStickHandler);
   }
 
   setChar(charId: 'duo' | 'office' | 'girl') {
@@ -194,25 +195,26 @@ export class TouchInput {
         this.pending.attack = true;
         this.startHoldAttack();
       } else if (aimable) {
-        this.aim = { kind, id: e.pointerId, moved: false, point: null };
-        this.reticle.classList.add('show');
-        this.updateAim(e.clientX, e.clientY);
+        const pt = this.toAppPoint(e.clientX, e.clientY);
+        this.aim = { kind, id: e.pointerId, startX: pt.x, startY: pt.y, moved: false, point: null };
       } else {
         this.fire(kind);
       }
     });
     el.addEventListener('pointermove', (e) => {
       if (!this.aim || this.aim.id !== e.pointerId) return;
-      const dx = e.clientX - (el.getBoundingClientRect().left + el.offsetWidth / 2);
-      const dy = e.clientY - (el.getBoundingClientRect().top + el.offsetHeight / 2);
-      if (Math.hypot(dx, dy) > 12) this.aim.moved = true;
-      this.updateAim(e.clientX, e.clientY);
+      const pt = this.toAppPoint(e.clientX, e.clientY);
+      if (!this.aim.moved && Math.hypot(pt.x - this.aim.startX, pt.y - this.aim.startY) > 16) {
+        this.aim.moved = true;
+        this.reticle.classList.add('show');
+      }
+      if (this.aim.moved) this.updateAim(e.clientX, e.clientY);
     });
     const up = (e: PointerEvent) => {
       el.classList.remove('press');
       if (kind === 'attack') this.stopHoldAttack();
       if (this.aim && this.aim.id === e.pointerId) {
-        const p = this.aim.point;
+        const p = this.aim.moved ? this.aim.point : null;
         this.aim = null;
         this.reticle.classList.remove('show');
         if (p) {
@@ -387,6 +389,8 @@ export class TouchInput {
     this.stopHoldAttack();
     window.removeEventListener('keydown', this.keyHandler);
     window.removeEventListener('keyup', this.keyUpHandler);
+    window.removeEventListener('pointerup', this.releaseStickHandler);
+    window.removeEventListener('pointercancel', this.releaseStickHandler);
     this.root.remove();
     void this.pad;
     void this.onGesture;

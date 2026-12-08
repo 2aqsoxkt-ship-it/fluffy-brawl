@@ -39,6 +39,7 @@ class App {
   private last = performance.now();
   private booted = false;
   private netId: string | null = null;
+  private resultShown = false;
 
   constructor() {
     const canvas = $('#gl') as unknown as HTMLCanvasElement;
@@ -142,19 +143,23 @@ class App {
     s.on('matchStart', (start) => this.startBattle(start, s));
     s.on('snap', ({ snap }) => this.battle?.onSnapshot(snap));
     s.on('matchEnd', ({ winner, players }) => {
-      if (!this.battle) return;
-      // 兜底：若终局 snap 因网络丢包或奇数帧未触发，直接用 matchEnd 弹出结算页
-      const selfId = this.session?.id ?? this.netId ?? 'local';
-      this.input?.setEnabled(false);
-      $('#hud-root').style.display = 'none';
-      $('#controls-root').style.display = 'none';
-      this.screens.showResult(
-        { winner, players, selfId },
-        {
-          onRematch: () => this.rematch(),
-          onLobby: () => this.backToLobby(),
-        },
-      );
+      if (!this.battle || this.resultShown) return;
+      // 兜底：若终局 snap 延迟或丢失，1.5s 后仍未弹出结算页则直接由 matchEnd 弹出
+      window.setTimeout(() => {
+        if (!this.battle || this.resultShown) return;
+        this.resultShown = true;
+        const selfId = this.session?.id ?? this.netId ?? 'local';
+        this.input?.setEnabled(false);
+        $('#hud-root').style.display = 'none';
+        $('#controls-root').style.display = 'none';
+        this.screens.showResult(
+          { winner, players, selfId },
+          {
+            onRematch: () => this.rematch(),
+            onLobby: () => this.backToLobby(),
+          },
+        );
+      }, 1600);
     });
     s.on('error', (e) => this.screens.toast(e.msg));
     s.on('toast', (msg) => this.screens.toast(msg));
@@ -232,6 +237,7 @@ class App {
         this.charId = id;
         this.showcase.setChar(id);
         this.screens.selectChar(id);
+        if (this.room) this.net.pickChar(id);
         this.sfx.ui();
       },
       onConfirm: () => this.confirmSelect(),
@@ -337,6 +343,7 @@ class App {
 
   private startBattle(start: MatchStartMsg, session: SessionLike) {
     this.session = session;
+    this.resultShown = false;
     $('#hud-root').style.display = '';
     $('#controls-root').style.display = '';
     if (this.battle) {
@@ -382,6 +389,8 @@ class App {
   }
 
   private finishMatch(winner: string | null, snap: Snapshot) {
+    if (this.resultShown) return;
+    this.resultShown = true;
     const selfId = this.session?.id ?? 'local';
     this.input?.setEnabled(false);
     // 结算时让画面干净：隐藏战斗 HUD 与触控按钮，只留 3D 场景做背景

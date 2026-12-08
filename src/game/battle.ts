@@ -63,6 +63,9 @@ export class Battle {
   private fightShownAt = -1;
   private fallViews = new Map<string, number>();
   private lights: { key: THREE.DirectionalLight; rimA: THREE.PointLight; rimB: THREE.PointLight };
+  private viewW = window.innerWidth;
+  private viewH = window.innerHeight;
+  private endTimer: number | null = null;
 
   constructor(
     hudHost: HTMLElement,
@@ -150,6 +153,8 @@ export class Battle {
   }
 
   resize(w: number, h: number) {
+    this.viewW = w;
+    this.viewH = h;
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
   }
@@ -182,7 +187,10 @@ export class Battle {
     if (snap.phase === 'ended' && !this.ended) {
       this.ended = true;
       this.hud.banner(snap.winner === this.localId ? 'WIN' : 'LOSE', snap.winner === this.localId ? '毛茸茸的胜利' : '再来一局找回场子', 2.4);
-      setTimeout(() => this.cb.onEnd(snap.winner, snap), 1500);
+      this.endTimer = window.setTimeout(() => {
+        this.endTimer = null;
+        this.cb.onEnd(snap.winner, snap);
+      }, 1500);
     }
   }
 
@@ -319,7 +327,7 @@ export class Battle {
   }
 
   private vibrate(pattern: number | number[]) {
-    if (!this.cb.haptics) return;
+    if (!this.cb.getHaptics()) return;
     if (navigator.vibrate) navigator.vibrate(pattern);
   }
 
@@ -386,7 +394,7 @@ export class Battle {
       this.camera.updateProjectionMatrix();
     }
 
-    this.hud.tick(dt, this.camera, window.innerWidth, window.innerHeight);
+    this.hud.tick(dt, this.camera, this.viewW, this.viewH);
     this.lights.rimA.intensity = 12 + Math.sin(now * 2.2) * 3;
     this.lights.rimB.intensity = 12 + Math.cos(now * 2.6) * 3;
     void this.arena;
@@ -697,6 +705,10 @@ export class Battle {
   }
 
   dispose() {
+    if (this.endTimer !== null) {
+      clearTimeout(this.endTimer);
+      this.endTimer = null;
+    }
     this.hud.destroy();
     for (const [id, v] of this.views) {
       v.root.removeFromParent();
