@@ -1,0 +1,42 @@
+.skill-demo { display: grid; gap: 6px; margin-top: 6px; }
+.skill-demo .skill-demo-trigger {
+  justify-self: start;
+  min-height: 44px;
+  border-radius: 9px;
+  border: 1px solid rgb(136 239 255 / .37);
+  background: rgb(48 110 141 / .27);
+  padding: 0 11px;
+  color: #c0f8ff;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 700;
+}
+.skill-demo .skill-demo-trigger:focus-visible,
+.skill-demo video:focus-visible { outline: 2px solid #9af6ff; outline-offset: 2px; }
+.skill-demo video {
+  display: block;
+  width: 100%;
+  max-width: 620px;
+  aspect-ratio: 16/9;
+  background: #111827;
+  border-radius: 8px;
+}
+.skill-demo-player { position: relative; width: 100%; max-width: 620px; }
+.skill-demo-player .skill-demo-play {
+  position: absolute;
+  z-index: 1;
+  left: 50%;
+  top: 49%;
+  transform: translate(-50%, -50%);
+  min-height: 44px;
+  padding: 0 16px;
+  border: 1px solid #9af6ff;
+  border-radius: 13px;
+  background: rgb(14 37 49 / .92);
+  color: #e0f9ff;
+  white-space: nowrap;
+}
+.skill-demo-player .skill-demo-play[hidden] { display: none; }
+.skill-demo-caption { margin: 0; color: #b8c2d5; font-size: 12px; }
+.loadout-option-wrap { display: flex; flex-direction: column; min-width: 0; }
+.loadout-option-wrap .loadout-option { flex: 1; }

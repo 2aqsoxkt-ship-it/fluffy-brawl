@@ -22,8 +22,13 @@ import { SKILL_MECHANICS } from '../shared/skill-mechanics.js';
 import { continueActionTime, sameAction, sampleAction } from './motion.js';
 import { combatMotionTiming } from './choreography.js';
 import { CombatOverlay } from './combat-overlay.js';
+import { ArenaRadar } from '../ui/arena-radar.js';
+import { FighterStatusStrip, STATUS_WORLD_CUES } from '../ui/fighter-status.js';
+import { STATUS_EFFECTS } from '../shared/status-effects.js';
+import type { StatusEffectId } from '../shared/status-effects.js';
 import { COUNTER_NAMES, StrikeRead } from './combat-presentation.js';
 import type { ActionTime } from './motion.js';
+import { enteredNewLife } from './life-boundary.js';
 
 type BattlePose = ViewSnap & Pick<PlayerSnapshot, 'actionTiming' | 'actionCastId' | 'braced'>;
 
@@ -57,6 +62,9 @@ export class Battle {
   private cb: BattleCallbacks;
   private sfx: Sfx;
   private combatOverlay: CombatOverlay;
+  private readonly statusStrip: FighterStatusStrip;
+  private readonly visibleStatuses = new Map<string, Set<StatusEffectId>>();
+  private readonly arenaRadar: ArenaRadar;
   private strikeRead = new StrikeRead();
   private cutin: { key: string; charId: CharId; ownerId: string } | null = null;
   private badgeRank = 0;
@@ -87,6 +95,8 @@ export class Battle {
   private countShown = -1;
   private fightShownAt = -1;
   private fallViews = new Map<string, number>();
+  private lifeReceipts = new Map<string, number>();
+  private freshLives = new Set<string>();
   private lights: { key: THREE.DirectionalLight; rimA: THREE.PointLight; rimB: THREE.PointLight };
   private viewW = window.innerWidth;
   private viewH = window.innerHeight;
@@ -154,6 +164,8 @@ export class Battle {
       onSettings: cb.onSettings,
     });
     this.hud.setRoster(roster, localId);
+    this.statusStrip = new FighterStatusStrip(hudHost);
+    this.arenaRadar = new ArenaRadar(hudHost, stage);
 
     this.buildViews();
     this.input.camera = this.camera;
@@ -212,10 +224,37 @@ export class Battle {
 
   onSnapshot(snap: Snapshot) {
     if (this.latest && snap.tick <= this.latest.tick) return;
+    const before = this.latest;
     const recv = performance.now() / 1000;
     this.buffer.push({ recv, snap });
     while (this.buffer.length > 12) this.buffer.shift();
     this.latest = snap;
+    for (const player of snap.players) {
+      const previous = before?.players.find(p => p.id === player.id);
+      const returned = enteredNewLife(previous, player) || (player.alive &&
+        snap.events.some(e => e.t === 'respawn' && e.src === player.id));
+      if (returned) {
+        this.lifeReceipts.set(player.id, recv);
+        this.freshLives.add(player.id);
+        this.fallViews.delete(player.id);
+        this.views.get(player.id)?.resetLifePose();
+      }
+      if (player.id === this.localId && (returned || (previous?.alive && !player.alive))) {
+        this.pred = { x: player.x, z: player.z, face: player.face, init: true };
+        this.override = this.localAction = null;
+        this.input.resetForLifeChange();
+        this.inputAcc = this.hitstop = this.slowmo = this.shake = this.fovKick = 0;
+      }
+    }
+    this.arena.setEncounterWorld(snap.world);
+    const local = snap.players.find(p=>p.id===this.localId);
+    this.arenaRadar.update(snap.world,local);
+    this.statusStrip.update(local,snap.phase === 'fight');
+    this.readStatusCues(snap);
+    // Hidden opponents are omitted before transport. Stop showing an old interpolated pose immediately.
+    for (const [id,view] of this.views) {
+      if (!snap.players.some(p=>p.id===id)) view.root.visible=false;
+    }
     this.syncCinematic(snap);
     this.readStrikeBeats(snap);
     this.hud.update(snap, this.localId);
@@ -314,11 +353,48 @@ export class Battle {
     }
   }
 
+  private readStatusCues(snap: Snapshot) {
+    if (snap.phase!=='fight' || snap.cinematic) return;
+    const live=new Set<string>();
+    for (const p of snap.players) {
+      if (!p.alive) continue;
+      live.add(p.id);
+      const previous=this.visibleStatuses.get(p.id);
+      const current=new Set(p.statuses?.map(s=>s.id) ?? []);
+      this.visibleStatuses.set(p.id,current);
+      if (!previous || !current.size && !previous.has('frozen')) continue;
+      for (const id of ['frozen','silenced','disarmed','poisoned','tracked','lifesteal','recovering'] as const) {
+        if (!current.has(id) || previous.has(id)) continue;
+        const own=p.id===this.localId;
+        if (!own && snap.players.length>2 && p.statuses?.find(s=>s.id===id)?.sourceId!==this.localId) continue;
+        const color=id==='frozen'?0x9be5ff:id==='poisoned'?0xb28aff:STATUS_EFFECTS[id].harmful?0xffae92:0x9bea9c;
+        this.hud.float(new THREE.Vector3(p.x,p.y+getChar(p.charId).height+.75,p.z),STATUS_EFFECTS[id].name,'info');
+        if (id==='frozen' || id==='silenced' || id==='disarmed') {
+          this.fx.ringShock(new THREE.Vector3(p.x,p.y+.08,p.z),.72,color,.31);
+        }
+        break;
+      }
+      if (previous.has('frozen') && !current.has('frozen')) {
+        this.hud.float(new THREE.Vector3(p.x,p.y+getChar(p.charId).height+.65,p.z),'解冻','info');
+      }
+    }
+    for (const id of this.visibleStatuses.keys()) if (!live.has(id)) this.visibleStatuses.delete(id);
+  }
+
   private consumeEvents(events: SimEvent[]) {
     const v3 = new THREE.Vector3();
     const ground = (x: number, z: number) => groundHeight(this.stage, x, z);
     for (const e of events) {
       switch (e.t) {
+        case 'arena': {
+          const cue = STATUS_WORLD_CUES[e.kind];
+          const own = e.src === this.localId;
+          if (own && cue.label) this.hud.float(v3.set(e.x,e.y+.85,e.z), e.amount && e.kind !== 'campHit' ? cue.label+' −'+e.amount : e.kind === 'campHit' ? String(e.amount ?? '') : cue.label,
+            cue.danger ? 'dmg' : 'info');
+          if (e.kind!=='campHit') this.fx.ringShock(v3.set(e.x,e.y+.08,e.z),cue.radius,cue.color,.28);
+          if (own && cue.danger) this.vibrate(14);
+          break;
+        }
         case 'hit': {
           const source = this.latest?.players.find(p => p.id === e.src);
           const charId = source?.charId ?? 'girl';
@@ -622,7 +698,7 @@ export class Battle {
     if (!snap) return;
 
     if (!this.cutin) this.updatePrediction(dt);
-    if (!held || !this.poseHeld || this.poseKey !== shot) {
+    if (!held || !this.poseHeld || this.poseKey !== shot || this.freshLives.size > 0) {
       // At impact draw the received contact pose once; do not resample newer frames while held.
       this.updateViews(sdt, now, held);
       this.updateProjectiles(sdt, this.poseClock);
@@ -820,7 +896,7 @@ export class Battle {
       const v = this.views.get(p.id);
       if (!v) continue;
       let base: BattlePose;
-      if (exact) {
+      if (exact || this.freshLives.has(p.id)) {
         base = { ...p, comboIndex: this.comboPoseIndex(p) };
       } else if (p.id === this.localId && this.pred.init) {
         const elapsedTicks = Math.min(1, Math.max(0, (now - (this.buffer.at(-1)?.recv ?? now)) * 30));
@@ -865,6 +941,7 @@ export class Battle {
       const fall = this.fallViews.get(view.id);
       if (fall !== undefined) view.root.position.y = floor - fall * fall * 26;
     }
+    this.freshLives.clear();
   }
 
   private comboPoseIndex(p: PlayerSnapshot): number {
@@ -876,6 +953,8 @@ export class Battle {
   private sampleAt(t: number, id: string): BattlePose | null {
     const buf = this.buffer;
     if (buf.length === 0) return null;
+    // Clamp this player only; the rest of the room can keep its normal interpolation.
+    t = Math.max(t, this.lifeReceipts.get(id) ?? -Infinity);
     let i = -1;
     for (let k = buf.length - 1; k >= 0; k -= 1) {
       if (buf[k].recv <= t) {
@@ -1053,6 +1132,8 @@ export class Battle {
     this.sfx.endUltimate();
     this.strikeRead.clear();
     this.combatOverlay.dispose();
+    this.statusStrip.dispose();
+    this.arenaRadar.dispose();
     this.hud.destroy();
     for (const v of this.views.values()) v.dispose();
     this.views.clear();

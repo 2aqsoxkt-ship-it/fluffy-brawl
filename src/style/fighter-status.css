@@ -1,0 +1,14 @@
+.fighter-status-strip {
+  width: min(215px, calc(27 * var(--vw)));
+  display: flex; justify-content: center; align-items: center; flex-wrap: wrap;
+  gap: 3px; pointer-events: none; font: 750 10px/1.05 system-ui,sans-serif;
+}
+.fighter-status-strip[hidden] {display:none}
+.fighter-status-strip span {
+  padding: 3px 5px; border: 1px solid #ff9879aa; border-radius: 5px;
+  background: #23131ce8; color:#ffd2b3; white-space:nowrap;
+  box-shadow:0 1px 4px #0c111a99;
+}
+.fighter-status-strip [data-kind="good"] {color:#b9ffdc;border-color:#5ac0a699;background:#102923ed}
+.fighter-status-strip [data-kind="frozen"] {color:#c8eeff;border-color:#97d8ffcc;background:#142746f2}
+.fighter-status-strip [data-kind="poisoned"] {color:#eac9ff;border-color:#b984d9cc;background:#311b3ce9}

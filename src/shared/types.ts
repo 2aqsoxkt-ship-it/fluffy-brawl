@@ -1,3 +1,4 @@
+import type { ArenaCue, ArenaPlayerSnapshot, ArenaWorldSnapshot } from './arena-encounters.js';
 import type { StageId } from './stages.js';
 import type { MatchRules } from './rules.js';
 import type { SkillLoadout } from './loadouts.js';
@@ -184,6 +185,8 @@ export interface InputFrame {
 export type SimPhase = 'countdown' | 'fight' | 'ended';
 
 export interface PlayerSnapshot {
+  statuses?: import('./status-effects.js').PlayerStatusSnapshot[];
+  arena?: ArenaPlayerSnapshot;
   id: string;
   charId: CharId;
   name: string;
@@ -246,6 +249,10 @@ export interface PlayerSnapshot {
   skill: string;
   lead: number;
   alive: boolean;
+  /** Snapshot tick identifying a new life, even if a room missed the KO packets. */
+  spawnTick?: number;
+  /** Seconds until an eligible KO'd fighter returns. */
+  respawnIn?: number;
   falling: boolean;
   score: number;
   comboMax: number;
@@ -320,7 +327,8 @@ export type SimEvent =
   | { id: number; t: 'upgradeChip'; src: string; x: number; y: number; z: number }
   | { id: number; t: 'upgrade'; src: string; slot: SkillUpgradeSlot; level: 2 }
   | { id: number; t: 'pad'; src: string; x: number; z: number }
-  | { id: number; t: 'boost'; src: string; x: number; z: number };
+  | { id: number; t: 'boost'; src: string; x: number; z: number }
+  | ({ id: number; t: 'arena' } & ArenaCue);
 
 export interface BoostSnapshot {
   id: string;
@@ -330,6 +338,7 @@ export interface BoostSnapshot {
 }
 
 export interface Snapshot {
+  world?: ArenaWorldSnapshot;
   tick: number;
   cinematic?: UltimateCinematic;
   phase: SimPhase;

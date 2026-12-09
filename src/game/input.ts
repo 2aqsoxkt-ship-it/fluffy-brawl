@@ -11,6 +11,8 @@ import type { StageDefinition } from '../shared/stages.js';
 import type { ActionInput } from '../shared/input-stream.js';
 import { getUtility } from '../shared/utility.js';
 import type { UtilityId } from '../shared/utility.js';
+import { castBlock, CAST_BLOCK_TEXT, hasActiveStatus } from './cast-readiness.js';
+import type { CastBlock } from './cast-readiness.js';
 
 export type ActionKind = 'attack' | 's1' | 's2' | 's3' | 'dodge' | 'ult' | 'swap' | 'utility';
 
@@ -65,7 +67,9 @@ export class TouchInput {
   private activePointers = new Map<ActionKind, number>();
   private skillMeta = new Map<SkillControlKind, HTMLElement>();
   private upgradeButtons = new Map<SkillControlKind, HTMLButtonElement>();
-  private affordable = new Map<ActionInput, boolean>();
+  private skillBlocks = new Map<ActionInput, CastBlock>();
+  private inputLocked = false;
+  private disarmed = false;
   private onUpgrade?: (slot: SkillUpgradeSlot) => void;
   private skillKit?: ReturnType<typeof resolveLoadout>;
   private skillKitKey = '';
@@ -236,7 +240,7 @@ export class TouchInput {
   private bindStick() {
     const zone = this.stickZone;
     zone.addEventListener('pointerdown', (e) => {
-      if (!this.enabled) return;
+      if (!this.enabled || this.inputLocked) return;
       if (this.stickId !== null) return;
       this.stickId = e.pointerId;
       const pt = this.toAppPoint(e.clientX, e.clientY);
@@ -296,8 +300,7 @@ export class TouchInput {
   private bindButton(el: HTMLButtonElement, kind: ActionKind) {
     const aimable = kind === 's1' || kind === 's2' || kind === 's3';
     el.addEventListener('pointerdown', (e) => {
-      if (!this.enabled || this.activePointers.has(kind) || (aimable && this.aim)) return;
-      if (kind === 'utility' && !this.utilityReady) return;
+      if (!this.canPress(kind) || this.activePointers.has(kind) || (aimable && this.aim)) return;
       this.activePointers.set(kind, e.pointerId);
       e.preventDefault();
       this.onGesture();
@@ -330,6 +333,7 @@ export class TouchInput {
     });
     el.addEventListener('pointermove', (e) => {
       if (!this.aim || this.aim.id !== e.pointerId) return;
+      if (!this.canPress(this.aim.kind)) { this.cancelAim(); return; }
       const pt = this.toAppPoint(e.clientX, e.clientY);
       if (!this.aim.moved && Math.hypot(pt.x - this.aim.startX, pt.y - this.aim.startY) > 16) {
         this.aim.moved = true;
@@ -396,11 +400,29 @@ export class TouchInput {
   }
 
   private fire(kind: ActionInput, aim?: THREE.Vector3 | null) {
-    if (this.affordable?.get(kind) === false) return;
-    if (kind === 'utility' && (!this.utilityReady || this.pending.some(press => press.kind === 'utility'))) return;
-    if (!this.enabled || this.pending.length >= 12) return;
+    if (!this.canPress(kind) || this.pending.length >= 12) return;
+    if (kind === 'utility' && this.pending.some(press => press.kind === 'utility')) return;
     const mv = this.moveVector();
     this.pending.push({ kind, mx: mv.x, mz: mv.z, aimX: aim?.x ?? null, aimZ: aim?.z ?? null });
+  }
+
+  private canPress(kind: ActionInput) {
+    if (!this.enabled) return false;
+    if (kind === 'utility') return this.utilityReady;
+    if (this.inputLocked || ((kind === 'attack' || kind === 'charge') && this.disarmed)) return false;
+    return !this.skillBlocks?.has(kind);
+  }
+
+  private cancelAim() {
+    const aim = this.aim;
+    if (!aim) return;
+    this.aim = null;
+    this.reticle.classList.remove('show');
+    if (this.activePointers.get(aim.kind) !== aim.id) return;
+    this.activePointers.delete(aim.kind);
+    const button = this.buttons.get(aim.kind);
+    button?.classList.remove('press');
+    if (button?.hasPointerCapture(aim.id)) button.releasePointerCapture(aim.id);
   }
 
   get hasPendingPress() { return this.pending.length > 0; }
@@ -445,7 +467,7 @@ export class TouchInput {
       if (down && !e.repeat) { e.preventDefault(); this.onGesture(); this.fire('utility'); }
       return;
     }
-    if (down) this.keys.add(k);
+    if (down && !this.inputLocked) this.keys.add(k);
     else this.keys.delete(k);
     if (['arrowup', 'arrowdown', 'arrowleft', 'arrowright', ' '].includes(k)) e.preventDefault();
     if (!down || e.repeat) return;
@@ -472,6 +494,7 @@ export class TouchInput {
 
   /** 返回当前生效的移动向量（兼顾触控摇杆与键盘，供客户端预测与网络发包共用） */
   moveVector(): { x: number; z: number; mag: number; dash: boolean } {
+    if (this.inputLocked) return { x: 0, z: 0, mag: 0, dash: false };
     const kv = this.keyVec();
     if (kv.x || kv.z) {
       const l = Math.hypot(kv.x, kv.z);
@@ -486,14 +509,15 @@ export class TouchInput {
     const mz = mv.z;
     const mag = mv.mag;
     const dash = mv.dash;
-    const p = this.pending.shift();
+    let p = this.pending.shift();
+    while (p && !this.canPress(p.kind)) p = this.pending.shift();
     const f: InputFrame = {
       seq,
       mx: mag > 0.08 ? mx : 0,
       mz: mag > 0.08 ? mz : 0,
       dash,
       attack: false, s1: false, s2: false, s3: false, dodge: false, ult: false, swap: false, charge: false, utility: false,
-      guard: this.guardHeld || this.keys.has('h'),
+      guard: !this.inputLocked && (this.guardHeld || this.keys.has('h')),
       aimX: p?.aimX ?? null,
       aimZ: p?.aimZ ?? null,
       actionMx: p?.mx,
@@ -519,6 +543,10 @@ export class TouchInput {
     const linkOn = me.link > 0.05;
     const counterOn = me.counter > 0.05;
     const fighting = snap.phase === 'fight' && me.alive;
+    const locked = !fighting || me.falling || Boolean(snap.cinematic) || hasActiveStatus(me, 'frozen');
+    if (locked && !this.inputLocked) this.clearHeldControls();
+    this.inputLocked = locked;
+    this.disarmed = hasActiveStatus(me, 'disarmed');
     this.updateUtility(me, fighting && !snap.cinematic);
     const special = fighting && !snap.cinematic && (me.mechanicReady?.remainingSec ?? 0) > 0
       ? me.mechanicReady?.id : undefined;
@@ -531,29 +559,35 @@ export class TouchInput {
       const cost = index === 3 ? me.ultStaminaCost ?? definition.staminaCost
         : me.skillCosts?.[index] ?? definition.staminaCost;
       const actionReady = index === 2 && canReturn;
-      const enough = actionReady || (me.stamina ?? 100) >= cost;
+      const block = castBlock(me, fighting, Boolean(snap.cinematic), index, cost, index === 3 ? 0 : cooldowns[index]);
+      if (block) this.skillBlocks.set(kind, block);
+      else this.skillBlocks.delete(kind);
       const level = me.skillLevels?.[index] ?? 1;
       const meta = this.skillMeta.get(kind)!;
-      const text = actionReady ? '再点返跳' : '体 ' + cost + (level === 2 ? ' · Lv2' : '');
+      const text = actionReady && !block ? '再点返跳' : block === 'stamina' ? '体力不足'
+        : '体 ' + cost + (level === 2 ? ' · Lv2' : '');
       if (meta.textContent !== text) meta.textContent = text;
       const button = this.buttons.get(kind)!;
-      button.classList.toggle('mechanic-ready', actionReady);
-      const label = actionReady ? '再按技能三返回起点' :
-        definition.name + '，体力 ' + cost + (level === 2 ? '，已强化' : '') + (enough ? '' : '，体力不足');
+      button.classList.toggle('mechanic-ready', actionReady && !block);
+      const label = actionReady && !block ? '再按技能三返回起点' :
+        definition.name + '，体力 ' + cost + (level === 2 ? '，已强化' : '') + (block ? '，' + CAST_BLOCK_TEXT[block] : '');
       if (button.getAttribute('aria-label') !== label) button.setAttribute('aria-label', label);
-      this.affordable.set(kind, enough);
-      button.classList.toggle('skill-no-stamina', !enough);
+      this.syncSkillAvailability(kind, button);
+      button.classList.toggle('skill-no-stamina', block === 'stamina');
       button.classList.toggle('skill-level-two', level === 2);
-      button.setAttribute('aria-disabled', String(!enough));
-      if (index !== 3) button.classList.toggle('link-ready', fighting && enough && linkOn && cooldowns[index] <= 0.05);
+      if (index !== 3) button.classList.toggle('link-ready', !block && linkOn);
       const upgrade = this.upgradeButtons.get(kind)!;
-      upgrade.hidden = !fighting || !this.onUpgrade || level !== 1 || (me.upgradeTokens ?? 0) <= 0;
+      upgrade.hidden = locked || !this.onUpgrade || level !== 1 || (me.upgradeTokens ?? 0) <= 0;
       upgrade.disabled = !this.enabled;
       const title = '强化' + definition.name;
       if (upgrade.getAttribute('aria-label') !== title) upgrade.setAttribute('aria-label', title);
     }
+    if (this.aim && !this.canPress(this.aim.kind)) this.cancelAim();
+    for (let i = this.pending.length - 1; i >= 0; i -= 1) {
+      if (!this.canPress(this.pending[i].kind)) this.pending.splice(i, 1);
+    }
     const ultBtn = this.buttons.get('ult')!;
-    ultBtn.classList.toggle('ready', fighting && me.energy >= 100 && this.affordable.get('ult') !== false);
+    ultBtn.classList.toggle('ready', this.canPress('ult'));
     ultBtn.style.setProperty('--ep', `${Math.min(100, me.energy)}%`);
     const atk = this.buttons.get('attack')!;
     const attackLeft = me.attackCooldown ?? 0;
@@ -567,6 +601,15 @@ export class TouchInput {
     this.charId = me.charId;
     void DODGE_MAX_CHARGES;
   }
+
+  private syncSkillAvailability(kind: SkillControlKind, button = this.buttons?.get(kind)) {
+    if (!button) return;
+    const disabled = !this.canPress(kind);
+    button.classList.toggle('skill-unavailable', disabled);
+    if (button.getAttribute('aria-disabled') !== String(disabled)) button.setAttribute('aria-disabled', String(disabled));
+  }
+
+  resetForLifeChange() { this.clearHeldControls(); }
 
   private updateUtility(me: PlayerSnapshot, fighting: boolean) {
     const button = this.buttons.get('utility');
@@ -607,6 +650,7 @@ export class TouchInput {
     this.root.classList.toggle('disabled', !v);
     for (const upgrade of this.upgradeButtons?.values() ?? []) upgrade.disabled = !v;
     this.syncUtilityAvailability();
+    for (const { kind } of SKILL_CONTROLS) this.syncSkillAvailability(kind);
     if (!v) this.clearHeldControls();
   }
 

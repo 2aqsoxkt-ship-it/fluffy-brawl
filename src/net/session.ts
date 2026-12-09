@@ -1,7 +1,7 @@
 import type { CharId, InputFrame, MatchStartMsg, PlayerBrief, RoomStateMsg, Snapshot } from '../shared/types.js';
 import type { NetEvents, ServerMsg, SessionLike } from '../shared/protocol.js';
 import { BotBrain } from '../shared/bot.js';
-import { createMatch, setPlayerInput, stepMatch, upgradePlayerSkill } from '../shared/sim.js';
+import { createMatch, setPlayerInput, stepMatch, snapshotForArenaViewer, upgradePlayerSkill } from '../shared/sim.js';
 import type { MatchState } from '../shared/sim.js';
 import { getChar } from '../shared/characters.js';
 import { DEFAULT_STAGE } from '../shared/stages.js';
@@ -343,6 +343,7 @@ export class LocalSession extends Emitter implements SessionLike {
       Math.floor(Math.random() * 1e9),
       stageId,
       this.rules,
+      !this.trialOpponent,
     );
     this.brains.clear();
     // 站桩人机不提交操作，受击、击退和重生仍走原有模拟。
@@ -386,7 +387,7 @@ export class LocalSession extends Emitter implements SessionLike {
         for (const [id, brain] of this.brains) setPlayerInput(current, id, brain.update(current));
         const snap: Snapshot = stepMatch(current);
         // 本机训练完成目标时，监听器可能同步结束这一局。
-        this.emit('snap', { snap, serverTime: Date.now() });
+        this.emit('snap', { snap:snapshotForArenaViewer(current,snap,'local'), serverTime: Date.now() });
         if (this.match !== current) return;
         if (snap.phase === 'ended') {
           this.stop();

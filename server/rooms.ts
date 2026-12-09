@@ -4,7 +4,7 @@ import { CHARS, getChar } from '../src/shared/characters.js';
 import { BOT_NAMES, MAX_PLAYERS } from '../src/shared/constants.js';
 import { BotBrain } from '../src/shared/bot.js';
 import type { CharId, InputFrame, MatchStartMsg, PlayerBrief, PlayerSnapshot, RoomPhase, RoomStateMsg, Snapshot } from '../src/shared/types.js';
-import { createMatch, getPlayer, setPlayerInput, stepMatch, upgradePlayerSkill } from '../src/shared/sim.js';
+import { createMatch, getPlayer, setPlayerInput, stepMatch, snapshotForArenaViewer, upgradePlayerSkill } from '../src/shared/sim.js';
 import type { MatchState } from '../src/shared/sim.js';
 import type { ClientMsg, PlayerResult, ServerMsg } from '../src/shared/protocol.js';
 import { DEFAULT_STAGE } from '../src/shared/stages.js';
@@ -218,6 +218,10 @@ export class Room {
     if (this.match) setPlayerInput(this.match, id, null);
   }
 
+  snapshotFor(id: string): Snapshot | null {
+    return this.match && this.lastSnapshot ? snapshotForArenaViewer(this.match,this.lastSnapshot,id) : null;
+  }
+
   tick() {
     if (this.phase !== 'playing' || !this.match) return;
     const m = this.match;
@@ -231,9 +235,9 @@ export class Room {
     this.tickCount += 1;
     this.lastSnapshot = snap;
     // 全 30Hz 推送快照（从 15Hz 翻倍），彻底消除移动与动作的阶梯顿挫感
-    const payload = { t: 'snap' as const, snap, serverTime: Date.now() };
+    const serverTime = Date.now();
     for (const mem of this.members) {
-      if (mem.ws) send(mem.ws, payload);
+      if (mem.ws) send(mem.ws, {t:'snap',snap:snapshotForArenaViewer(m,snap,mem.id),serverTime});
     }
     if (m.phase === 'ended' && this.phase === 'playing') {
       this.phase = 'result';

@@ -83,10 +83,11 @@ test('blink sweeps the full path, stops at walls/players/edges and does not char
   const nearest = ev(act(body, 1, { actionMx: 1, actionMz: 0 }));
   assert.ok(nearest?.x > .35 && nearest?.x < 1.05, 'standing opponent is not passed through');
   const edge = fixture('blink');
-  place(edge, 0, 11.9, 0);
+  const edgeX = Math.max(...edge.stage.boundary.map(p=>p.x));
+  place(edge, 0, edgeX-1.4, 0);
   place(edge, 1, 0, 0);
   const after = ev(act(edge, 1, { actionMx: 1, actionMz: 0 }));
-  assert.ok(after?.x > 12.25 && after?.x < 13);
+  assert.ok(after?.x > edgeX-1.05 && after?.x < edgeX-.3);
   assert.ok(nearStageEdge(edge.stage, after.x, after.z).clearance > .5);
 });
 

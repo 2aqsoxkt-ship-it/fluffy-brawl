@@ -6,6 +6,7 @@ import {
 } from '../shared/loadouts.js';
 import type { SkillLoadout, SkillSlot, SkillVariant } from '../shared/loadouts.js';
 import type { CharId, SkillDef } from '../shared/types.js';
+import { closeSkillVideos, mountSkillVideo } from './skill-demo.js';
 import '../style/loadout.css';
 
 export interface LoadoutPanelOptions {
@@ -84,6 +85,7 @@ export function openLoadoutPanel(options: LoadoutPanelOptions): () => void {
 
   const renderChoices = () => {
     choices.setAttribute('aria-label', `${SLOT_NAMES[slot]}方案`);
+    closeSkillVideos(overlay);
     choices.replaceChildren();
     const defs = skillOptions(char.id, slot);
     for (const i of [0, 1] as const) {
@@ -95,7 +97,11 @@ export function openLoadoutPanel(options: LoadoutPanelOptions): () => void {
         draft = next;
         renderSlotsAndSummary();
       });
-      choices.append(card);
+      const wrapper = document.createElement('div');
+      wrapper.className = 'loadout-option-wrap';
+      wrapper.append(card);
+      mountSkillVideo(wrapper, { charId: char.id, slot, variant: pick, label: defs[i].name });
+      choices.append(wrapper);
     }
   };
 
@@ -107,6 +113,7 @@ export function openLoadoutPanel(options: LoadoutPanelOptions): () => void {
   const close = (restoreFocus: boolean, notify = true) => {
     if (!isOpen) return;
     isOpen = false;
+    closeSkillVideos(overlay);
     overlay.remove();
     for (const [element, inert] of previousInert) element.inert = inert;
     if (restoreFocus && prevFocus?.isConnected) prevFocus.focus({ preventScroll: true });

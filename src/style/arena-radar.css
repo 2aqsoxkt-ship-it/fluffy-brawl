@@ -1,0 +1,67 @@
+.arena-radar {
+  position: absolute;
+  left: 50%;
+  bottom: calc(7px + var(--safe-b));
+  transform: translateX(-50%);
+  display: grid;
+  grid-template-columns: clamp(54px, calc(12 * var(--vw)), 90px) minmax(0, 1fr);
+  align-items: center;
+  gap: 6px;
+  width: clamp(150px, calc(30 * var(--vw)), 224px);
+  padding: 3px 7px 3px 3px;
+  pointer-events: none;
+  border: 1px solid rgba(190,218,243,.32);
+  border-radius: 12px;
+  color: #f0f8ff;
+  background: rgba(8,20,31,.94);
+  font-size: 10px;
+  line-height: 1.18;
+  box-shadow: 0 2px 7px rgba(0,5,12,.46);
+}
+.arena-radar[hidden] { display: none; }
+.arena-radar svg { display: block; width: 100%; height: auto; overflow: visible; }
+.arena-radar__floor { fill: #1c3747; stroke: #8fa9b9; stroke-width: 1.7; stroke-linejoin: round; }
+.arena-radar__barrier { fill: none; stroke: #b8a5a1; stroke-width: 2.7; stroke-linecap: round; opacity: .72; }
+.arena-radar__mark { --icon: #d5eafb; }
+.arena-radar__mark[data-inactive='true'] { opacity: .37; }
+.arena-radar__mark circle { fill: #101f2a; stroke: var(--icon); stroke-width: .95; }
+.arena-radar__mark path { fill: none; stroke: var(--icon); stroke-width: 1.38; stroke-linecap: round; stroke-linejoin: round; }
+.arena-radar__mark[data-kind='bush'] { --icon: #9bc68e; }
+.arena-radar__mark[data-kind='heal'],
+.arena-radar__mark[data-kind='tonic'] { --icon: #80f0b5; }
+.arena-radar__mark[data-kind='heal'] circle { fill: #116858; }
+.arena-radar__mark[data-kind='tonic'] circle { stroke-dasharray: 2 1; }
+.arena-radar__mark[data-kind='mob'] { --icon: #e3bbff; }
+.arena-radar__mark[data-kind='mob'][data-attack='true'] { --icon: #ffc45c; }
+.arena-radar__mark[data-kind='revive'] { --icon: #ffd384; }
+.arena-radar__mark[data-kind='ward'] { --icon: #99d6ff; }
+.arena-radar__self circle:first-child { fill: rgba(36,216,255,.18); stroke: #ddfaff; stroke-width: .85; }
+.arena-radar__self circle:last-child { fill: #6ff5ff; }
+.arena-radar__lava { fill: #ef9b41; fill-opacity: .35; stroke: #ffc36c; stroke-width: 1.4; stroke-dasharray: 2.4 1.8; }
+.arena-radar[data-event='lava'][data-phase='active'] .arena-radar__lava { fill: #ef4626; fill-opacity: .66; stroke: #ff815a; stroke-dasharray: none; }
+.arena-radar[data-event='fog'] .arena-radar__floor { fill: #45596a; }
+.arena-radar__info, .arena-radar__headline { display: grid; gap: 2px; min-width: 0; }
+.arena-radar__headline { grid-template-columns: minmax(0,1fr) auto; align-items: center; gap: 4px; }
+.arena-radar__headline b { font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.arena-radar__headline span { font: 700 9px var(--mono); color: #abc5d4; white-space: nowrap; }
+.arena-radar[data-event='lava'] .arena-radar__headline b { color: #ffb991; }
+.arena-radar[data-event='fog'] .arena-radar__headline b { color: #bfdfff; }
+.arena-radar__reason, .arena-radar__condition { display: block; font-size: 9px; overflow-wrap: anywhere; }
+.arena-radar__reason { color: #c1d4e0; }
+.arena-radar__condition { color: #9df1c2; }
+.arena-radar__condition[hidden] { display: none; }
+
+/* Narrow horizontal play (including a physically portrait, rotated game): the
+   utility lives near bottom center, so tuck the map below the left health bar. */
+@media (max-width: 660px) and (orientation: landscape), (max-height: 660px) and (orientation: portrait) {
+  .arena-radar {
+    top: calc(clamp(73px, calc(24 * var(--vh)), 85px) + var(--safe-t));
+    left: calc(8px + var(--safe-l));
+    bottom: auto;
+    transform: none;
+    width: clamp(145px, calc(29 * var(--vw)), 168px);
+    grid-template-columns: clamp(48px, calc(11 * var(--vw)), 64px) minmax(0,1fr);
+    gap: 4px;
+    padding: 3px 5px 3px 3px;
+  }
+}

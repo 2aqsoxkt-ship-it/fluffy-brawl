@@ -1,3 +1,4 @@
+import { mountSkillVideo, closeSkillVideos } from './skill-demo.js';
 import { getSkillMechanic } from '../shared/skill-mechanics.js';
 import { CHARS, getChar } from '../shared/characters.js';
 import type { CharId, PlayerBrief, RoomStateMsg } from '../shared/types.js';
@@ -487,6 +488,9 @@ export class Screens {
       </section>
     `;
     const close = layer.querySelector('button')!;
+    const cards = Array.from(layer.querySelectorAll<HTMLElement>('.skill-guide-grid > article'));
+    resolved.skills.forEach((s,i) => mountSkillVideo(cards[i], {charId:ch.id,slot:i as 0|1|2,variant:selected?.[i] ?? 'base',label:s.name}));
+    mountSkillVideo(cards[3],{charId:ch.id,slot:'ult',label:resolved.ult.name});
     this.layer.inert = true;
     this.host.append(layer);
     this.skillGuide = layer;
@@ -494,7 +498,14 @@ export class Screens {
     layer.addEventListener('click', (e) => { if (e.target === layer) this.closeSkillGuide(); });
     layer.addEventListener('keydown', (e) => {
       if (e.key === 'Escape') { e.preventDefault(); this.closeSkillGuide(); }
-      else if (e.key === 'Tab') { e.preventDefault(); close.focus(); }
+      else if (e.key === 'Tab') {
+        const stops = Array.from(layer.querySelectorAll<HTMLElement>('button:not([disabled]), video[controls], a[href], [tabindex="0"]')).filter(el=>el.getClientRects().length);
+        const active = document.activeElement;
+        if (e.shiftKey ? active===stops[0] : active===stops.at(-1)) {
+          e.preventDefault();
+          (e.shiftKey ? stops.at(-1) : stops[0])?.focus();
+        }
+      }
     });
     close.focus({ preventScroll: true });
   }
@@ -506,6 +517,7 @@ export class Screens {
 
   private closeSkillGuide(restoreFocus = true) {
     if (!this.skillGuide) return;
+    closeSkillVideos(this.skillGuide);
     this.skillGuide.remove();
     this.skillGuide = null;
     const select = this.layer;

@@ -1,0 +1,256 @@
+{
+  "duo-1-alt": {
+    "frames": 122,
+    "fps": 24,
+    "title": "护主短撞",
+    "mechanic": "bodyguard",
+    "cues": [
+      "bodyguard:trigger"
+    ],
+    "defense": "roll",
+    "duration": 5.083333,
+    "bytes": 145933
+  },
+  "duo-1-base": {
+    "frames": 122,
+    "fps": 24,
+    "title": "汪汪铁山靠",
+    "mechanic": "relay-shoulder",
+    "cues": [
+      "relay-shoulder:trigger"
+    ],
+    "defense": "roll",
+    "duration": 5.083333,
+    "bytes": 154102
+  },
+  "duo-2-alt": {
+    "frames": 137,
+    "fps": 24,
+    "title": "白团回旋钉刺",
+    "mechanic": "returning-pet",
+    "cues": [
+      "returning-pet:trigger"
+    ],
+    "defense": "roll",
+    "duration": 5.708333,
+    "bytes": 237504
+  },
+  "duo-2-base": {
+    "frames": 122,
+    "fps": 24,
+    "title": "抛猫导弹",
+    "mechanic": "fetch-tag",
+    "cues": [
+      "fetch-tag:armed"
+    ],
+    "defense": "roll",
+    "duration": 5.083333,
+    "bytes": 194906
+  },
+  "duo-3-alt": {
+    "frames": 132,
+    "fps": 24,
+    "title": "接力跃击",
+    "mechanic": "landing-perch",
+    "cues": [
+      "landing-perch:armed",
+      "landing-perch:trigger"
+    ],
+    "defense": "roll",
+    "duration": 5.5,
+    "bytes": 162105
+  },
+  "duo-3-base": {
+    "frames": 131,
+    "fps": 24,
+    "title": "猫狗飞扑",
+    "mechanic": "relay-pounce",
+    "cues": [
+      "relay-pounce:trigger"
+    ],
+    "defense": "roll",
+    "duration": 5.458333,
+    "bytes": 157838
+  },
+  "duo-ult": {
+    "frames": 185,
+    "fps": 24,
+    "title": "拆家龙卷风",
+    "mechanic": "crowd-vortex",
+    "cues": [
+      "crowd-vortex:trigger"
+    ],
+    "defense": "back",
+    "duration": 7.708333,
+    "bytes": 305456
+  },
+  "girl-1-alt": {
+    "frames": 122,
+    "fps": 24,
+    "title": "急停回身铲",
+    "mechanic": "switchback",
+    "cues": [
+      "switchback:trigger"
+    ],
+    "defense": "roll",
+    "duration": 5.083333,
+    "bytes": 130578
+  },
+  "girl-1-base": {
+    "frames": 121,
+    "fps": 24,
+    "title": "疾风滑铲",
+    "mechanic": "slide-slip",
+    "cues": [
+      "slide-slip:trigger"
+    ],
+    "defense": "roll",
+    "duration": 5.041667,
+    "bytes": 186228
+  },
+  "girl-2-alt": {
+    "frames": 122,
+    "fps": 24,
+    "title": "包带横扫",
+    "mechanic": "trip-band",
+    "cues": [
+      "trip-band:trigger"
+    ],
+    "defense": "block",
+    "duration": 5.083333,
+    "bytes": 151666
+  },
+  "girl-2-base": {
+    "frames": 122,
+    "fps": 24,
+    "title": "斜挎包重甩",
+    "mechanic": "break-hook",
+    "cues": [
+      "break-hook:trigger"
+    ],
+    "defense": "roll",
+    "duration": 5.083333,
+    "bytes": 152892
+  },
+  "girl-3-alt": {
+    "frames": 131,
+    "fps": 24,
+    "title": "重升龙旋风踢",
+    "mechanic": "air-brake",
+    "cues": [
+      "air-brake:armed",
+      "air-brake:trigger"
+    ],
+    "defense": "roll",
+    "duration": 5.458333,
+    "bytes": 159488
+  },
+  "girl-3-base": {
+    "frames": 131,
+    "fps": 24,
+    "title": "升龙旋风踢",
+    "mechanic": "air-bridge",
+    "cues": [
+      "air-bridge:armed"
+    ],
+    "defense": "roll",
+    "duration": 5.458333,
+    "bytes": 140108
+  },
+  "girl-ult": {
+    "frames": 186,
+    "fps": 24,
+    "title": "霓虹七连乱舞",
+    "mechanic": "chaser-bounds",
+    "cues": [
+      "chaser-bounds:trigger"
+    ],
+    "defense": "back",
+    "duration": 7.75,
+    "bytes": 334172
+  },
+  "office-1-alt": {
+    "frames": 127,
+    "fps": 24,
+    "title": "快转清场",
+    "mechanic": "boundary-sweep",
+    "cues": [
+      "boundary-sweep:trigger"
+    ],
+    "defense": "back",
+    "duration": 5.291667,
+    "bytes": 172718
+  },
+  "office-1-base": {
+    "frames": 128,
+    "fps": 24,
+    "title": "转椅大风车",
+    "mechanic": "pool-grinder",
+    "cues": [],
+    "defense": "back",
+    "duration": 5.333333,
+    "bytes": 191853
+  },
+  "office-2-alt": {
+    "frames": 137,
+    "fps": 24,
+    "title": "浓缩聚拢圈",
+    "mechanic": "coffee-vacuum",
+    "cues": [
+      "coffee-vacuum:field",
+      "coffee-vacuum:trigger"
+    ],
+    "defense": "roll",
+    "duration": 5.708333,
+    "bytes": 202111
+  },
+  "office-2-base": {
+    "frames": 122,
+    "fps": 24,
+    "title": "热美式泼洒",
+    "mechanic": "coffee-field",
+    "cues": [
+      "coffee-field:field"
+    ],
+    "defense": "roll",
+    "duration": 5.083333,
+    "bytes": 171427
+  },
+  "office-3-alt": {
+    "frames": 158,
+    "fps": 24,
+    "title": "弹窗脉冲炮",
+    "mechanic": "lob-aftershock",
+    "cues": [
+      "lob-aftershock:field",
+      "lob-aftershock:trigger"
+    ],
+    "defense": "roll",
+    "duration": 6.583333,
+    "bytes": 251152
+  },
+  "office-3-base": {
+    "frames": 138,
+    "fps": 24,
+    "title": "需求弹窗炮",
+    "mechanic": "lob-warning",
+    "cues": [
+      "lob-warning:trigger"
+    ],
+    "defense": "roll",
+    "duration": 5.75,
+    "bytes": 214710
+  },
+  "office-ult": {
+    "frames": 161,
+    "fps": 24,
+    "title": "周一早会 · 激光火箭冲刺",
+    "mechanic": "rocket-lane",
+    "cues": [
+      "rocket-lane:trigger"
+    ],
+    "defense": "roll",
+    "duration": 6.708333,
+    "bytes": 319484
+  }
+}

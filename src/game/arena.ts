@@ -3,6 +3,8 @@ import { DEFAULT_STAGE, barrierHeight, groundHeight, stageEdgeIndex, terrainTria
 import type { StageDefinition, StageId, StagePoint, TerrainTriangle, TerrainVertex } from '../shared/stages.js';
 import type { BoostSnapshot } from '../shared/types.js';
 import { UPGRADE_CHIP_RADIUS } from '../shared/upgrades.js';
+import type { ArenaWorldSnapshot } from '../shared/arena-encounters.js';
+import { ArenaEncountersView } from './arena-encounters-view.js';
 
 type Vec3 = [number, number, number];
 type Box = { x: number; y: number; z: number; w: number; h: number; d: number; color: number; yaw?: number };
@@ -41,7 +43,7 @@ const THEMES: Record<StageId, Theme> = {
   },
 };
 
-const MAP_SPAN = 32;
+const MAP_SPAN = 39;
 const ROTATE_RING = new THREE.Vector3(0,0,1);
 
 function rng(seed: number) {
@@ -101,46 +103,46 @@ function surfaceTexture(stage: StageDefinition, theme: Theme): THREE.Texture {
   }
   ctx.globalAlpha = 1;
   if (stage.id === 'harbor') {
-    fill(-15,-3.3,15,3.3,'#3d545e');
+    fill(-17,-3.3,17,3.3,'#3d545e');
     for (const s of [-1,1]) {
-      fill(-15,s*3.3,15,s*6.1,'#556b73');
-      fill(-15,s*6.1,15,s*10,'#606871');
-      path([{x:-15,z:s*3.3},{x:15,z:s*3.3}],theme.lane,0.11,[0.43,0.25]);
-      path([{x:-15,z:s*6.1},{x:15,z:s*6.1}],'#a3b5ba',0.072,[0.2,0.3]);
-      for (let x=-10; x<=10; x+=2.5) {
+      fill(-17,s*3.3,17,s*6.1,'#556b73');
+      fill(-17,s*6.1,17,s*11.3,'#606871');
+      path([{x:-16,z:s*3.3},{x:16,z:s*3.3}],theme.lane,0.11,[0.43,0.25]);
+      path([{x:-16,z:s*6.1},{x:16,z:s*6.1}],'#a3b5ba',0.072,[0.2,0.3]);
+      for (let x=-12.5; x<=12.5; x+=2.5) {
         polygon([[x-0.33,s*4.16],[x+0.33,s*4.16],[x,s*4.7]],'#bdc5b2');
       }
       label(-7.1,s*7.7,s===-1?'DOCK A':'DOCK B',0.51);
       label(6.8,s*7.7,'LOAD / RAMP',0.37,0.55);
     }
-    path([{x:-12,z:0},{x:12,z:0}],theme.lane,0.11,[0.78,0.42]);
+    path([{x:-15,z:0},{x:15,z:0}],theme.lane,0.11,[0.78,0.42]);
     label(0,1.1,'07',0.88,0.48);
   } else if (stage.id === 'rail') {
-    fill(-15,-1.6,15,1.6,'#38495e');
+    fill(-17,-1.6,17,1.6,'#38495e');
     for (const s of [-1,1]) {
-      fill(-15,s*1.55,15,s*4.65,'#577182');
-      fill(-15,s*4.65,15,s*11,'#678593');
-      path([{x:-14,z:s*4.65},{x:14,z:s*4.65}],theme.lane,0.12,[0.59,0.18]);
-      path([{x:-14,z:s*.72},{x:14,z:s*.72}],'#9ca6a2',0.13);
-      path([{x:-14,z:s*.72+.045},{x:14,z:s*.72+.045}],'#d8dfd0',0.045);
+      fill(-17,s*1.55,17,s*4.65,'#577182');
+      fill(-17,s*4.65,17,s*12.2,'#678593');
+      path([{x:-16,z:s*4.65},{x:16,z:s*4.65}],theme.lane,0.12,[0.59,0.18]);
+      path([{x:-16,z:s*.72},{x:16,z:s*.72}],'#9ca6a2',0.13);
+      path([{x:-16,z:s*.72+.045},{x:16,z:s*.72+.045}],'#d8dfd0',0.045);
       for (let x=-10; x<=10; x+=2.2) {
         polygon([[x-.17,s*3.8],[x+.16,s*3.8],[x+.36,s*3.32],[x+.03,s*3.32]],'#b9cbd4');
       }
       label(0,s*7.7,s===-1?'PLATFORM 01':'PLATFORM 02',0.55);
     }
-    for (let x=-13; x<13; x+=0.51) fill(x,-1.05,x+0.12,1.05,'#4d5356');
+    for (let x=-15; x<15; x+=0.51) fill(x,-1.05,x+0.12,1.05,'#4d5356');
     label(-8.1,-2.45,'↑ RIDGE',0.36);
     label(8.1,2.45,'VALLEY ↑',0.36);
   } else if (stage.id === 'canyon') {
     // Derive terrain bands from the playable heights; the flanks aren't decals on a level plane.
     const contour = ['#38434d','#434b50','#4a555a','#555f64','#646b69','#73756e','#807d70','#8b8272','#9a8c76'];
-    for (let x=-15.5; x<15.5; x+=0.25) for (let z=-11.5; z<11.5; z+=0.25) {
+    for (let x=-18; x<18; x+=0.25) for (let z=-13.25; z<13.25; z+=0.25) {
       const y = groundHeight(stage,x+0.125,z+0.125);
       const band = Math.max(0,Math.min(contour.length-1,Math.floor((y+1.18)*1.78)));
       fill(x,z,x+0.25,z+0.25,contour[band]);
     }
-    const lower = Array.from({length:57}, (_,i) => {
-      const x=(i-28)*0.5;
+    const lower = Array.from({length:69}, (_,i) => {
+      const x=(i-34)*0.5;
       return {x,z:Math.sin(x*.25)*.65};
     });
     path(lower,'#77bbb5',0.12,[0.34,0.36]);
@@ -159,8 +161,8 @@ function surfaceTexture(stage: StageDefinition, theme: Theme): THREE.Texture {
   } else {
     fill(-7.4,-5.5,7.4,5.5,'#524851');
     fill(-4.5,-3.7,4.5,3.7,'#62545c');
-    for (let x=-13; x<14; x+=0.8) path([{x,z:-9.5},{x,z:9.5}],'#50424a',0.04);
-    for (let z=-9.6; z<10; z+=1.25) path([{x:-14,z},{x:14,z}],'#877477',0.055,[0.33,0.23]);
+    for (let x=-16; x<16; x+=0.8) path([{x,z:-11.5},{x,z:11.5}],'#50424a',0.04);
+    for (let z=-11.6; z<12; z+=1.25) path([{x:-16,z},{x:16,z}],'#877477',0.055,[0.33,0.23]);
     path([{x:-4.5,z:-3.7},{x:4.5,z:-3.7},{x:4.5,z:3.7},{x:-4.5,z:3.7}],theme.lane,0.11,[0.7,0.22],true);
     path([{x:-7.4,z:-5.5},{x:7.4,z:-5.5},{x:7.4,z:5.5},{x:-7.4,z:5.5}],'#b38970',0.09,[0.45,0.12],true);
     polygon([[-1.48,0],[-.63,-1.15],[1.02,-1.15],[1.48,0],[.63,1.15],[-1.02,1.15]],'#816b65');
@@ -169,6 +171,7 @@ function surfaceTexture(stage: StageDefinition, theme: Theme): THREE.Texture {
     label(0,6.8,'RETURN LINE',0.48);
   }
   const inset = stage.boundary.map(({ x, z }) => ({ x: x * 0.945, z: z * 0.945 }));
+  path(stage.boundary.map(({x,z})=>({x:x*.865,z:z*.865})),theme.pale,0.055,[.19,.44],true);
   path(inset,'#21252b',0.27,[],true);
   path(inset,theme.lane,0.15,[0.31,0.28],true);
   for (const m of [...stage.pads, ...stage.boosts]) {
@@ -303,15 +306,21 @@ export class Arena {
   private upgradePickupId: string | null = null;
   private animatedSurface: THREE.ShaderMaterial;
   private ringSpin = new THREE.Quaternion();
+  private readonly encounters: ArenaEncountersView;
+  private readonly clearHorizon: THREE.Color;
+  private readonly mistHorizon = new THREE.Color(0x889eac);
 
   constructor(readonly stage: StageDefinition = DEFAULT_STAGE) {
     this.theme = THEMES[stage.id];
     this.lighting = this.theme.lighting;
     this.fog = new THREE.Fog(this.theme.horizon, 24, 100);
+    this.clearHorizon = this.fog.color.clone();
     this.floorRadius = Math.max(...stage.boundary.map(p=>Math.hypot(p.x,p.z)));
     this.group.name = 'arena/' + stage.id;
     const terrain = terrainTriangles(stage);
     this.group.add(terrainMesh(stage,terrain,this.theme));
+    this.encounters = new ArenaEncountersView(stage,terrain);
+    this.group.add(this.encounters.group);
     this.buildBorder(borderEdges(stage,terrain));
     this.buildBarriers();
     this.buildInteraction();
@@ -644,6 +653,11 @@ export class Arena {
   }
 
   update(dt: number, now: number) {
+    this.encounters.update(dt,now);
+    const mist=this.encounters.fogMix;
+    this.fog.near=24-mist*14;
+    this.fog.far=100-mist*36;
+    this.fog.color.lerpColors(this.clearHorizon,this.mistHorizon,mist*.72);
     for(const [i,f] of this.fence.entries()){
       f.flash=Math.max(0,f.flash-dt*3);
       if(f.broken>0){
@@ -682,6 +696,8 @@ export class Arena {
     }
   }
 
+  setEncounterWorld(world?:ArenaWorldSnapshot) { this.encounters.setWorld(world); }
+
   setUpgradePickups(pickups?: ReadonlyArray<TerrainVertex & { id: string; active: boolean }>) {
     // The authoritative simulation makes only one chip active at a time.
     const pickup = pickups?.find(p => p.active);
@@ -698,6 +714,7 @@ export class Arena {
   }
 
   dispose() {
+    this.encounters.dispose();
     const geometries = new Set<THREE.BufferGeometry>();
     const materials = new Set<THREE.Material>();
     const textures = new Set<THREE.Texture>();

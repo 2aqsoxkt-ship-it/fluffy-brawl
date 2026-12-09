@@ -1,3 +1,6 @@
+import { arenaCanSee, arenaStaminaFactor, createArenaWorld, hitArenaMonster, monsterSweep,
+  playableArenaMonsters, revealArenaPlayer, snapshotArena, snapshotArenaPlayer, stepArenaWorld } from './arena-encounters.js';
+import type { ArenaCue, ArenaMonsterSnapshot, ArenaWorld } from './arena-encounters.js';
 import {
   BOOST_RESPAWN_SEC,
   COUNTDOWN,
@@ -29,7 +32,9 @@ import { DEFAULT_MATCH_RULES, normalizeMatchRules } from './rules.js';
 import type { MatchRules } from './rules.js';
 import { normalizeSkillLoadout, resolveLoadout } from './loadouts.js';
 import type { SkillLoadout } from './loadouts.js';
-import { BLINK_RANGE, CLEANSE_SLOW_IMMUNITY_SEC, getUtility, normalizeUtilityId, UTILITY_HEAL_FRACTION } from './utility.js';
+import { BLINK_RANGE, CLEANSE_CONTROL_IMMUNITY_SEC, CLEANSE_SLOW_IMMUNITY_SEC, getUtility, normalizeUtilityId, UTILITY_HEAL_FRACTION } from './utility.js';
+import { activeStatus, applyStatusEffect, cleanseStatusEffects, createStatusState, removeStatusEffect, statusSnapshots, tickStatusEffects } from './status-effects.js';
+import type { StatusState, TimedStatusId } from './status-effects.js';
 import type { UtilityId } from './utility.js';
 import type { SkillMechanicCue, SkillMechanicId } from './skill-mechanics.js';
 import { SKILL_UPGRADE_SLOTS, stageUpgradeChipPositions, UPGRADE_CHIP_FIRST_SECONDS,
@@ -38,6 +43,8 @@ import type { SkillUpgradeSlot } from './upgrades.js';
 import { barrierContact, clampStageMove, DEFAULT_STAGE, getStage, groundHeight, stageEdgeContact, stageShotBlocked } from './stages.js';
 import type { StageDefinition, StageId } from './stages.js';
 import { separateFighters } from './fighter-contact.js';
+import { chooseRespawnPoint } from './respawn-placement.js';
+import { useReviveAtKo } from './arena-encounters.js';
 import { ACTION_INPUTS, InputStream } from './input-stream.js';
 import type { ActionPress } from './input-stream.js';
 import type {
@@ -140,6 +147,7 @@ export interface Proj {
   returnTo?: Vec3;
   returning?: boolean;
   ignoreTarget?: string;
+  ignoreMonster?: string;
 }
 
 export interface Zone {
@@ -173,6 +181,7 @@ export interface SimPlayer {
   kit: ReturnType<typeof resolveLoadout>;
   utilityId: UtilityId;
   utilityReadyTick: number;
+  statuses: StatusState;
   ultimateControlUntil: number;
   relayTarget: { id: string; until: number } | null;
   returnAnchor: { point: Vec3; until: number } | null;
@@ -221,6 +230,8 @@ export interface SimPlayer {
   score: number;
   falling: boolean;
   respawnT: number;
+  revivePending?: boolean;
+  spawnTick?: number;
   alive: boolean;
   perfectT: number;
   drifting: boolean;
@@ -254,6 +265,7 @@ export interface BoostState {
 }
 
 export interface MatchState {
+  world: ArenaWorld;
   /** Monotonic transport clock. World time does not advance during a cut-in. */
   tick: number;
   worldTick: number;
@@ -295,6 +307,7 @@ function mkPlayer(setup: MatchSetupPlayer, idx: number, total: number, stage: St
     kit: resolveLoadout(charId, loadout),
     utilityId: normalizeUtilityId(setup.utilityId),
     utilityReadyTick: 0,
+    statuses: createStatusState(),
     ultimateControlUntil: 0,
     relayTarget: null,
     returnAnchor: null,
@@ -377,7 +390,7 @@ export interface MatchSetupPlayer {
 }
 
 export function createMatch(setup: MatchSetupPlayer[], seed = Date.now(), stageId: StageId = DEFAULT_STAGE.id,
-                           matchRules: MatchRules = DEFAULT_MATCH_RULES): MatchState {
+                           matchRules: MatchRules = DEFAULT_MATCH_RULES, arenaEncounters = true): MatchState {
   const stage = getStage(stageId);
   const rules = normalizeMatchRules(matchRules);
   const players = setup.map((p, i) => mkPlayer(p, i, setup.length, stage, rules));
@@ -386,6 +399,7 @@ export function createMatch(setup: MatchSetupPlayer[], seed = Date.now(), stageI
     worldTick: 0,
     cinematic: null,
     pendingCasts: new Map(),
+    world: createArenaWorld(stage,seed,arenaEncounters),
     phase: 'countdown',
     timeLeftTicks: sec(rules.durationSec),
     players,
@@ -414,8 +428,17 @@ export function setPlayerInput(m: MatchState, id: string, inp: InputFrame | null
   if (!inp) p.input.reset();
   else {
     // Action frames sent during a global pause cannot leave a delayed utility.
-    const keepUtility = inp.utility === true && !m.cinematic && p.utilityReadyTick <= m.worldTick + 8;
-    const frame = inp.utility && !keepUtility ? { ...inp, utility: false } : inp;
+    const frozen = !!activeStatus(p.statuses, 'frozen', m.worldTick);
+    const silenced = !!activeStatus(p.statuses, 'silenced', m.worldTick);
+    const disarmed = !!activeStatus(p.statuses, 'disarmed', m.worldTick);
+    const keepUtility = inp.utility === true && !m.cinematic && p.utilityReadyTick <= m.worldTick + 8 &&
+      (!frozen || p.utilityId === 'cleanse');
+    const frame = frozen
+      ? { ...inp, attack: false, charge: false, s1: false, s2: false, s3: false, ult: false, dodge: false, swap: false, utility: keepUtility }
+      : silenced || disarmed || (inp.utility && !keepUtility)
+        ? { ...inp, utility: keepUtility, attack: !disarmed && inp.attack, charge: !disarmed && inp.charge,
+          s1: !silenced && inp.s1, s2: !silenced && inp.s2, s3: !silenced && inp.s3, ult: !silenced && inp.ult }
+        : inp;
     p.input.receive(frame, m.worldTick, m.phase === 'fight' && p.alive);
   }
 }
@@ -490,11 +513,29 @@ function wrapAngle(a: number) {
   return a;
 }
 
+export function arenaOpponentVisible(m: MatchState, viewer: SimPlayer, target: SimPlayer) {
+  return arenaCanSee(m.world, viewer, target, m.worldTick);
+}
+
+/** Send concealed positions neither on live updates nor after reconnect. */
+export function snapshotForArenaViewer(m: MatchState, snap: Snapshot, viewerId: string): Snapshot {
+  if (!snap.world || snap.phase !== 'fight') return snap;
+  const viewer = getPlayer(m, viewerId);
+  if (!viewer) return snap;
+  const hidden = new Set(m.players.filter(p => !arenaOpponentVisible(m, viewer, p)).map(p => p.id));
+  if (!hidden.size) return snap;
+  return { ...snap, players:snap.players.filter(p=>!hidden.has(p.id)),
+    events:snap.events.filter(e=>{
+      const src = 'src' in e ? e.src : undefined, dst = 'dst' in e ? e.dst : undefined;
+      return src === viewerId || dst === viewerId || ((!src || !hidden.has(src)) && (!dst || !hidden.has(dst)));
+    }) };
+}
+
 export function nearestEnemy(m: MatchState, p: SimPlayer, maxDist = 999): SimPlayer | null {
   let best: SimPlayer | null = null;
   let bd = maxDist;
   for (const o of m.players) {
-    if (o.id === p.id || !o.alive) continue;
+    if (o.id === p.id || !o.alive || !arenaOpponentVisible(m,p,o)) continue;
     const d = dist(p.pos.x, p.pos.z, o.pos.x, o.pos.z);
     if (d < bd) {
       bd = d;
@@ -706,6 +747,41 @@ function mechanicTravel(m: MatchState, p: SimPlayer, dx: number, dz: number, len
   return { point, moved };
 }
 
+/** Reset harmful and beneficial effects together on KO, not on ordinary cancel. */
+export function clearPlayerStatuses(p: SimPlayer): void {
+  p.statuses = createStatusState();
+  p.slowT = p.slowMul = 0;
+  p.relayTarget = null;
+}
+
+function applyCombatStatus(m: MatchState, p: SimPlayer, id: TimedStatusId, sourceId?: string, strength?: number) {
+  if (!p.alive || p.hp <= 0 || !applyStatusEffect(p.statuses, id, m.worldTick, sourceId, strength)) return false;
+  if (id === 'frozen') {
+    p.input.discard('attack', 'charge', 's1', 's2', 's3', 'ult', 'dodge', 'swap');
+    if (p.utilityId !== 'cleanse') p.input.discard('utility');
+    p.moveX = p.moveZ = 0;
+    p.dashing = false;
+  } else if (id === 'silenced') {
+    p.input.discard('s1', 's2', 's3', 'ult');
+  } else if (id === 'disarmed') {
+    p.input.discard('attack', 'charge');
+  }
+  return true;
+}
+
+function stepPlayerStatuses(m: MatchState, p: SimPlayer) {
+  tickStatusEffects(p.statuses, m.worldTick, (id, amount, sourceId) => {
+    if (id === 'poisoned') {
+      const drain = Math.max(0, Math.min(amount, p.hp - 1));
+      p.hp -= drain;
+      const source = sourceId ? getPlayer(m, sourceId) : null;
+      if (source && source !== p) source.dmgDealt += drain; // Never feed the ultimate meter or reset hit reactions.
+    } else {
+      p.hp = Math.min(p.maxHp, p.hp + amount);
+    }
+  });
+}
+
 function applyHit(
   m: MatchState,
   src: SimPlayer,
@@ -721,6 +797,7 @@ function applyHit(
   charge: ChargeBudget,
   breaker = false,
   projectile = false,
+  effectLayer?: 'returning' | 'aftershock',
 ) {
   if (!dst.alive) return;
   if (dst.invuln > 0) {
@@ -813,6 +890,7 @@ function applyHit(
     /^combo[1-3]$/.test(skillId) && !breaker;
   if (cover && dst.act) {
     dst.act.charge.mechanicSpent = true;
+    applyCombatStatus(m, dst, 'recovering', dst.id);
     mechanicCue(m, dst, 'bodyguard', 'trigger', dst.pos, src.id);
   }
   const armor = cover || braced || (!!dst.act?.armor && (!marked || dst.act.kind === 'ult'));
@@ -821,7 +899,13 @@ function applyHit(
 
   const firstHit = !charge.connected;
   charge.connected = true;
+  const healthRemoved = Math.min(dst.hp, real);
   dst.hp = Math.max(0, dst.hp - real);
+  if (healthRemoved > 0) removeStatusEffect(dst.statuses, 'frozen'); // A committed follow-up shatters the ice.
+  if (!armor && effectLayer === 'aftershock') applyCombatStatus(m, dst, 'frozen', src.id);
+  if (effectLayer === 'returning') applyCombatStatus(m, dst, 'silenced', src.id);
+  if (firstHit && !armor && charge.mechanic === 'boundary-sweep') applyCombatStatus(m, dst, 'disarmed', src.id);
+  if (charge.mechanic === 'coffee-field') applyCombatStatus(m, dst, 'poisoned', src.id);
   src.dmgDealt += real;
   src.comboCount += 1;
   src.comboT = 44;
@@ -840,13 +924,18 @@ function applyHit(
       }
       break;
     case 'fetch-tag':
-      if (firstHit && src.alive && dst.hp > 0) {
+      if (firstHit && src.alive && arenaOpponentVisible(m, src, dst) && applyCombatStatus(m, dst, 'tracked', src.id)) {
         src.relayTarget = { id: dst.id, until: m.worldTick + sec(2.1) };
         mechanicCue(m, src, 'fetch-tag', 'armed', dst.pos, dst.id, undefined, 2.1);
       }
       break;
     case 'relay-pounce':
       if (firstHit && src.alive) {
+        const gain = Math.min(6, Math.floor(healthRemoved * .24), src.maxHp - src.hp);
+        if (gain > 0) {
+          src.hp += gain;
+          applyCombatStatus(m, src, 'lifesteal', src.id, gain);
+        }
         const kick = mechanicTravel(m, src, dirX, dirZ, 0.62, true);
         src.pos = kick.point;
         mechanicCue(m, src, 'relay-pounce', 'trigger', dst.pos, dst.id);
@@ -897,6 +986,7 @@ function applyHit(
     src.linkT = sec(LINK_WINDOW_SEC);
   }
   dst.lastHitTick = m.worldTick;
+  revealArenaPlayer(m.world, dst.id, m.worldTick);
   dst.lastHitBy = src.id;
   dst.hitDir = { x: dirX, z: dirZ };
 
@@ -949,14 +1039,17 @@ function applyHit(
 
 function knockOut(m: MatchState, p: SimPlayer, by: string, ringout: boolean) {
   if (!p.alive) return;
+  const revived = p.lives > 0 && useReviveAtKo(m.world, p.id);
   p.alive = false;
-  p.lives -= 1;
+  if (!revived) p.lives -= 1;
+  p.revivePending = revived;
   p.action = 'ko';
   p.act = null;
   p.actT = 0;
   p.actDur = 0;
   p.hitstun = 0;
   p.hp = 0;
+  clearPlayerStatuses(p);
   p.comboIndex = 0;
   p.airFollow = null;
   p.braceUntil = 0;
@@ -969,7 +1062,7 @@ function knockOut(m: MatchState, p: SimPlayer, by: string, ringout: boolean) {
   p.score = p.dmgDealt;
   ev(m, { t: 'ko', src: p.id, by, ringout });
   if (p.lives > 0) {
-    p.respawnT = sec(RESPAWN_DELAY);
+    p.respawnT = sec(revived ? .73 : RESPAWN_DELAY);
     p.falling = ringout;
   } else {
     p.falling = ringout;
@@ -979,44 +1072,65 @@ function knockOut(m: MatchState, p: SimPlayer, by: string, ringout: boolean) {
 
 function respawn(m: MatchState, p: SimPlayer) {
   const ch = getChar(p.charId);
-  let px = Math.sin(p.spawnIndex * 2.1 + 1.2) * 3.1;
-  let pz = Math.cos(p.spawnIndex * 2.1 + 1.2) * 3.1;
-  const foe = nearestEnemy(m, p);
-  if (foe) {
-    const away = Math.atan2(p.pos.x - foe.pos.x, p.pos.z - foe.pos.z);
-    px = Math.sin(away) * 3.1;
-    pz = Math.cos(away) * 3.1;
-  }
-  const spawn = clampStageMove(m.stage, px, pz, ch.radius);
+  const feather = p.revivePending === true;
+  const adjacent = m.players.filter(o => o !== p && o.alive).map(o => ({
+    ...o.pos, radius: getChar(o.charId).radius,
+  }));
+  const activeLava = m.world.event?.kind === 'lava' && m.world.event.end > m.worldTick ? m.world.event.areas : [];
+  const hazards = [
+    ...m.zones.filter(z => z.owner !== p.id), ...activeLava,
+    ...m.world.monsters.filter(c => c.active && c.hitAt >= m.worldTick).map(c => ({ x: c.x, z: c.z, r: c.attackR })),
+  ];
+  const spawn = chooseRespawnPoint(m.stage, p.spawnIndex, m.players.length, ch.radius,
+    adjacent, hazards);
   p.pos.x = spawn.x;
   p.pos.z = spawn.z;
-  p.pos.y = groundHeight(m.stage, spawn.x, spawn.z);
+  p.pos.y = spawn.y;
   p.velX = 0;
   p.velZ = 0;
   p.vy = 0;
   p.maxHp = Math.max(1, Math.round(ch.hp * m.rules.healthMultiplier));
-  p.hp = p.maxHp;
+  p.hp = feather ? Math.max(1, Math.round(p.maxHp * .38)) : p.maxHp;
   p.alive = true;
   p.falling = false;
-  p.action = 'respawn';
-  p.actT = 0;
-  p.actDur = sec(0.45);
+  p.action = 'idle';
+  p.actT = p.actDur = 0;
   p.act = null;
+  p.actionSeq = undefined;
+  p.believeAction = 'idle';
+  p.spawnTick = m.tick;
+  p.revivePending = false;
   p.hitstun = 0;
   p.invuln = sec(RESPAWN_INVULN);
   p.comboIndex = 0;
   p.comboCount = 0;
+  p.comboWindow = p.comboT = 0;
   p.respawnT = 0;
-  p.cd = [0, 0, 0];
-  p.dodgeCharges = DODGE_MAX_CHARGES;
-  p.dodgeRecharge = 0;
-  p.shield = SHIELD_MAX;
-  p.stamina = STAMINA_MAX;
+  if (!feather) {
+    p.cd = [0, 0, 0];
+    p.dodgeCharges = DODGE_MAX_CHARGES;
+    p.dodgeRecharge = 0;
+    p.shield = SHIELD_MAX;
+    p.stamina = STAMINA_MAX;
+  }
   p.sprintLock = false;
   p.sprintReleased = true;
   p.staminaDelay = 0;
   p.guarding = false;
   p.stunT = 0;
+  p.slowT = p.slowMul = 0;
+  p.perfectT = p.padCd = p.bouncedCd = p.trailT = 0;
+  p.lastHitBy = p.lastSkill = '';
+  p.moveX = p.moveZ = 0;
+  p.dashing = p.drifting = false;
+  // Keep the input sequence high-water mark; neither an old queued button nor
+  // a direction sent while KO'd can run the fighter away on the first live tick.
+  const last = p.input.latest;
+  p.input.discard(...ACTION_INPUTS);
+  if (last) p.input.latest = {
+    seq: last.seq, mx: 0, mz: 0, dash: false, attack: false, charge: false, s1: false, s2: false, s3: false,
+    dodge: false, ult: false, swap: false, utility: false, guard: false, aimX: null, aimZ: null,
+  };
   p.ultimateControlUntil = 0;
   p.relayTarget = null;
   p.returnAnchor = null;
@@ -1070,7 +1184,7 @@ function stepStamina(m: MatchState, p: SimPlayer) {
   if (p.staminaDelay > 0) p.staminaDelay -= 1;
   else {
     const moving = Math.hypot(p.moveX, p.moveZ, p.velX, p.velZ) > 0.12 || !free;
-    p.stamina = Math.min(STAMINA_MAX, p.stamina + (moving ? STAMINA_MOVING_REGEN : STAMINA_REST_REGEN) * DT);
+    p.stamina = Math.min(STAMINA_MAX, p.stamina + (moving ? STAMINA_MOVING_REGEN : STAMINA_REST_REGEN) * DT * arenaStaminaFactor(m.world,p.id,m.worldTick));
   }
 }
 
@@ -1104,7 +1218,7 @@ function assistTarget(m: MatchState, p: SimPlayer, maxDist: number, maxConeRad: 
   let best: SimPlayer | null = null;
   let bd = maxDist;
   for (const o of m.players) {
-    if (o.id === p.id || !o.alive) continue;
+    if (o.id === p.id || !o.alive || !arenaOpponentVisible(m,p,o)) continue;
     const d = dist(p.pos.x, p.pos.z, o.pos.x, o.pos.z);
     if (d > bd) continue;
     const ang = Math.atan2(o.pos.x - p.pos.x, o.pos.z - p.pos.z);
@@ -1168,6 +1282,21 @@ function airChaseTarget(m: MatchState, p: SimPlayer): SimPlayer | null {
   return o;
 }
 
+function trackedOpponent(m: MatchState, p: SimPlayer): SimPlayer | null {
+  const mark = p.relayTarget;
+  if (!mark || mark.until <= m.worldTick) return null;
+  const o = getPlayer(m, mark.id);
+  if (!o?.alive || activeStatus(o.statuses, 'tracked', m.worldTick)?.sourceId !== p.id ||
+      !bodyOverlap(p, o) || !arenaOpponentVisible(m, p, o) || stageShotBlocked(m.stage, chest(p), chest(o))) return null;
+  const dx = o.pos.x - p.pos.x, dz = o.pos.z - p.pos.z;
+  const distance = Math.hypot(dx, dz);
+  if (distance > 4.0) return null;
+  // The torso line can clear a low rail, but a chasing fighter still cannot cross it.
+  const length = Math.max(0, distance - .55);
+  if (length > 0 && mechanicTravel(m, p, dx / distance, dz / distance, length).moved < length - .02) return null;
+  return o;
+}
+
 function tryStartAttack(m: MatchState, p: SimPlayer) {
   const ch = getChar(p.charId);
   const chase = airChaseTarget(m, p);
@@ -1176,16 +1305,20 @@ function tryStartAttack(m: MatchState, p: SimPlayer) {
   const idx = inChain ? Math.min(p.comboIndex, ch.combo.length - 1) : 0;
   const step: AttackStep = ch.combo[idx];
   commitAttackCadence(m, p, step);
-  const relay = p.relayTarget && p.relayTarget.until >= m.worldTick ? getPlayer(m, p.relayTarget.id) : null;
-  const assist = relay?.alive && dist(p.pos.x, p.pos.z, relay.pos.x, relay.pos.z) <= 4.0 &&
-    bodyOverlap(p, relay) && !stageShotBlocked(m.stage, chest(p), chest(relay)) ? relay : null;
-  if (assist) {
-    const dx = assist.pos.x - p.pos.x, dz = assist.pos.z - p.pos.z;
+  const tracked = trackedOpponent(m, p);
+  let assist: SimPlayer | null = null;
+  if (tracked) {
+    const dx = tracked.pos.x - p.pos.x, dz = tracked.pos.z - p.pos.z;
     const d = Math.hypot(dx, dz) || 1;
-    const hop = mechanicTravel(m, p, dx / d, dz / d, Math.max(0, Math.min(1.32, d - 1.32)), true);
-    p.pos = hop.point;
-    p.relayTarget = null;
-    mechanicCue(m, p, 'fetch-tag', 'trigger', p.pos, assist.id);
+    const length = Math.max(0, Math.min(1.32, d - 1.32));
+    const hop = mechanicTravel(m, p, dx / d, dz / d, length, true);
+    if (hop.moved >= length - .03 || (hop.moved > .24 && d - hop.moved < 1.72)) {
+      p.pos = hop.point;
+      assist = tracked;
+      p.relayTarget = null;
+      removeStatusEffect(tracked.statuses, 'tracked');
+      mechanicCue(m, p, 'fetch-tag', 'trigger', p.pos, tracked.id);
+    }
   }
   const target = chase ?? assist ?? assistTarget(m, p, 2.55, Math.PI * 0.24, true);
   if (target) p.face = Math.atan2(target.pos.x - p.pos.x, target.pos.z - p.pos.z);
@@ -1314,8 +1447,9 @@ function tryStartSkill(m: MatchState, p: SimPlayer, which: 0 | 1 | 2, press: Act
 function utilityUsable(m: MatchState, p: SimPlayer): boolean {
   if (m.phase !== 'fight' || m.cinematic || !p.alive || p.hp <= 0 || p.falling ||
       p.action === 'ult' || p.action === 'respawn' || m.worldTick < p.utilityReadyTick) return false;
-  if (p.utilityId === 'heal') return p.hp < p.maxHp;
   if (p.utilityId === 'cleanse') return m.worldTick >= p.ultimateControlUntil;
+  if (activeStatus(p.statuses, 'frozen', m.worldTick)) return false;
+  if (p.utilityId === 'heal') return p.hp < p.maxHp;
   return canAct(p) && Math.abs(p.vy) < 0.1 &&
     p.pos.y - groundHeight(m.stage, p.pos.x, p.pos.z) < 0.14;
 }
@@ -1366,6 +1500,9 @@ function tryUtility(m: MatchState, p: SimPlayer, press: ActionPress): boolean {
     p.action = 'idle';
     p.dashing = p.guarding = false;
   } else if (p.utilityId === 'cleanse') {
+    cleanseStatusEffects(p.statuses, m.worldTick, CLEANSE_CONTROL_IMMUNITY_SEC);
+    p.marked = null;
+    p.sprintSnareUntil = 0;
     p.stunT = 0;
     p.hitstun = 0;
     p.slowT = 0;
@@ -1449,7 +1586,8 @@ function beginUltimateCinematic(m: MatchState): boolean {
   const inputTick = m.worldTick + 1; // Same expiry boundary as other actions.
   for (let offset = 0; offset < m.players.length; offset++) {
     const p = m.players[(m.worldTick + offset) % m.players.length];
-    if (!p.alive || p.hitstun > 0 || p.stunT > 0 || p.energy < ULT_COST || p.stamina + 1e-8 < p.kit.ult.staminaCost) continue;
+    if (!p.alive || p.hitstun > 0 || p.stunT > 0 || p.energy < ULT_COST || p.stamina + 1e-8 < p.kit.ult.staminaCost ||
+        activeStatus(p.statuses, 'frozen', inputTick) || activeStatus(p.statuses, 'silenced', inputTick)) continue;
     if (p.dodgeCharges > 0 && canDodgeCancel(p) && p.input.ready('dodge', inputTick)) continue;
     if (!canAct(p) && !(p.action === 'attack' && p.linkT > 0)) continue;
     const press = p.input.take('ult', inputTick);
@@ -1463,6 +1601,7 @@ function beginUltimateCinematic(m: MatchState): boolean {
 function meleeCheck(m: MatchState, p: SimPlayer, a: ActiveAction) {
   a.charge.cast.released = true;
   a.charge.cast.lastPoint = { ...p.pos };
+  revealArenaPlayer(m.world,p.id,m.worldTick);
   for (const o of m.players) {
     if (o.id === p.id || !o.alive || (a.charge.mechanic === 'chaser-bounds' && o.id !== a.lockedTarget)) continue;
     const d = dist(p.pos.x, p.pos.z, o.pos.x, o.pos.z);
@@ -1491,6 +1630,24 @@ function meleeCheck(m: MatchState, p: SimPlayer, a: ActiveAction) {
     if (lastVortex && o.hp < beforeHp) mechanicCue(m, p, 'crowd-vortex', 'trigger', o.pos, o.id);
     if (coffeeBreaker && wasGuarding && o.stunT > 0) mechanicCue(m, p, 'pool-grinder', 'trigger', o.pos, o.id);
   }
+  for (const mob of playableArenaMonsters(m.world)) {
+    const key=':arena:'+mob.id;
+    if (!mob.active || (a.hits===1 && a.hitIds.has(key)) || a.charge.mechanic==='chaser-bounds') continue;
+    const d=dist(p.pos.x,p.pos.z,mob.x,mob.z), ang=Math.atan2(mob.x-p.pos.x,mob.z-p.pos.z);
+    if (d>a.range+mob.r || (a.arc<360 && Math.abs(wrapAngle(ang-p.face))>a.arc*Math.PI/360) ||
+        Math.abs(p.pos.y-mob.y)>1.0 || stageShotBlocked(m.stage,chest(p),{x:mob.x,y:mob.y+.8,z:mob.z})) continue;
+    if (hitMatchMonster(m,p,mob,a.dmg,a.charge)) a.hitIds.add(key);
+  }
+}
+
+function feedArenaCue(m: MatchState, cue: ArenaCue) {
+  ev(m,{t:'arena',...cue});
+}
+
+function hitMatchMonster(m: MatchState, src: SimPlayer, mob: ArenaMonsterSnapshot, dmg: number, charge: ChargeBudget) {
+  const hit=hitArenaMonster(m.world,m.worldTick,src,mob,dmg,cue=>feedArenaCue(m,cue));
+  if (hit) reportOutcome(m,charge.cast,'hit',':arena:'+mob.id,{x:mob.x,y:mob.y,z:mob.z});
+  return hit;
 }
 
 function projectileTicks(s: SkillDef, distance: number) {
@@ -1505,13 +1662,14 @@ function strikeProjectile(m: MatchState, pr: Proj, o: SimPlayer, launch: number)
   const flightLength = Math.hypot(pr.tx - pr.sx, pr.tz - pr.sz) || 1;
   applyHit(m, owner, o, pr.dmg, pr.kb, pr.hitstun, launch, true, pr.skillId,
     length < 0.06 ? (pr.tx - pr.sx) / flightLength : dx / length,
-    length < 0.06 ? (pr.tz - pr.sz) / flightLength : dz / length, pr.charge, false, true);
+    length < 0.06 ? (pr.tz - pr.sz) / flightLength : dz / length, pr.charge, false, true, pr.returning ? 'returning' : undefined);
 }
 
 function spawnSkill(m: MatchState, p: SimPlayer, a: ActiveAction) {
   const s = a.skill;
   if (!s) return;
   a.charge.cast.released = true;
+  revealArenaPlayer(m.world,p.id,m.worldTick);
   if (s.kind === 'projectile') {
     const tx = a.aim ? a.aim.x : p.pos.x + Math.sin(p.face) * 6;
     const tz = a.aim ? a.aim.z : p.pos.z + Math.cos(p.face) * 6;
@@ -1600,8 +1758,10 @@ function stepProjectiles(m: MatchState) {
         direct = o;
       }
     }
-    const blocked = !direct && stageShotBlocked(m.stage, from, to);
-    const f = direct ? first : blocked ? 0 : 1;
+    const mobHit=pr.lob ? undefined : monsterSweep(m.world,from,to,pr.radius,first,pr.ignoreMonster);
+    if (mobHit) { first=mobHit.time; direct=null; }
+    const blocked = !direct && !mobHit && stageShotBlocked(m.stage, from, to);
+    const f = direct || mobHit ? first : blocked ? 0 : 1;
     pr.x = from.x + (to.x - from.x) * f;
     pr.y = from.y + (to.y - from.y) * f;
     pr.z = from.z + (to.z - from.z) * f;
@@ -1614,13 +1774,24 @@ function stepProjectiles(m: MatchState) {
         strikeProjectile(m, pr, o, 2.6);
       }
     }
-    if (direct || blocked || k >= 1) {
-      const owner = getPlayer(m, pr.owner);
+    const owner=getPlayer(m,pr.owner);
+    if (owner && mobHit) hitMatchMonster(m,owner,mobHit.monster,pr.dmg,pr.charge);
+    if (owner && pr.lob && !blocked && k>=1) {
+      const center={x:pr.x,y:pr.ty-.18,z:pr.z};
+      for (const mob of playableArenaMonsters(m.world)) {
+        if (mob.active && dist(pr.x,pr.z,mob.x,mob.z)<=pr.radius+mob.r &&
+            Math.abs(mob.y-(pr.ty-.55))<=.95 && !stageShotBlocked(m.stage,center,{x:mob.x,y:mob.y+.6,z:mob.z})) {
+          hitMatchMonster(m,owner,mob,pr.dmg,pr.charge);
+        }
+      }
+    }
+    if (direct || mobHit || blocked || k >= 1) {
       if (owner && pr.returnTo && !pr.returning && !blocked) {
         const distance = dist(pr.x, pr.z, pr.returnTo.x, pr.returnTo.z);
         if (distance > 0.38) {
           pr.returning = true;
           pr.ignoreTarget = direct?.id;
+          pr.ignoreMonster = mobHit?.monster.id;
           pr.sx = pr.x; pr.sy = pr.y; pr.sz = pr.z;
           pr.tx = pr.returnTo.x; pr.ty = pr.returnTo.y; pr.tz = pr.returnTo.z;
           pr.dur = sec(Math.max(.18, distance / 16));
@@ -1658,6 +1829,14 @@ function stepZones(m: MatchState) {
       if (z.t !== z.pulseAt) continue;
       if (owner && z.mechanic) mechanicCue(m, owner, z.mechanic, 'trigger', { x: z.x, y: z.y, z: z.z }, undefined, z.r);
     }
+    if (owner) for (const mob of playableArenaMonsters(m.world)) {
+      const key=':arena:'+mob.id;
+      if (mob.active && !z.hitIds.has(key) && dist(z.x,z.z,mob.x,mob.z)<=z.r+mob.r &&
+          Math.abs(mob.y-z.y)<=.8 && !stageShotBlocked(m.stage,{x:z.x,y:z.y+.3,z:z.z},{x:mob.x,y:mob.y+.6,z:mob.z})) {
+        z.hitIds.add(key);
+        hitMatchMonster(m,owner,mob,z.dmg,z.charge);
+      }
+    }
     for (const o of m.players) {
       if (o.id === z.owner || !o.alive) continue;
       if (!inZone(m, z, o)) continue;
@@ -1672,7 +1851,7 @@ function stepZones(m: MatchState) {
         const dirZ = d < 0.01 ? 1 : (o.pos.z - z.z) / d;
         const pull = z.mechanic === 'coffee-vacuum' && d > .27;
         applyHit(m, owner, o, z.dmg, z.kb, z.hitstun, 0, false, z.skillId,
-          pull ? -dirX : dirX, pull ? -dirZ : dirZ, z.charge);
+          pull ? -dirX : dirX, pull ? -dirZ : dirZ, z.charge, false, false, z.mechanic === 'lob-aftershock' ? 'aftershock' : undefined);
       }
     }
   }
@@ -1861,6 +2040,7 @@ function stepArenaInteractives(m: MatchState) {
 function eligiblePerch(m: MatchState, p: SimPlayer) {
   const a = p.returnAnchor;
   if (!a || a.until <= m.worldTick || !p.alive || p.falling || p.hitstun > 0 || p.stunT > 0 ||
+      activeStatus(p.statuses, 'frozen', m.worldTick) || activeStatus(p.statuses, 'silenced', m.worldTick) ||
       !(canAct(p) || (p.act?.charge.mechanic === 'landing-perch' && p.act.phase === 'recover'))) return null;
   const dx = a.point.x - p.pos.x, dz = a.point.z - p.pos.z;
   const d = Math.hypot(dx, dz);
@@ -1896,9 +2076,9 @@ function mechanicOpportunity(m: MatchState, p: SimPlayer): PlayerSnapshot['mecha
   if (p.airFollow && p.airFollow.until > m.worldTick) {
     return { id: 'air-bridge', remainingSec: (p.airFollow.until - m.worldTick) / TICK_RATE };
   }
-  if (p.relayTarget && p.relayTarget.until > m.worldTick) {
-    const target = getPlayer(m, p.relayTarget.id);
-    if (target?.alive) return { id: 'fetch-tag', remainingSec: (p.relayTarget.until - m.worldTick) / TICK_RATE, ...target.pos };
+  const tracked = trackedOpponent(m, p);
+  if (tracked && p.relayTarget) {
+    return { id: 'fetch-tag', remainingSec: (p.relayTarget.until - m.worldTick) / TICK_RATE, ...tracked.pos };
   }
   return undefined;
 }
@@ -2084,6 +2264,7 @@ export function stepMatch(m: MatchState): Snapshot {
       }
       continue;
     }
+    stepPlayerStatuses(m, p);
     if (p.stunT > 0) {
       p.action = 'stun';
     } else if (p.hitstun > 0) {
@@ -2104,6 +2285,12 @@ export function stepMatch(m: MatchState): Snapshot {
     readInput(p);
     const utility = p.input.take('utility', m.worldTick);
     if (utility && tryUtility(m, p, utility)) continue;
+    if (activeStatus(p.statuses, 'frozen', m.worldTick)) {
+      p.moveX = p.moveZ = 0;
+      p.dashing = false;
+      continue;
+    }
+    const silenced = !!activeStatus(p.statuses, 'silenced', m.worldTick);
     stepStamina(m, p);
     if (p.hitstun > 0 || p.stunT > 0) {
       p.moveX = 0;
@@ -2128,7 +2315,7 @@ export function stepMatch(m: MatchState): Snapshot {
     if (tryPerchReturn(m, p)) continue;
 
     // Cooldown survives movement/skill/dodge cancels and is independent of the pose timeline.
-    const basicReady = m.worldTick >= p.attackReadyTick;
+    const basicReady = m.worldTick >= p.attackReadyTick && !activeStatus(p.statuses, 'disarmed', m.worldTick);
     if (basicReady && p.action === 'skill3' && p.act?.phase === 'recover' && p.input.ready('attack', m.worldTick) && airChaseTarget(m, p)) {
       const press = p.input.take('attack', m.worldTick)!;
       p.actionSeq = press.seq;
@@ -2136,13 +2323,13 @@ export function stepMatch(m: MatchState): Snapshot {
       continue;
     }
 
-    const linkSkill = p.action === 'attack' && p.linkT > 0 && (p.input.ready('s1', m.worldTick) || p.input.ready('s2', m.worldTick) || p.input.ready('s3', m.worldTick));
+    const linkSkill = !silenced && p.action === 'attack' && p.linkT > 0 && (p.input.ready('s1', m.worldTick) || p.input.ready('s2', m.worldTick) || p.input.ready('s3', m.worldTick));
     const chainAttack = basicReady && p.action === 'attack' && p.comboWindow > 0
       && (p.input.ready('attack', m.worldTick) || p.input.ready('charge', m.worldTick));
     const free = canAct(p);
     if (free || chainAttack || linkSkill) {
       const skills = ['s1', 's2', 's3'] as const;
-      const slot = ([0, 1, 2] as const).find(which => p.cd[which] <= 0 && p.input.ready(skills[which], m.worldTick));
+      const slot = silenced ? undefined : ([0, 1, 2] as const).find(which => p.cd[which] <= 0 && p.input.ready(skills[which], m.worldTick));
       if (slot !== undefined) {
         const press = p.input.take(skills[slot], m.worldTick)!;
         if (tryStartSkill(m, p, slot, press)) {
@@ -2181,7 +2368,7 @@ export function stepMatch(m: MatchState): Snapshot {
 
   for (const p of m.players) {
     if (!p.alive) continue;
-    stepAction(m, p);
+    if (!activeStatus(p.statuses, 'frozen', m.worldTick)) stepAction(m, p);
     physics(m, p);
   }
 
@@ -2191,6 +2378,15 @@ export function stepMatch(m: MatchState): Snapshot {
 
   stepProjectiles(m);
   stepZones(m);
+  stepArenaWorld(m.world,m.worldTick,m.players,(p,dmg,kind)=>{
+    const target=getPlayer(m,p.id);
+    if (!target?.alive || target.invuln) return;
+    target.hp=Math.max(0,target.hp-dmg);
+    target.lastHitTick=m.worldTick;
+    revealArenaPlayer(m.world,target.id,m.worldTick);
+    feedArenaCue(m,{kind,src:target.id,...target.pos,amount:dmg});
+    if (target.hp<=0) knockOut(m,target,'arena',false);
+  },cue=>feedArenaCue(m,cue));
 
   const aliveList = m.players.filter((p) => p.lives > 0);
   if (aliveList.length <= 1) {
@@ -2220,6 +2416,7 @@ function buildSnapshot(m: MatchState, eventsStart: number): Snapshot {
         charId: p.charId,
         name: p.name,
         bot: p.bot,
+        arena: snapshotArenaPlayer(m.world,p,m.worldTick),
         x: p.pos.x,
         y: p.pos.y,
         z: p.pos.z,
@@ -2251,14 +2448,15 @@ function buildSnapshot(m: MatchState, eventsStart: number): Snapshot {
         utilityCooldownTotal: getUtility(p.utilityId).cooldownSec,
         utilityReady: utilityUsable(m, p),
         airChaseReady: p.action === 'skill3' && p.act?.phase === 'recover' && !!airChaseTarget(m, p),
-        stamina: Math.round(p.stamina * 10) / 10,
+        stamina: p.stamina,
         sprintLocked: p.sprintLock || p.sprintSnareUntil > m.worldTick,
         loadout: p.loadout,
         skillCosts: p.kit.skills.map(s => s.staminaCost) as [number, number, number],
         ultStaminaCost: p.kit.ult.staminaCost,
         upgradeTokens: p.upgradeTokens,
         skillLevels: [...p.skillLevels],
-        canDodgeCancel: canDodgeCancel(p),
+        canDodgeCancel: !activeStatus(p.statuses, 'frozen', m.worldTick) && canDodgeCancel(p),
+        statuses: p.alive ? statusSnapshots(p.statuses, m.worldTick, p.slowT, p.slowMul) : undefined,
         braced: p.braceUntil > m.worldTick,
         hitstun: p.hitstun,
         invuln: p.invuln,
@@ -2276,6 +2474,8 @@ function buildSnapshot(m: MatchState, eventsStart: number): Snapshot {
         skill: p.act ? p.act.skillId : '',
         lead: p.lead,
         alive: p.alive,
+        spawnTick: p.spawnTick,
+        respawnIn: !p.alive && p.lives > 0 ? Math.max(0, p.respawnT) / TICK_RATE : undefined,
         falling: p.falling,
         score: p.score,
         comboMax: p.comboMax,
@@ -2289,6 +2489,7 @@ function buildSnapshot(m: MatchState, eventsStart: number): Snapshot {
       mechanic: z.mechanic, impactIn: z.pulseAt !== undefined ? Math.max(0, z.pulseAt - z.t) / TICK_RATE : undefined })),
     boosts: m.boosts.map((b) => ({ id: b.id, x: b.x, z: b.z, active: b.active })),
     upgradePickups: m.upgradePickups.map(chip => ({ ...chip })),
+    world: snapshotArena(m.world,m.worldTick),
     events: m.events.slice(eventsStart),
     winner: m.winner,
     arenaR: m.arenaR,

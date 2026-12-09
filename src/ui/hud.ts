@@ -68,6 +68,8 @@ export class Hud {
   private bannerEl: HTMLDivElement;
   private bannerTimer = 0;
   private countEl: HTMLDivElement;
+  private respawnEl: HTMLDivElement;
+  private respawnSeconds: HTMLSpanElement;
   private flashEl: HTMLDivElement;
   private cineEl: HTMLDivElement;
   private cineName: HTMLDivElement;
@@ -100,6 +102,7 @@ export class Hud {
       <div class="combo-pop"><span class="cnum">0</span><em>HITS</em></div>
       <div class="banner"><div class="b-main"></div><div class="b-sub"></div></div>
       <div class="countdown"></div>
+      <div class="respawn-countdown" role="status" hidden><strong>准备复活</strong><span aria-hidden="true"></span></div>
       <div class="screen-flash"></div>
       <div class="cine">
         <div class="cine-bar top"></div>
@@ -121,6 +124,8 @@ export class Hud {
     this.comboVal = this.root.querySelector('.cnum')!;
     this.bannerEl = this.root.querySelector('.banner')!;
     this.countEl = this.root.querySelector('.countdown')!;
+    this.respawnEl = this.root.querySelector('.respawn-countdown')!;
+    this.respawnSeconds = this.respawnEl.querySelector('span')!;
     this.flashEl = this.root.querySelector('.screen-flash')!;
     this.cineEl = this.root.querySelector('.cine')!;
     this.cineName = this.root.querySelector('.cine-name')!;
@@ -218,6 +223,13 @@ export class Hud {
   }
 
   update(snap: Snapshot, localId: string) {
+    const local = snap.players.find(p => p.id === localId);
+    const waiting = snap.phase === 'fight' && local?.alive === false && local.lives > 0;
+    if (this.respawnEl.hidden === waiting) this.respawnEl.hidden = !waiting;
+    if (waiting) {
+      const text = local.respawnIn === undefined ? '' : (Math.ceil(local.respawnIn * 10) / 10).toFixed(1) + ' 秒';
+      if (this.respawnSeconds.textContent !== text) this.respawnSeconds.textContent = text;
+    }
     for (const p of snap.players) {
       const card = this.cards.get(p.id);
       if (!card) continue;

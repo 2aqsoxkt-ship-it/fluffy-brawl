@@ -22,14 +22,16 @@ const wall = (id: string, ax: number, az: number, bx: number, bz: number, r = 0.
 const marker = (id: string, x: number, z: number, r: number): StageMarker => ({ id, x, z, r });
 const pad = (id: string, x: number, z: number) => marker(id, x, z, 1.25);
 const boost = (id: string, x: number, z: number) => marker(id, x, z, 1);
-const standardSpawns = { duel: nodes( [6.2, 0], [-6.2, 0]), trio: nodes([-6.8, 0], [3.4, -5.85], [3.4, 5.85]) };
+const apron = (scale: number, ...points: [number, number][]) =>
+  nodes(...points.map(([x,z]): [number,number] => [+(x*scale).toFixed(2), +(z*scale).toFixed(2)]));
+const standardSpawns = { duel: nodes([7.0, 0], [-7.0, 0]), trio: nodes([-7.65, 0], [3.82, -6.6], [3.82, 6.6]) };
 
 export const STAGES: Record<StageId, StageDefinition> = {
   harbor: {
     id: 'harbor',
     name: '潮汐货运港',
     subtitle: 'TIDAL FREIGHT YARD',
-    boundary: nodes([-10.5,-9], [10.5,-9], [13.3,-5.7], [13.3,5.7], [10.5,9], [-10.5,9], [-13.3,5.7], [-13.3,-5.7]),
+    boundary: apron(1.18, [-10.5,-9], [10.5,-9], [13.3,-5.7], [13.3,5.7], [10.5,9], [-10.5,9], [-13.3,5.7], [-13.3,-5.7]),
     barriers: [wall('cargo_n',-3.4,-2.65,3.4,-2.65), wall('cargo_s',-3.4,2.65,3.4,2.65)],
     pads: [pad('pad_a',-8,-4.5), pad('pad_b',8,4.5), pad('pad_c',-5.2,6.6)],
     boosts: [boost('boost_n',0,-6.1), boost('boost_s',0,6.1)],
@@ -39,17 +41,17 @@ export const STAGES: Record<StageId, StageDefinition> = {
     id: 'rail',
     name: '山谷车站',
     subtitle: 'VALLEY TERMINAL',
-    boundary: nodes([-8.2,-10.0],[8.2,-10.0],[13,-5.4],[13,5.4],[8.2,10.0],[-8.2,10.0],[-13,5.4],[-13,-5.4]),
+    boundary: apron(1.18, [-8.2,-10.0],[8.2,-10.0],[13,-5.4],[13,5.4],[8.2,10.0],[-8.2,10.0],[-13,5.4],[-13,-5.4]),
     barriers: [wall('platform_w',-4.0,-4.1,-4.0,-1.75,0.55), wall('platform_e',4.0,1.75,4.0,4.1,0.55)],
     pads: [pad('pad_a',-8,-3.8), pad('pad_b',8,3.8), pad('pad_c',0,6.1)],
     boosts: [boost('boost_n',2.7,-6.5), boost('boost_s',-2.7,6.5)],
-    spawns: { duel: nodes([5.9,-1.4],[-5.9,1.4]), trio: nodes([-6.8,0],[3.2,-6.2],[3.1,6.2]) },
+    spawns: { duel: nodes([6.75,-1.6],[-6.75,1.6]), trio: nodes([-7.65,0],[3.55,-6.85],[3.45,6.9]) },
   },
   forge: {
     id: 'forge',
     name: '熔光工坊',
     subtitle: 'EMBER FOUNDRY',
-    boundary: nodes([-7.5,-9.4],[7.5,-9.4],[11.8,-6.3],[13.0,0],[11.8,6.3],[7.5,9.4],[-7.5,9.4],[-11.8,6.3],[-13.0,0],[-11.8,-6.3]),
+    boundary: apron(1.18, [-7.5,-9.4],[7.5,-9.4],[11.8,-6.3],[13.0,0],[11.8,6.3],[7.5,9.4],[-7.5,9.4],[-11.8,6.3],[-13.0,0],[-11.8,-6.3]),
     barriers: [wall('rivet_ne',1.8,-4.0,4.0,-2.9,0.55), wall('rivet_sw',-4.0,2.9,-1.8,4.0,0.55)],
     pads: [pad('pad_a',-7.75,-3.75), pad('pad_b',7.75,3.75), pad('pad_c',0,-7.05)],
     boosts: [boost('boost_n',-4.5,-6.0), boost('boost_s',4.5,6.0)],
@@ -59,14 +61,14 @@ export const STAGES: Record<StageId, StageDefinition> = {
     id: 'canyon',
     name: '裂谷哨站',
     subtitle: 'RIFT WATCH',
-    boundary: nodes([-10.5,-11.1],[10.5,-11.1],[15.2,-6.25],[15.2,6.25],[10.5,11.1],[-10.5,11.1],[-15.2,6.25],[-15.2,-6.25]),
+    boundary: apron(1.16, [-10.5,-11.1],[10.5,-11.1],[15.2,-6.25],[15.2,6.25],[10.5,11.1],[-10.5,11.1],[-15.2,6.25],[-15.2,-6.25]),
     barriers: [
       wall('north_retaining',-5.4,-3.6,5.7,-3.6,0.37,1.35),
       wall('south_retaining',-5.7,3.6,5.4,3.6,0.37,1.35),
     ],
     pads: [],
     boosts: [],
-    spawns: { duel: nodes([-9.7,0.1],[9.7,-0.1]), trio: nodes([-9.4,-1.4],[6.5,-6.7],[5.8,6.8]) },
+    spawns: { duel: nodes([-10.25,0.1],[10.25,-0.1]), trio: nodes([-9.95,-1.45],[6.8,-7.0],[6.12,7.15]) },
   },
 };
 
@@ -376,11 +378,19 @@ export function terrainTriangles(stage: StageDefinition): readonly TerrainTriang
   const endZ = Math.max(...zs);
   const result: TerrainTriangle[] = [];
   const node = (x: number, z: number) => ({ x, y: elevationNode(stage, x, z), z });
-  const shape = edges(stage);
+  const shape = edges(stage).map(e => ({ ...e, extent: (Math.abs(e.nx) + Math.abs(e.nz)) * GRID * .5 }));
   for (let x = startX; x < endX; x += GRID) {
-    for (let z = startZ; z < endZ; z += GRID) {
+    row: for (let z = startZ; z < endZ; z += GRID) {
+      let cut = false;
+      const cx = x + GRID*.5, cz = z + GRID*.5;
+      for (const e of shape) {
+        const center = e.limit - e.nx*cx - e.nz*cz;
+        if (center < -e.extent-1e-8) continue row;
+        if (center < e.extent+1e-8) cut = true;
+      }
       const a = node(x, z), b = node(x + GRID, z), c = node(x + GRID, z + GRID), d = node(x, z + GRID);
-      result.push(...clip([a, c, b], shape), ...clip([a, d, c], shape));
+      if (cut) result.push(...clip([a, c, b], shape), ...clip([a, d, c], shape));
+      else result.push([a,c,b], [a,d,c]);
     }
   }
   return result;

@@ -35,6 +35,7 @@ const MIME: Record<string, string> = {
   '.css': 'text/css; charset=utf-8',
   '.json': 'application/json; charset=utf-8',
   '.glb': 'model/gltf-binary',
+  '.mp4': 'video/mp4',
   '.png': 'image/png',
   '.jpg': 'image/jpeg',
   '.svg': 'image/svg+xml',
@@ -70,6 +71,17 @@ function gzipped(file: string, cacheable: boolean): Promise<Buffer> {
   return pending;
 }
 
+function clipByteRange(value: string, bytes: number): { start: number; end: number } | null {
+  const spec = /^bytes=(\d*)-(\d*)$/i.exec(value.trim());
+  if (!spec || (!spec[1] && !spec[2]) || bytes <= 0) return null;
+  const first = spec[1] ? Number(spec[1]) : null;
+  const last = spec[2] ? Number(spec[2]) : null;
+  if ((first !== null && !Number.isSafeInteger(first)) || (last !== null && !Number.isSafeInteger(last))) return null;
+  if (first === null) return last ? { start: Math.max(0, bytes - last), end: bytes - 1 } : null;
+  const end = Math.min(last ?? bytes - 1, bytes - 1);
+  return first <= end ? { start: first, end } : null;
+}
+
 const http = createServer(async (req, res) => {
   const url = new URL(req.url || '/', `http://${req.headers.host}`);
   if (url.pathname === '/health') {
@@ -99,6 +111,41 @@ const http = createServer(async (req, res) => {
   }
   try {
     const ext = extname(file);
+    if (ext === '.mp4') {
+      const base = {
+        'content-type': MIME[ext],
+        'cache-control': 'public, max-age=86400',
+        'accept-ranges': 'bytes',
+      };
+      if (req.method === 'HEAD') {
+        res.writeHead(200, { ...base, 'content-length': (await stat(file)).size });
+        res.end();
+        return;
+      }
+      if (req.method !== 'GET') {
+        res.writeHead(405, { allow: 'GET, HEAD' });
+        res.end();
+        return;
+      }
+      // Safari and some WeChat webviews probe bytes 0-1 before assigning the
+      // native inline player. MP4 data is never gzipped or routed to the SPA.
+      const body = await readFile(file);
+      if (req.headers.range !== undefined && /^bytes=/i.test(req.headers.range.trim())) {
+        const range = clipByteRange(req.headers.range, body.length);
+        if (!range) {
+          res.writeHead(416, { ...base, 'content-range': `bytes */${body.length}`, 'content-length': 0 });
+          res.end();
+          return;
+        }
+        const { start, end } = range;
+        res.writeHead(206, { ...base, 'content-range': `bytes ${start}-${end}/${body.length}`, 'content-length': end - start + 1 });
+        res.end(body.subarray(start, end + 1));
+        return;
+      }
+      res.writeHead(200, { ...base, 'content-length': body.length });
+      res.end(body);
+      return;
+    }
     const canGzip = COMPRESSIBLE.has(ext) && acceptsGzip(String(req.headers['accept-encoding'] ?? ''));
     const cacheable = !file.endsWith('index.html');
     const body = canGzip ? await gzipped(file, cacheable) : await readFile(file);
@@ -233,9 +280,8 @@ wss.on('connection', (ws: WebSocket) => {
           const start = restoredRoom.matchStart();
           if (start) {
             send(ws, { t: 'matchStart', start });
-            if (restoredRoom.lastSnapshot) {
-              send(ws, { t: 'snap', snap: restoredRoom.lastSnapshot, serverTime: Date.now() });
-            }
+            const snap=restoredRoom.snapshotFor(restored.id);
+            if (snap) send(ws, { t:'snap',snap,serverTime:Date.now() });
           }
         } else {
           send(ws, { t: 'welcome', id: restored.id, token, name: restored.name });

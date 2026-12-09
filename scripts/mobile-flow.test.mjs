@@ -28,6 +28,10 @@ async function loadTs(file, globals = {}, modules = {}) {
   return mod.namespace;
 }
 
+const castReadiness = await loadTs('../src/game/cast-readiness.ts', {}, {
+  '../shared/constants.js': { ULT_COST: 100 },
+});
+
 async function mockAssets() {
   const attempts = [];
   const timers = new Map();
@@ -72,6 +76,7 @@ async function mockAssets() {
 test('overdrag remains saturated and short button presses retain their own direction and aim', async () => {
   const { TouchInput, stickVector } = await loadTs('../src/game/input.ts', {}, {
     three: THREE,
+    './cast-readiness.js': castReadiness,
     '../shared/utility.js': { getUtility },
     '../shared/characters.js': { getChar: () => null },
     '../shared/loadouts.js': { DEFAULT_SKILL_LOADOUT: ['base', 'base', 'base'], resolveLoadout: () => null },
@@ -553,6 +558,7 @@ async function mockLocalPractice(step = () => ({ phase: 'fight' })) {
       createMatch: (players, _seed, _stage, rules) => ({ players, rules, seed: 1, arenaR: 12 }),
       setPlayerInput: (_match, id, frame) => botFrames.push({ id, frame }),
       stepMatch: step,
+      snapshotForArenaViewer: (_match, snap) => snap,
       upgradePlayerSkill: () => false,
     },
     '../shared/stages.js': { DEFAULT_STAGE: { id: 'harbor' } },
@@ -650,6 +656,7 @@ test('an ended offline three-player match replays with the same map, fighter, lo
 test('drag aiming hits the actual crest and valley even outside the old height bracket', async () => {
   const { TouchInput } = await loadTs('../src/game/input.ts', {}, {
     three: THREE,
+    './cast-readiness.js': castReadiness,
     '../shared/utility.js': { getUtility },
     '../shared/characters.js': { getChar: () => null },
     '../shared/loadouts.js': { DEFAULT_SKILL_LOADOUT: ['base', 'base', 'base'], resolveLoadout: () => null },
@@ -696,6 +703,7 @@ test('releasing held controls drops queued skills, cancels hold timers and frees
   const cancelled = [];
   const { TouchInput } = await loadTs('../src/game/input.ts', { clearTimeout: id => cancelled.push(id) }, {
     three: THREE,
+    './cast-readiness.js': castReadiness,
     '../shared/utility.js': { getUtility },
     '../shared/characters.js': { getChar: () => null },
     '../shared/loadouts.js': { DEFAULT_SKILL_LOADOUT: ['base', 'base', 'base'], resolveLoadout: () => null },

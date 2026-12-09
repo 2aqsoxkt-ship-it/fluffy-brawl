@@ -162,6 +162,12 @@ export class FighterView {
     this.flash = Math.max(this.flash, strength);
   }
 
+  resetLifePose() {
+    this.motionState = '';
+    this.stride = { phase: 0, speed: 0 };
+    this.flash = this.swapPulse = 0;
+  }
+
   update(snap: ViewSnap, dt: number, now: number) {
     this.syncModels();
     const act = snap;

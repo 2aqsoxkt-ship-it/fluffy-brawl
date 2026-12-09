@@ -50,7 +50,22 @@ export class BotBrain {
     if (this.timer > 0) this.timer -= 1;
 
     const foe = nearestEnemy(m, p, 40);
-    if (!foe) return blank;
+    if (!foe) {
+      if (!m.world.enabled) return blank;
+      // Search last seen area and then a new waypoint; never read a hidden opponent's coordinates.
+      let aim = this.aim;
+      if (!aim || Math.hypot(aim.x-p.pos.x,aim.z-p.pos.z)<1.6) {
+        const sites = m.world.layout.healing;
+        const i = (Math.floor(m.worldTick / 60) + p.spawnIndex) % (sites.length+1);
+        aim = sites[i] ?? { x: 0, z: 0 };
+        this.aim = aim;
+      }
+      const via = stageBarrierWaypoint(m.stage,p.pos.x,p.pos.z,aim.x,aim.z,getChar(p.charId).radius) ?? aim;
+      const dx = via.x-p.pos.x, dz = via.z-p.pos.z;
+      const d = Math.hypot(dx,dz) || 1;
+      return { ...blank, mx:dx/d, mz:dz/d };
+    }
+    this.aim = { x:foe.pos.x,z:foe.pos.z };
     const dx = foe.pos.x - p.pos.x;
     const dz = foe.pos.z - p.pos.z;
     const d = Math.hypot(dx, dz) || 1;

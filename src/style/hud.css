@@ -305,6 +305,27 @@
   margin-top: 2px;
 }
 
+.respawn-countdown {
+  position: absolute;
+  left: 50%;
+  bottom: max(22%, calc(48px + var(--safe-b)));
+  transform: translateX(-50%);
+  display: inline-flex;
+  align-items: baseline;
+  gap: 9px;
+  padding: 7px 11px;
+  border: 1px solid #93c9e499;
+  border-radius: 10px;
+  background: #0f203bea;
+  color: #edf8ff;
+  font-size: 13px;
+  white-space: nowrap;
+  pointer-events: none;
+}
+.respawn-countdown[hidden] { display: none; }
+.respawn-countdown span { color: #b9fcff; font-variant-numeric: tabular-nums; }
+.respawn-countdown span:empty { display: none; }
+
 .countdown {
   position: absolute;
   left: 50%;
