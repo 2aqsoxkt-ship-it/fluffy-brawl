@@ -3,6 +3,7 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { clone as cloneSkinned } from 'three/addons/utils/SkeletonUtils.js';
 import { buildAutoRig } from './rig.js';
 import { humanBonesFromSkeleton } from './humanRig.js';
+import { buildTripoRig } from './tripoRig.js';
 import type { RigBones, RigKind } from './rig.js';
 
 export type ModelKey = 'cat' | 'dog' | 'office' | 'girl';
@@ -15,18 +16,26 @@ const RIG_KIND: Record<ModelKey, RigKind> = {
 };
 
 const FILES: Record<ModelKey, string> = {
-  cat: 'mobile_white_cat.glb',
-  dog: 'mobile_yellow_dog.glb',
-  office: 'mobile_office_cat.glb',
-  girl: 'mobile_street_girl_rigged.glb',
+  cat: 'rigged_white_cat.glb',
+  dog: 'rigged_yellow_dog.glb',
+  office: 'rigged_office_cat.glb',
+  girl: 'rigged_street_girl.glb',
 };
 
-/** 少女用 Blender Bone Heat 预绑的 glb（自带 22 骨 Mixamo 骨架与权重），不再程序化生成 */
+/** 全部 4 个角色均已升级为带真实骨骼与权重的预绑 .glb 模型 */
 const PRE_RIGGED: Record<ModelKey, boolean> = {
-  cat: false,
-  dog: false,
-  office: false,
+  cat: true,
+  dog: true,
+  office: true,
   girl: true,
+};
+
+/** 归一化目标视觉高度（米） */
+const TARGET_HEIGHT: Record<ModelKey, number> = {
+  cat: 0.74,
+  dog: 0.8,
+  office: 1.38,
+  girl: 1.66,
 };
 
 let gradientMap: THREE.DataTexture | null = null;
@@ -86,21 +95,32 @@ export class Assets {
           `${base}assets/models/${FILES[key]}${suffix}`,
           (gltf) => {
             try {
-              const obj = gltf.scene;
+              const raw = gltf.scene;
+              // Tripo 导出的模型默认朝向 +X，统一旋转 -90° 转为游戏标准的 +Z 朝前
+              raw.rotation.y = -Math.PI / 2;
+              const obj = new THREE.Group();
+              obj.add(raw);
               obj.updateMatrixWorld(true);
               const box = new THREE.Box3().setFromObject(obj);
               const size = new THREE.Vector3();
               box.getSize(size);
-              const center = new THREE.Vector3();
-              box.getCenter(center);
+              const targetH = TARGET_HEIGHT[key];
+              const scale = targetH / Math.max(0.1, size.y);
+              raw.scale.multiplyScalar(scale);
+              obj.updateMatrixWorld(true);
+              const box2 = new THREE.Box3().setFromObject(obj);
+              const size2 = new THREE.Vector3();
+              box2.getSize(size2);
+              const center2 = new THREE.Vector3();
+              box2.getCenter(center2);
               // 统一：脚底贴 y=0，水平居中
-              obj.position.x -= center.x;
-              obj.position.z -= center.z;
-              obj.position.y -= box.min.y;
+              raw.position.x -= center2.x;
+              raw.position.z -= center2.z;
+              raw.position.y -= box2.min.y;
               this.models.set(key, {
                 object: obj,
-                height: Math.max(0.4, size.y),
-                radius: Math.max(0.25, Math.max(size.x, size.z) * 0.5),
+                height: Math.max(0.4, size2.y),
+                radius: Math.max(0.25, Math.max(size2.x, size2.z) * 0.5),
               });
               finish(true);
             } catch {
@@ -164,10 +184,16 @@ export class Assets {
         const sm = mesh as THREE.SkinnedMesh;
         if (sm.isSkinnedMesh) {
           try {
-            const hum = humanBonesFromSkeleton(sm.skeleton);
-            rigs.push({ kind: RIG_KIND[key], root: hum.hips, torso: hum.spine1, head: hum.head, hum });
+            const tripo = buildTripoRig(sm.skeleton, clone);
+            const fallbackBone = sm.skeleton.bones[0];
+            rigs.push({ kind: RIG_KIND[key], root: tripo.root ?? fallbackBone, torso: fallbackBone, head: fallbackBone, tripo });
           } catch (err) {
-            console.warn('[assets] pre-rigged skeleton init failed:', err);
+            try {
+              const hum = humanBonesFromSkeleton(sm.skeleton);
+              rigs.push({ kind: RIG_KIND[key], root: hum.hips, torso: hum.spine1, head: hum.head, hum });
+            } catch {
+              console.warn('[assets] pre-rigged skeleton init failed:', err);
+            }
           }
         }
         return;

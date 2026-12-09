@@ -2,6 +2,8 @@ import * as THREE from 'three';
 import type { ActionKind, CharId } from '../shared/types.js';
 import { poseHumanRig } from './humanRig.js';
 import type { HumanBones } from './humanRig.js';
+import { poseTripoRig } from './tripoRig.js';
+import type { TripoRig } from './tripoRig.js';
 
 export type RigKind = 'girl' | 'quad' | 'office';
 
@@ -18,6 +20,8 @@ export interface RigBones {
   chairBase?: THREE.Bone;
   /** 少女使用 Mixamo 标准人形骨架时的完整关节表 */
   hum?: HumanBones;
+  /** Tripo 自动绑骨模型（双足/四足）的真实骨骼驱动 */
+  tripo?: TripoRig;
 }
 
 const smoothstep = (e0: number, e1: number, x: number) => {
@@ -185,6 +189,10 @@ const clamp01 = (v: number) => Math.max(0, Math.min(1, v));
 
 /** 每帧驱动真实骨骼关节：手臂挥拳、双腿迈步/飞踢、四足奔跑、摇尾巴、头部摆动、转椅底座自转 */
 export function updateRigBones(b: RigBones, a: LimbAnimInput) {
+  if (b.tripo) {
+    poseTripoRig(b.tripo, a);
+    return;
+  }
   if (b.hum) {
     poseHumanRig(b.hum, a);
     return;
