@@ -49,6 +49,18 @@
 .ric-main { flex: 1 1 190px; min-width: 0; }
 .ric-description, .ric-status { margin: 5px 0; font-size: 12px; line-height: 1.38; }
 .ric-description, .ric-scan figcaption { color: #b1c9dd; }
+.ric-wechat {
+  margin-top: 8px;
+  padding: 7px 9px;
+  border: 1px solid rgba(127, 248, 194, .36);
+  border-radius: 9px;
+  background: rgba(127, 248, 194, .09);
+  color: #e1ffef;
+  font-size: 13px;
+  line-height: 1.38;
+}
+.ric-wechat span { font-weight: 700; color: #a0ffcf; }
+.ric-wechat p { margin: 2px 0 0; }
 .ric-status { color: var(--cyan); min-height: 1.38em; }
 .ric-label textarea {
   box-sizing: border-box;

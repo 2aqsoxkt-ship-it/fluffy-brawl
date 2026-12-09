@@ -4,7 +4,8 @@ import { readFile, stat } from 'node:fs/promises';
 import { extname, join, normalize, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
-import { gzipSync } from 'node:zlib';
+import { gzip } from 'node:zlib';
+import { promisify } from 'node:util';
 import { WebSocketServer } from 'ws';
 import type { WebSocket } from 'ws';
 import { Room, manager, send } from './rooms.js';
@@ -40,9 +41,33 @@ const MIME: Record<string, string> = {
   '.ico': 'image/x-icon',
 };
 
-const gzipCache = new Map<string, Buffer>();
-// 仅对文本资源启用 Gzip；二进制 .glb 本身内含 JPEG 压缩贴图，直接原样返回避免移动端代理/GLTFLoader 异常
-const COMPRESSIBLE = new Set(['.html', '.js', '.css', '.json', '.svg']);
+const encodeGzip = promisify(gzip);
+const gzipCache = new Map<string, Promise<Buffer>>();
+const COMPRESSIBLE = new Set(['.html', '.js', '.css', '.json', '.svg', '.glb']);
+
+function acceptsGzip(value: string): boolean {
+  let explicit: boolean | undefined;
+  let wildcard = false;
+  for (const part of value.toLowerCase().split(',')) {
+    const [token, ...params] = part.trim().split(';');
+    const quality = params.find(p => p.trim().startsWith('q='))?.trim().slice(2);
+    const enabled = quality === undefined || Number(quality) > 0;
+    if (token.trim() === 'gzip') explicit = enabled;
+    if (token.trim() === '*') wildcard = enabled;
+  }
+  return explicit ?? wildcard;
+}
+
+function gzipped(file: string, cacheable: boolean): Promise<Buffer> {
+  const cached = gzipCache.get(file);
+  if (cached) return cached;
+  const pending = readFile(file).then(bytes => encodeGzip(bytes, { level: 5 }));
+  if (cacheable) {
+    gzipCache.set(file, pending);
+    void pending.catch(() => gzipCache.delete(file));
+  }
+  return pending;
+}
 
 const http = createServer(async (req, res) => {
   const url = new URL(req.url || '/', `http://${req.headers.host}`);
@@ -63,33 +88,26 @@ const http = createServer(async (req, res) => {
     const s = await stat(file);
     if (s.isDirectory()) file = join(file, 'index.html');
   } catch {
+    // Continue to serve the SPA for navigation, never return HTML as a missing model or bundle.
+    if (extname(p) || url.pathname.startsWith('/assets/')) {
+      res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' });
+      res.end('Not found');
+      return;
+    }
     file = join(DIST, 'index.html');
   }
   try {
     const ext = extname(file);
-    const acceptGzip = /\bgzip\b/i.test(String(req.headers['accept-encoding'] || ''));
-    const canGzip = acceptGzip && COMPRESSIBLE.has(ext);
-    let body: Buffer;
-    if (canGzip) {
-      let cached = gzipCache.get(file);
-      if (!cached) {
-        const raw = await readFile(file);
-        cached = gzipSync(raw, { level: 6 });
-        if (!file.endsWith('index.html')) gzipCache.set(file, cached);
-      }
-      body = cached;
-    } else {
-      body = await readFile(file);
-    }
+    const canGzip = COMPRESSIBLE.has(ext) && acceptsGzip(String(req.headers['accept-encoding'] ?? ''));
+    const cacheable = !file.endsWith('index.html');
+    const body = canGzip ? await gzipped(file, cacheable) : await readFile(file);
     const headers: Record<string, string | number> = {
       'content-type': MIME[ext] || 'application/octet-stream',
       'content-length': body.length,
       'cache-control': file.endsWith('index.html') ? 'no-cache' : 'public, max-age=86400',
     };
-    if (canGzip) {
-      headers['content-encoding'] = 'gzip';
-      headers['vary'] = 'Accept-Encoding';
-    }
+    if (COMPRESSIBLE.has(ext)) headers['vary'] = 'Accept-Encoding';
+    if (canGzip) headers['content-encoding'] = 'gzip';
     res.writeHead(200, headers);
     res.end(body);
   } catch {

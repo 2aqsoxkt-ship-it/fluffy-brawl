@@ -111,7 +111,6 @@ export class Showcase {
     keys.forEach((k) => {
       const m = assets.instance(k, { color: ch.color, tint: 0.12, outline });
       m.scale.setScalar(scale);
-      m.visible = assets.info(k) !== null;
       g.add(m);
     });
     g.userData.charId = charId;

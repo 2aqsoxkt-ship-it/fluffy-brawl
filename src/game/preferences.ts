@@ -62,3 +62,93 @@ export function renderPreferences(mode: RenderMode, mobile: boolean, devicePixel
   const cap = mode === 'smooth' ? (mobile ? 1 : 1.15) : (mobile ? 1.25 : 1.75);
   return { pixelRatio: Math.min(dpr, cap), shadows: mode === 'auto' && !mobile };
 }
+
+type GpuContext = Pick<WebGLRenderingContext, 'getExtension' | 'getParameter' | 'RENDERER'>;
+
+export function isSoftwareWebGL(gl: GpuContext): boolean {
+  try {
+    const debug = gl.getExtension('WEBGL_debug_renderer_info');
+    const label = String(gl.getParameter(debug?.UNMASKED_RENDERER_WEBGL ?? gl.RENDERER));
+    return /swiftshader|llvmpipe|softpipe|software raster|software adapter|microsoft basic render|\bwarp\b/i.test(label);
+  } catch {
+    return false;
+  }
+}
+
+interface RenderBudgetOptions {
+  mode: RenderMode;
+  mobile: boolean;
+  software: boolean;
+  lowPower: boolean;
+  dpr: number;
+  width: number;
+  height: number;
+}
+
+const SCALE_STEPS = [1, 0.87, 0.76, 0.65, 0.55] as const;
+
+/** Adapts only the WebGL drawing buffer. CSS, input coordinates and the match clock are unchanged. */
+export class RenderBudget {
+  private options: RenderBudgetOptions | null = null;
+  private tier = 0;
+  private samples: number[] = [];
+  private sampledMs = 0;
+  private stableWindows = 0;
+
+  configure(options: RenderBudgetOptions) {
+    const old = this.options;
+    this.options = options;
+    if (!old || old.mode !== options.mode || old.mobile !== options.mobile || old.software !== options.software
+        || old.lowPower !== options.lowPower) {
+      this.tier = options.lowPower && !options.software ? 1 : 0;
+      this.resetSamples();
+    } else if (options.width !== old.width || options.height !== old.height || options.dpr !== old.dpr) {
+      this.resetSamples();
+    }
+  }
+
+  get quality() {
+    const o = this.options;
+    if (!o) return { pixelRatio: 1, shadows: false };
+    const pref = renderPreferences(o.mode, o.mobile, o.dpr);
+    const area = Math.max(1, o.width * o.height);
+    const budget = o.software ? 260_000 : o.lowPower ? 630_000 : o.mobile ? 770_000 : 1_950_000;
+    const preferred = Math.min(pref.pixelRatio, Math.sqrt(budget / area), o.software ? 0.80 : Infinity);
+    const pixelRatio = Math.min(preferred, Math.max(0.54, preferred * SCALE_STEPS[this.tier]));
+    return { pixelRatio: Number(pixelRatio.toFixed(3)), shadows: pref.shadows && !o.software && !o.lowPower && this.tier === 0 };
+  }
+
+  resetSamples() {
+    this.samples = [];
+    this.sampledMs = 0;
+    this.stableWindows = 0;
+  }
+
+  /** True only on a budget change, never on an isolated loading or GC spike. */
+  observe(frameMs: number): boolean {
+    if (!Number.isFinite(frameMs) || frameMs < 4 || frameMs > 250) return false;
+    this.samples.push(frameMs);
+    this.sampledMs += frameMs;
+    if (this.samples.length < 9 || this.sampledMs < 720) return false;
+    this.samples.sort((a, b) => a - b);
+    const p75 = this.samples[Math.floor(this.samples.length * 0.75)];
+    this.samples.length = 0;
+    this.sampledMs = 0;
+    if (p75 > 35.5) {
+      this.stableWindows = 0;
+      if (this.tier === SCALE_STEPS.length - 1) return false;
+      const before = this.quality;
+      this.tier += 1;
+      const after = this.quality;
+      return before.pixelRatio !== after.pixelRatio || before.shadows !== after.shadows;
+    }
+    if (p75 > 20) {
+      this.stableWindows = 0;
+      return false;
+    }
+    if (++this.stableWindows < 5 || this.tier === 0) return false;
+    this.stableWindows = 0;
+    this.tier -= 1;
+    return true;
+  }
+}

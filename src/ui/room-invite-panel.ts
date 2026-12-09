@@ -1,4 +1,4 @@
-import { canShareRoom, copyRoomInvite, roomInviteMessage, roomShareData, shareRoom } from '../net/invite.js';
+import { canShareRoom, codeInInvite, copyRoomInvite, isWeChatBrowser, roomInviteMessage, roomShareData, shareRoom } from '../net/invite.js';
 
 interface RoomInvitation {
   code: string;
@@ -36,11 +36,13 @@ export class RoomInvitePanel {
     this.close(false);
     const { code, url, scope } = invite;
     const message = roomInviteMessage(url, code, scope);
-    const nativeShare = url && scope === 'public' ? roomShareData(url, code) : null;
+    const weChat = isWeChatBrowser(navigator.userAgent);
+    const weChatMenu = weChat && !!url && scope === 'public' && codeInInvite(new URLSearchParams(location.search)) === code;
+    const nativeShare = !weChat && url && scope === 'public' ? roomShareData(url, code) : null;
     const layer = document.createElement('div');
     layer.className = 'room-invite-layer';
     layer.innerHTML = `
-      <section class="room-invite-card" role="dialog" aria-modal="true" aria-labelledby="room-invite-title" aria-describedby="room-invite-description">
+      <section class="room-invite-card" role="dialog" aria-modal="true" aria-labelledby="room-invite-title" aria-describedby="${weChatMenu ? 'room-invite-wechat-steps ' : ''}room-invite-description">
         <header class="ric-head">
           <div>
             <p>毛茸茸乱斗 · 好友房</p>
@@ -51,6 +53,7 @@ export class RoomInvitePanel {
         <div class="ric-content">
           <div class="ric-main">
             <div class="ric-code"><span>房号</span><strong></strong></div>
+            ${weChatMenu ? '<div class="ric-wechat" id="room-invite-wechat-steps"><span>微信转发</span><p>点微信右上角「…」→「转发给朋友」，再选好友或群。</p></div>' : ''}
             <p id="room-invite-description" class="ric-description"></p>
             <label class="ric-label">邀请预览<textarea rows="3" readonly spellcheck="false"></textarea></label>
             <p class="ric-status" role="status" aria-live="polite"></p>
@@ -77,7 +80,9 @@ export class RoomInvitePanel {
       ? '这是本机地址，其他设备打不开。两人先打开同一个可访问的游戏地址，再输入房号。'
       : scope === 'lan'
         ? '同一 Wi-Fi 下可以发链接或当面扫码。不同网络要用双方都能访问的游戏地址。'
-        : '发到群聊，或让旁边的好友直接扫二维码。';
+        : weChatMenu
+          ? '也可以复制邀请，粘贴到微信聊天；当面可以扫码。'
+          : '复制邀请后粘贴到聊天；当面可以扫码。';
     field.value = message;
     const resetField = () => {
       field.value = message;
@@ -169,8 +174,8 @@ export class RoomInvitePanel {
       layer.querySelector('figure')!.hidden = false;
     } catch {
       if (this.layer !== layer) return;
-      const hint = layer.querySelector('#room-invite-description')!;
-      hint.textContent = '二维码未能生成，邀请链接和房号仍可使用。';
+      const status = layer.querySelector<HTMLElement>('.ric-status')!;
+      if (!status.textContent) status.textContent = '二维码未生成，仍可复制邀请。';
     }
   }
 }

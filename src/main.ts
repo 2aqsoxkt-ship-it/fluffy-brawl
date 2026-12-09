@@ -13,11 +13,11 @@ import { Sfx } from './game/sfx.js';
 import { TouchInput } from './game/input.js';
 import { Screens } from './ui/screens.js';
 import { SettingsPanel } from './ui/settings.js';
-import { defaultGamePreferences, readGamePreferences, renderPreferences, saveGamePreferences } from './game/preferences.js';
+import { defaultGamePreferences, isSoftwareWebGL, readGamePreferences, RenderBudget, saveGamePreferences } from './game/preferences.js';
 import type { GamePreferences } from './game/preferences.js';
 import { LocalSession, NetSession } from './net/session.js';
 import type { PracticeBotMode } from './net/session.js';
-import { codeInInvite, inviteScope, roomInviteUrl } from './net/invite.js';
+import { codeInInvite, inviteScope, roomInviteUrl, syncRoomShareUrl } from './net/invite.js';
 import type { SessionLike } from './shared/protocol.js';
 import type { CharId, MatchStartMsg, PlayerBrief, RoomStateMsg, Snapshot } from './shared/types.js';
 import { getChar } from './shared/characters.js';
@@ -74,6 +74,13 @@ class App {
   private roomRequest: { kind: 'join' | 'create'; code?: string; timer: number } | null = null;
   private room: RoomStateMsg | null = null;
   private last = performance.now();
+  private renderBudget = new RenderBudget();
+  private softwareWebGL = false;
+  private lowPowerGpuHint = false;
+  private renderWidth = 1;
+  private renderHeight = 1;
+  private lastLobbyDraw = -Infinity;
+  private renderedBattle: Battle | null = null;
   private booted = false;
   private netId: string | null = null;
   private resultShown = false;
@@ -81,13 +88,17 @@ class App {
   constructor() {
     const canvas = $('#gl') as unknown as HTMLCanvasElement;
     const isMobile = /Mobi|Android|iPhone|iPad/i.test(navigator.userAgent) || window.matchMedia('(pointer: coarse)').matches;
+    const memory = (navigator as Navigator & { deviceMemory?: number }).deviceMemory;
+    this.lowPowerGpuHint = (navigator.hardwareConcurrency > 0 && navigator.hardwareConcurrency <= 4)
+      || (typeof memory === 'number' && memory > 0 && memory <= 3);
     this.renderer = new THREE.WebGLRenderer({
       canvas,
-      antialias: !isMobile && window.devicePixelRatio < 2,
+      antialias: !isMobile && !this.lowPowerGpuHint && this.preferences.renderMode === 'auto' && window.devicePixelRatio < 2,
       powerPreference: 'high-performance',
       alpha: false,
       stencil: false,
     });
+    this.softwareWebGL = isSoftwareWebGL(this.renderer.getContext());
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.06;
@@ -122,6 +133,8 @@ class App {
     window.addEventListener('orientationchange', () => setTimeout(() => this.onResize(), 250));
     document.addEventListener('visibilitychange', () => {
       this.last = performance.now();
+      this.lastLobbyDraw = -Infinity;
+      this.renderBudget.resetSamples();
     });
     window.addEventListener('pointerdown', () => this.sfx.unlock(), { once: true });
     window.addEventListener('keydown', () => this.sfx.unlock(), { once: true });
@@ -153,8 +166,9 @@ class App {
     this.booted = true;
     window.setTimeout(() => { $('#boot').style.display = 'none'; }, 500);
     // 大厅与选角色不等待 GLB；收到模型后在下一帧换入骨骼模型。
-    void assets.loadAll().then(() => {
-      if (assets.models.size < assets.total) this.screens.toast('部分角色模型未加载，仍可游玩；刷新可重试');
+    const featured = this.charId === 'duo' ? ['cat', 'dog'] as const : this.charId === 'office' ? ['office'] as const : ['girl'] as const;
+    void assets.loadAll(undefined, featured).then(() => {
+      if (assets.models.size < assets.total) this.screens.toast('部分角色先用轻量外观，刷新可重试高清模型');
     }).catch(err => {
       console.error('[models]', err);
       this.screens.toast('角色模型未加载，仍可游玩；刷新可重试');
@@ -216,6 +230,7 @@ class App {
     });
     s.on('left', () => {
       this.room = null;
+      syncRoomShareUrl(null);
       this.screens.hideRoom();
     });
   }
@@ -338,7 +353,10 @@ class App {
         this.sfx.ui();
       },
       onConfirm: () => this.confirmSelect(),
-      onBack: () => this.showLobby(),
+      onBack: () => {
+        syncRoomShareUrl(null);
+        this.showLobby();
+      },
       onRotate: (dx) => this.showcase.rotate(dx),
     });
   }
@@ -420,6 +438,7 @@ class App {
       }
       if (!document.querySelector('.screen.select')) this.openSelect(this.mode === 'join' ? 'join' : 'friend');
       this.room = room;
+      syncRoomShareUrl(room.code);
       this.screens.showRoom(room, {
         inviteUrl: roomInviteUrl(location.href, room.code),
         inviteScope: inviteScope(location.href),
@@ -457,6 +476,7 @@ class App {
         onLeave: () => {
           this.net.leave();
           this.room = null;
+          syncRoomShareUrl(null);
           this.screens.hideRoom();
           this.showLobby();
         },
@@ -467,6 +487,7 @@ class App {
   }
 
   private startBattle(start: MatchStartMsg, session: SessionLike) {
+    if (session instanceof NetSession) syncRoomShareUrl(null);
     const stage = getStage(start.stageId);
     const localId = session.id ?? start.players.find((p) => !p.bot)?.id ?? 'local';
     if (this.battle && this.session === session && this.battle.localId === localId && this.battle.stage.id === stage.id
@@ -600,25 +621,47 @@ class App {
     root.setProperty('--vw', `${w / 100}px`);
     root.setProperty('--vh', `${h / 100}px`);
     const isMobile = /Mobi|Android|iPhone|iPad/i.test(navigator.userAgent) || window.matchMedia('(pointer: coarse)').matches;
-    const render = renderPreferences(this.preferences.renderMode, isMobile, window.devicePixelRatio);
-    this.renderer.setPixelRatio(render.pixelRatio);
-    this.renderer.shadowMap.enabled = render.shadows;
-    this.renderer.setSize(w, h, false);
+    this.renderWidth = w;
+    this.renderHeight = h;
+    this.renderBudget.configure({ mode: this.preferences.renderMode, mobile: isMobile, dpr: window.devicePixelRatio,
+      software: this.softwareWebGL, lowPower: this.lowPowerGpuHint, width: w, height: h });
+    this.applyRenderBudget();
+    this.lastLobbyDraw = -Infinity;
     this.showcase.resize(w, h);
     this.battle?.resize(w, h);
   }
 
+  private applyRenderBudget() {
+    const { pixelRatio, shadows } = this.renderBudget.quality;
+    const gl = this.renderer.domElement;
+    const w = this.renderWidth, h = this.renderHeight;
+    if (this.renderer.getPixelRatio() !== pixelRatio || gl.width !== Math.floor(w * pixelRatio) || gl.height !== Math.floor(h * pixelRatio)) {
+      this.renderer.setDrawingBufferSize(w, h, pixelRatio);
+    }
+    if (this.renderer.shadowMap.enabled !== shadows) this.renderer.shadowMap.enabled = shadows;
+  }
+
   private frame(now: number) {
     requestAnimationFrame((t) => this.frame(t));
-    const dt = Math.min(0.05, Math.max(0, (now - this.last) / 1000));
+    const frameMs = Math.max(0, now - this.last);
+    const dt = Math.min(0.05, frameMs / 1000);
     this.last = now;
     if (document.hidden || !this.booted) return;
+    if (this.battle !== this.renderedBattle) {
+      this.renderedBattle = this.battle;
+      this.renderBudget.resetSamples();
+      this.lastLobbyDraw = -Infinity;
+    }
     if (this.battle) {
+      if (!this.battle.hasEnded && this.renderBudget.observe(frameMs)) this.applyRenderBudget();
       this.battle.update(dt, now / 1000);
       this.renderer.render(this.battle.scene, this.battle.camera);
     } else {
+      const lobbyMs = now - this.lastLobbyDraw;
+      if (lobbyMs < (1000 / 30) - 1) return;
+      this.lastLobbyDraw = now;
       this.showcase.refreshAssets();
-      this.showcase.update(dt, now / 1000);
+      this.showcase.update(Math.min(0.075, lobbyMs / 1000), now / 1000);
       this.renderer.render(this.showcase.scene, this.showcase.camera);
     }
   }

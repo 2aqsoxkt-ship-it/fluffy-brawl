@@ -8,6 +8,50 @@ export function codeInInvite(params: URLSearchParams) {
   return codes.length === 1 ? normalizeRoomCode(codes[0]) : null;
 }
 
+/** Carry the current room in the page URL for WebViews that share the current page. */
+export function roomPageUrl(page: string, code: string | null): string | null {
+  if (code !== null && !/^\d{4}$/.test(code)) return null;
+  let url: URL;
+  try { url = new URL(page); } catch { return null; }
+  if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) return null;
+  const codes = url.searchParams.getAll('room');
+  if ((code === null && codes.length === 0) || (codes.length === 1 && codes[0] === code)) return page;
+  // Re-encoding all searchParams would also change unrelated query values and spacing.
+  const keep = url.search.slice(1).split('&').filter(pair => {
+    if (!pair) return false;
+    try { return decodeURIComponent(pair.split('=', 1)[0]) !== 'room'; } catch { return true; }
+  });
+  if (code !== null) keep.push(`room=${code}`);
+  url.search = keep.join('&');
+  return url.href;
+}
+
+interface RoomPage {
+  location: Pick<Location, 'href'>;
+  history: Pick<History, 'state' | 'replaceState'>;
+}
+
+/** Only call with an authoritative current room, or null when leaving it. */
+export function syncRoomShareUrl(
+  code: string | null,
+  page: RoomPage | undefined = typeof window === 'undefined' ? undefined : window,
+): boolean {
+  if (!page) return false;
+  try {
+    const current = page.location.href;
+    const next = roomPageUrl(current, code);
+    if (!next) return false;
+    if (next !== current) page.history.replaceState(page.history.state, '', next);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function isWeChatBrowser(userAgent: string) {
+  return /\bMicroMessenger(?:\/|\s|$)/i.test(userAgent);
+}
+
 export type JoinEntry = { code: string } | { error: 'invalid' | 'other-server' };
 const inviteGreeting = '来《毛茸茸乱斗》打一局！';
 const directRoomCard = /^来《毛茸茸乱斗》打一局！\s*房号[:：]\s*([0-9０-９]{4})[。\s]*请先打开同一个游戏地址。?$/;

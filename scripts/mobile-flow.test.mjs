@@ -31,12 +31,28 @@ async function mockAssets() {
   const timers = new Map();
   let timer = 0;
   class Loader {
-    constructor(manager) { this.manager = manager; }
-    load(url, success, progress, error) {
-      attempts.push({ url, success, progress, error, timer, manager: this.manager });
-    }
+    register() { return this; }
+    async parseAsync(bytes) { return bytes.fixture; }
   }
+  const standby = await loadTs('../src/game/model-standby.ts', {}, { three: THREE });
   const { Assets, disposeModelInstance } = await loadTs('../src/game/assets.ts', {
+    AbortController,
+    console: { warn() {} },
+    fetch: (url, options) => new Promise((resolve, reject) => {
+      attempts.push({
+        url, options, timer,
+        success: (fixture) => {
+          const bytes = new ArrayBuffer(20), h = new DataView(bytes);
+          h.setUint32(0, 0x46546c67, true);
+          h.setUint32(4, 2, true);
+          h.setUint32(8, 20, true);
+          bytes.fixture = fixture;
+          resolve({ ok: true, arrayBuffer: async () => bytes });
+        },
+        wrong: () => resolve({ ok: true, arrayBuffer: async () => new ArrayBuffer(40) }),
+        error: () => reject(new Error('network')),
+      });
+    }),
     window: { setTimeout: (fn) => { timers.set(++timer, fn); return timer; } },
     clearTimeout: (id) => timers.delete(id),
   }, {
@@ -46,6 +62,7 @@ async function mockAssets() {
     './rig.js': { buildAutoRig: () => {} },
     './humanRig.js': { humanBonesFromSkeleton: () => {} },
     './tripoRig.js': { buildTripoRig: () => {} },
+    './model-standby.js': standby,
   });
   return { assets: new Assets(), disposeModelInstance, attempts, timers };
 }
@@ -210,47 +227,56 @@ function model(name) {
   return { scene };
 }
 
-test('timed-out GLB cannot replace the retry or move progress backwards', async () => {
+const settle = () => new Promise(resolve => setImmediate(resolve));
+
+test('timed-out GLB is aborted and cannot replace a successful reload', async () => {
   const { assets, attempts, timers } = await mockAssets();
   const samples = [];
-  const loaded = assets.loadAll((p) => samples.push(p));
+  const done = assets.loadAll(p => samples.push(p), ['cat']);
+  assert.equal(assets.loadAll(), done, 'duplicate preload must reuse the current downloads');
   assert.equal(attempts.length, 4);
-  const [old, ...otherModels] = attempts;
-  for (const other of otherModels) other.success(model(other.url));
-
-  old.progress({ loaded: 80, total: 100 });
-  const signal = old.manager?.abortController.signal;
+  const [old, ...others] = attempts;
+  assert.equal(old.options.priority, 'high');
+  assert.equal(others[0].options.priority, 'low');
+  for (const entry of others) entry.success(model(entry.url));
   timers.get(old.timer)();
+  await settle();
   const retry = attempts.at(-1);
-  assert.match(retry.url, /\?r=1$/);
-  retry.progress({ loaded: 5, total: 100 });
+  assert.match(retry.url, /[&?]r=1$/);
+  assert.equal(retry.options.cache, 'reload');
+  assert.equal(old.options.signal.aborted, true);
   retry.success(model('retry'));
-  await loaded;
-
-  const afterRetry = samples.length;
-  old.progress({ loaded: 90, total: 100 });
+  await done;
   old.success(model('stale'));
+  await settle();
   assert.equal(assets.info('cat').object.children[0].name, 'retry');
-  assert.equal(samples.length, afterRetry);
   assert.ok(samples.every((p, i) => i === 0 || p >= samples[i - 1]));
   assert.equal(samples.at(-1), 1);
   assert.equal(assets.loaded, 4);
-  assert.equal(signal?.aborted, true);
+  assert.equal(timers.size, 0);
 });
 
-test('repeated GLB failures finish without inserting a model', async () => {
+test('an HTML response or network failure keeps a distinct lightweight actor instead of a blank view', async () => {
   const { assets, attempts, timers } = await mockAssets();
-  const loaded = assets.loadAll();
-  const [first, ...otherModels] = attempts;
-  for (const other of otherModels) other.success(model(other.url));
-  first.error();
+  const done = assets.loadAll();
+  const [first, ...others] = attempts;
+  for (const entry of others) entry.success(model(entry.url));
+  first.wrong();
+  await settle();
   attempts.at(-1).error();
-  attempts.at(-1).error();
-  await loaded;
-  assert.equal(attempts.length, 6);
+  await done;
+  assert.equal(attempts.length, 5);
   assert.equal(timers.size, 0);
   assert.equal(assets.info('cat'), null);
+  const fallback = assets.instance('cat');
+  assert.equal(fallback.userData.standby, true);
+  assert.ok(fallback.children[0].isInstancedMesh && fallback.children[0].count > 5);
   assert.equal(assets.loaded, 4);
+  const next = assets.loadAll();
+  assert.equal(attempts.length, 6);
+  attempts.at(-1).success(model('recovered'));
+  await next;
+  assert.equal(assets.info('cat').object.children[0].name, 'recovered');
 });
 
 test('room URL keeps the reachable host and strips debug options', async () => {

@@ -4,6 +4,7 @@ import { clone as cloneSkinned } from 'three/addons/utils/SkeletonUtils.js';
 import { buildAutoRig } from './rig.js';
 import { humanBonesFromSkeleton } from './humanRig.js';
 import { buildTripoRig } from './tripoRig.js';
+import { createStandbyModel } from './model-standby.js';
 import type { RigBones, RigKind } from './rig.js';
 
 export type ModelKey = 'cat' | 'dog' | 'office' | 'girl';
@@ -62,87 +63,79 @@ export class Assets {
   loaded = 0;
   total = 4;
 
-  async loadAll(onProgress?: (p: number) => void): Promise<void> {
+  private preload: Promise<void> | null = null;
+
+  loadAll(onProgress?: (p: number) => void, preferred: readonly ModelKey[] = ['cat', 'dog']): Promise<void> {
+    if (this.preload) return this.preload;
     const base = import.meta.env.BASE_URL || '/';
     const keys = Object.keys(FILES) as ModelKey[];
-    const prog = new Map<ModelKey, number>(keys.map((k) => [k, 0]));
-    const report = () => {
-      let sum = 0;
-      for (const v of prog.values()) sum += v;
-      onProgress?.(sum / keys.length);
-    };
+    this.loaded = this.models.size;
+    const jobs = keys.filter(key => !this.models.has(key)).map(async key => {
+      let lastError: unknown;
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        try {
+          const address = base + 'assets/models/' + FILES[key] + '?v=111' + (attempt ? '&r=1' : '');
+          const info = await this.fetchModel(key, address, preferred.includes(key), attempt);
+          this.models.set(key, info);
+          break;
+        } catch (error) { lastError = error; }
+      }
+      if (!this.models.has(key)) console.warn('[models] ' + key + ' unavailable; using lightweight model', lastError);
+      this.loaded += 1;
+      onProgress?.(this.loaded / keys.length);
+    });
+    const preload = Promise.all(jobs).then(() => undefined).finally(() => { this.preload = null; });
+    this.preload = preload;
+    return preload;
+  }
 
-    const loadOne = (key: ModelKey, attempt = 0): Promise<void> =>
-      new Promise<void>((resolve) => {
-        // 每次尝试单独取消，避免一个模型超时影响其他模型。
-        const manager = new THREE.LoadingManager();
-        const loader = new GLTFLoader(manager);
-        let settled = false;
-        const finish = (ok: boolean) => {
-          if (settled) return;
-          settled = true;
-          clearTimeout(timer);
-          if (!ok) manager.abort();
-          if (!ok && attempt < 2) {
-            loadOne(key, attempt + 1).then(resolve);
-            return;
-          }
-          prog.set(key, 1);
-          this.loaded = Math.min(this.total, this.loaded + 1);
-          report();
-          resolve();
-        };
-        const timer = window.setTimeout(() => finish(false), 45000);
-        const suffix = attempt > 0 ? `?r=${attempt}` : '';
-        loader.load(
-          `${base}assets/models/${FILES[key]}${suffix}`,
-          (gltf) => {
-            if (settled) return;
-            try {
-              const raw = gltf.scene;
-              // Tripo 导出的模型默认朝向 +X，统一旋转 -90° 转为游戏标准的 +Z 朝前
-              raw.rotation.y = -Math.PI / 2;
-              const obj = new THREE.Group();
-              obj.add(raw);
-              obj.updateMatrixWorld(true);
-              const box = new THREE.Box3().setFromObject(obj);
-              const size = new THREE.Vector3();
-              box.getSize(size);
-              const targetH = TARGET_HEIGHT[key];
-              const scale = targetH / Math.max(0.1, size.y);
-              raw.scale.multiplyScalar(scale);
-              obj.updateMatrixWorld(true);
-              const box2 = new THREE.Box3().setFromObject(obj);
-              const size2 = new THREE.Vector3();
-              box2.getSize(size2);
-              const center2 = new THREE.Vector3();
-              box2.getCenter(center2);
-              // 统一：脚底贴 y=0，水平居中
-              raw.position.x -= center2.x;
-              raw.position.z -= center2.z;
-              raw.position.y -= box2.min.y;
-              this.models.set(key, {
-                object: obj,
-                height: Math.max(0.4, size2.y),
-                radius: Math.max(0.25, Math.max(size2.x, size2.z) * 0.5),
-              });
-              finish(true);
-            } catch {
-              finish(false);
-            }
-          },
-          (ev) => {
-            if (settled || ev.total <= 0) return;
-            const next = Math.min(0.95, ev.loaded / ev.total);
-            if (next <= (prog.get(key) ?? 0)) return;
-            prog.set(key, next);
-            report();
-          },
-          () => finish(false),
-        );
-      });
-
-    await Promise.all(keys.map((key) => loadOne(key)));
+  private async fetchModel(key: ModelKey, url: string, preferred: boolean, attempt: number): Promise<ModelInfo> {
+    const controller = new AbortController();
+    let timer = 0;
+    const timeout = new Promise<never>((_, reject) => {
+      timer = window.setTimeout(() => {
+        controller.abort();
+        reject(new Error('Model request timed out'));
+      }, attempt ? 60000 : 30000);
+    });
+    try {
+      return await Promise.race([timeout, (async () => {
+        const response = await fetch(url, {
+          signal: controller.signal,
+          cache: attempt ? 'reload' : 'default',
+          priority: preferred ? 'high' : 'low',
+        });
+        if (!response.ok) throw new Error('Model HTTP ' + response.status);
+        const bytes = await response.arrayBuffer();
+        if (bytes.byteLength < 20) throw new Error('Incomplete GLB');
+        const header = new DataView(bytes);
+        if (header.getUint32(0, true) !== 0x46546c67 || header.getUint32(4, true) !== 2
+            || header.getUint32(8, true) !== bytes.byteLength) throw new Error('Invalid GLB response');
+        if (controller.signal.aborted) throw new Error('Model request aborted');
+        const loader = new GLTFLoader();
+        // 本项目使用内嵌 JPEG。普通图片解码器兼容没有完整 ImageBitmap 支持的内置浏览器。
+        loader.register(parser => {
+          parser.textureLoader = new THREE.TextureLoader(parser.options.manager);
+          return { name: 'FB_JPEG_IMAGE_LOADER' };
+        });
+        const gltf = await loader.parseAsync(bytes, url.slice(0, url.lastIndexOf('/') + 1));
+        const raw = gltf.scene;
+        raw.rotation.y = -Math.PI / 2;
+        const object = new THREE.Group();
+        object.add(raw);
+        object.updateMatrixWorld(true);
+        const bounds = new THREE.Box3().setFromObject(object);
+        const size = bounds.getSize(new THREE.Vector3());
+        const center = bounds.getCenter(new THREE.Vector3());
+        if (!Number.isFinite(size.y) || size.y < 0.01) throw new Error('Empty GLB scene');
+        const scale = TARGET_HEIGHT[key] / size.y;
+        raw.scale.multiplyScalar(scale);
+        raw.position.set(-center.x * scale, -bounds.min.y * scale, -center.z * scale);
+        return { object, height: TARGET_HEIGHT[key], radius: Math.max(0.25, Math.max(size.x, size.z) * scale * 0.5) };
+      })()]);
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   info(key: ModelKey): ModelInfo | null {
@@ -154,12 +147,10 @@ export class Assets {
     const info = this.models.get(key);
     const group = new THREE.Group();
     if (!info) {
-      const geo = new THREE.CapsuleGeometry(0.28, 0.5, 4, 10);
-      const mat = new THREE.MeshToonMaterial({ color: opts.color ?? 0xffd166, gradientMap: toonGradient() });
-      const mesh = new THREE.Mesh(geo, mat);
-      group.userData.materials = [mat];
-      group.userData.ownedGeometries = [geo];
-      mesh.castShadow = true;
+      const mesh = createStandbyModel(key, TARGET_HEIGHT[key], toonGradient());
+      group.userData.materials = [mesh.material];
+      group.userData.ownedGeometries = [mesh.geometry];
+      group.userData.standby = true;
       group.add(mesh);
       return group;
     }
@@ -237,6 +228,7 @@ export function disposeModelInstance(group: THREE.Group) {
   group.traverse(node => {
     const mesh = node as THREE.SkinnedMesh;
     if (mesh.isSkinnedMesh) skeletons.add(mesh.skeleton);
+    if ((node as THREE.InstancedMesh).isInstancedMesh) (node as THREE.InstancedMesh).dispose();
   });
   for (const skeleton of skeletons) skeleton.dispose();
   for (const material of (group.userData.materials as THREE.Material[] | undefined) ?? []) material.dispose();

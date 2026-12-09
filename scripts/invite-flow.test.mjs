@@ -1,8 +1,54 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { codeInInvite, parseJoinEntry, inviteScope, roomInviteUrl, canShareRoom, shareRoom, roomShareData, copyRoomInvite, roomInviteMessage } from '../src/net/invite.ts';
+import { codeInInvite, parseJoinEntry, inviteScope, roomInviteUrl, canShareRoom, shareRoom, roomShareData, copyRoomInvite, roomInviteMessage, roomPageUrl, syncRoomShareUrl, isWeChatBrowser } from '../src/net/invite.ts';
 
 const PAGE = 'https://arena.example.test:8443/game/index.html';
+
+test('native page sharing preserves other query values verbatim and uses one exact authoritative room', () => {
+  const stale = PAGE + '?debug=1&room=0456&name=two%20words&tag=a&tag=b&%72oom=9999&alias=%E5&?room=other#top';
+  const other = PAGE + '?debug=1&name=two%20words&tag=a&tag=b&alias=%E5&?room=other';
+  const ready = roomPageUrl(stale, '0123');
+  assert.equal(ready, other + '&room=0123#top');
+  assert.deepEqual(parseJoinEntry(ready, PAGE), { code: '0123' });
+  assert.equal(roomPageUrl(ready, '0123'), ready);
+  assert.equal(roomPageUrl(ready, null), other + '#top');
+  assert.equal(roomPageUrl(PAGE + '?room=0456#top', null), PAGE + '#top');
+  assert.equal(roomPageUrl(PAGE, '12'), null);
+  assert.equal(roomPageUrl('file:///game.html', '0123'), null);
+});
+
+test('native room URL update keeps existing history state, replaces at most once per change and tolerates denial', () => {
+  const calls = [];
+  const state = { section: 'room', scroll: 8 };
+  const page = {
+    location: { href: PAGE + '?stage=forge#select' },
+    history: { state, replaceState: (snapshot, title, href) => {
+      calls.push({ snapshot, title, href });
+      page.location.href = href;
+    } },
+  };
+  assert.equal(syncRoomShareUrl('0123', page), true);
+  assert.equal(syncRoomShareUrl('0123', page), true);
+  assert.equal(syncRoomShareUrl(null, page), true);
+  assert.equal(syncRoomShareUrl(null, page), true);
+  assert.equal(calls.length, 2);
+  assert.strictEqual(calls[0].snapshot, state);
+  assert.equal(calls[0].href, PAGE + '?stage=forge&room=0123#select');
+  assert.equal(calls[1].href, PAGE + '?stage=forge#select');
+  assert.equal(syncRoomShareUrl('oops', page), false);
+  page.history.replaceState = () => { throw new DOMException('', 'SecurityError'); };
+  assert.equal(syncRoomShareUrl('0123', page), false);
+  assert.equal(page.location.href, calls[1].href);
+  assert.equal(syncRoomShareUrl('0123'), false);
+});
+
+test('WeChat instructions are selected for MicroMessenger, not an ordinary browser or QQ', () => {
+  assert.equal(isWeChatBrowser('Mozilla/5.0 (Linux; Android 16) AppleWebKit/537.36 MicroMessenger/8.0.68 WeChat/arm64'), true);
+  assert.equal(isWeChatBrowser('Mozilla/5.0 (iPhone) micromessenger/8.0.65'), true);
+  assert.equal(isWeChatBrowser('Mozilla/5.0 (Linux; Android 16) Chrome/128.0 MQQBrowser/13.3'), false);
+  assert.equal(isWeChatBrowser('Chrome/128.0 NotMicroMessenger/8.0'), false);
+  assert.equal(isWeChatBrowser(''), false);
+});
 
 test('pasted code and complete links use the room parameter, not digits from the path or port', () => {
   assert.deepEqual(parseJoinEntry('房号：０１２３', PAGE), { code: '0123' });
