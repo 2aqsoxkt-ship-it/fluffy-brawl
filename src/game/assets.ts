@@ -194,7 +194,7 @@ export class Assets {
         const sm = mesh as THREE.SkinnedMesh;
         if (sm.isSkinnedMesh) {
           try {
-            const tripo = buildTripoRig(sm.skeleton, clone);
+            const tripo = buildTripoRig(sm.skeleton, clone, key === 'girl');
             const fallbackBone = sm.skeleton.bones[0];
             rigs.push({ kind: RIG_KIND[key], root: fallbackBone, torso: fallbackBone, head: fallbackBone, tripo });
           } catch (err) {

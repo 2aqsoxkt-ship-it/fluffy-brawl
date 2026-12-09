@@ -20,8 +20,9 @@ async function load(file, deps = {}) {
   return m.namespace;
 }
 
-const chars = await load('shared/characters.ts');
-const loadouts = await load('shared/loadouts.ts', { './characters.js': chars });
+const mechanics = await load('shared/skill-mechanics.ts');
+const chars = await load('shared/characters.ts', { './skill-mechanics.js': mechanics });
+const loadouts = await load('shared/loadouts.ts', { './characters.js': chars, './skill-mechanics.js': mechanics });
 const motion = await load('game/choreography.ts', { '../shared/characters.js': chars, '../shared/loadouts.js': loadouts });
 const anim = await load('game/anim.ts', { './choreography.js': motion });
 

@@ -204,7 +204,36 @@ button {
   }
 }
 
-/* ---------- 载入 ---------- */
+.model-load-state {
+  position: absolute;
+  right: max(12px, env(safe-area-inset-right));
+  top: max(70px, calc(env(safe-area-inset-top) + 52px));
+  z-index: 34;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  pointer-events: none;
+  max-width: min(43%, 260px);
+  padding: .42rem .61rem;
+  border: 1px solid rgba(145, 209, 255, .36);
+  border-radius: 10px;
+  background: #101c2c;
+  color: #c9e7ff;
+  font-size: clamp(10px, 1.65vw, 13px);
+}
+.model-load-state[hidden], .model-load-state button[hidden] { display: none; }
+.model-load-state button {
+  pointer-events: auto;
+  min-height: 30px;
+  padding: 3px 8px;
+  border: 1px solid rgba(157, 236, 255, .58);
+  border-radius: 7px;
+  background: #203761;
+  color: white;
+  white-space: nowrap;
+}
+
+ /* ---------- 载入 ---------- */
 #boot {
   position: absolute;
   inset: 0;

@@ -540,3 +540,6 @@
   background: #6cf5ff;
   box-shadow: 0 0 8px #6cf5ff;
 }
+
+.btn.mechanic-ready { border-color: #ffdb93; outline: 2px solid rgba(255, 219, 147, .72); outline-offset: 2px; }
+.btn.mechanic-ready .skill-meta { color: #ffd993; background: #3c2c1a; }

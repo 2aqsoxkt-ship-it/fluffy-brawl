@@ -4,6 +4,7 @@ import { stripTypeScriptTypes } from 'node:module';
 import vm from 'node:vm';
 import { test } from 'node:test';
 import * as THREE from 'three';
+import { DECOR, DecorParticles } from '../src/game/decor-particles.ts';
 
 async function loadFx() {
   const source = stripTypeScriptTypes(fs.readFileSync(new URL('../src/game/fx.ts', import.meta.url), 'utf8'), { mode: 'transform' });
@@ -12,6 +13,10 @@ async function loadFx() {
   await fx.link(id => {
     if (id === 'three') return new vm.SyntheticModule(Object.keys(THREE), function () {
       for (const key of Object.keys(THREE)) this.setExport(key, THREE[key]);
+    }, { context: cx });
+    if (id === './decor-particles.js') return new vm.SyntheticModule(['DECOR', 'DecorParticles'], function () {
+      this.setExport('DECOR', DECOR);
+      this.setExport('DecorParticles', DecorParticles);
     }, { context: cx });
     assert.equal(id, './assets.js');
     return new vm.SyntheticModule(['radialTexture', 'glowSprite'], function () {

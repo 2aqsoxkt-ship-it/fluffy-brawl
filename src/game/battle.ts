@@ -16,6 +16,9 @@ import type { CharId, InputFrame, MatchStartMsg, PlayerBrief, PlayerSnapshot, Si
 import type { SessionLike } from '../shared/protocol.js';
 import { clampStageMove, DEFAULT_STAGE, groundHeight, stageEdgeContact } from '../shared/stages.js';
 import type { StageDefinition } from '../shared/stages.js';
+import { separateFighters } from '../shared/fighter-contact.js';
+import type { ContactBody } from '../shared/fighter-contact.js';
+import { SKILL_MECHANICS } from '../shared/skill-mechanics.js';
 import { continueActionTime, sameAction, sampleAction } from './motion.js';
 import { combatMotionTiming } from './choreography.js';
 import { CombatOverlay } from './combat-overlay.js';
@@ -458,6 +461,23 @@ export class Battle {
           }
           break;
         }
+        case 'mechanic': {
+          const own = e.src === this.localId;
+          const nearby = own || e.dst === this.localId;
+          const rule = SKILL_MECHANICS[e.mechanic];
+          const x = e.x, z = e.z, y = e.y;
+          const color = e.mechanic === 'landing-perch' ? 0xfdd37e : own ? 0x7ee7ff : 0xff987b;
+          if (e.cue === 'armed' && e.mechanic === 'landing-perch') {
+            this.fx.ringShock(v3.set(x, y + .05, z), .75, color, Math.min(1.3, e.durationSec ?? 1));
+            if (own) this.hud.float(v3.set(x, y + .95, z), '再点技能三返跳', 'info');
+          } else if (e.cue === 'field') {
+            if (nearby && rule) this.hud.float(v3.set(x, y + .78, z), rule.label, 'info');
+          } else if (e.cue === 'trigger') {
+            if (nearby && rule) this.hud.float(v3.set(x, y + .88, z), rule.label, 'info');
+            this.fx.ringShock(v3.set(x, y + .08, z), Math.min(1.35, (e.radius ?? 1) * .74), color, .23);
+          }
+          break;
+        }
         case 'utility': {
           const own = e.src === this.localId;
           const from = new THREE.Vector3(e.fromX, e.fromY, e.fromZ);
@@ -794,6 +814,8 @@ export class Battle {
     if (!snap) return;
     const isLocalMode = this.localId === 'local';
     const renderTime = performance.now() / 1000 - (isLocalMode ? INTERP_LOCAL : INTERP_ONLINE);
+    const frames: { base: BattlePose; view: FighterView; above: number }[] = [];
+    const contact: ContactBody[] = [];
     for (const p of snap.players) {
       const v = this.views.get(p.id);
       if (!v) continue;
@@ -826,10 +848,22 @@ export class Battle {
       } else {
         base = this.sampleAt(renderTime, p.id) ?? { ...p, comboIndex: this.comboPoseIndex(p) };
       }
-      base.groundY = groundHeight(this.stage, base.x, base.z);
-      if (base.alive) base.y = Math.max(base.y, base.groundY);
-      v.update(base, dt, this.poseClock);
-      if (this.fallViews.has(p.id)) v.root.position.y = base.groundY - (this.fallViews.get(p.id)! ** 2) * 26;
+      frames.push({ base, view: v, above: Math.max(0, base.y - groundHeight(this.stage, base.x, base.z)) });
+      if (base.alive && !p.falling && !this.fallViews.has(p.id)) {
+        const ch = getChar(p.charId);
+        contact.push({ pos: base, radius: ch.radius, height: ch.height });
+      }
+    }
+    // Predictions and opponents use different interpolation clocks. Correct the
+    // rendered pair as a group so client-side poses cannot walk into one another.
+    if (!exact && contact.length > 1) separateFighters(this.stage, contact, 2);
+    for (const { base, view, above } of frames) {
+      const floor = groundHeight(this.stage, base.x, base.z);
+      base.groundY = floor;
+      if (base.alive) base.y = floor + above;
+      view.update(base, dt, this.poseClock);
+      const fall = this.fallViews.get(view.id);
+      if (fall !== undefined) view.root.position.y = floor - fall * fall * 26;
     }
   }
 
@@ -891,8 +925,11 @@ export class Battle {
       seen.add(pr.id);
       let obj = this.projViews.get(pr.id);
       if (!obj) {
-        if (pr.kind === 'cat') obj = assets.instance('cat', { color: 0xffffff, tint: 0.2 });
-        else if (pr.kind === 'dog') obj = assets.instance('dog', { color: 0xffffff, tint: 0.2 });
+        if (pr.kind === 'cat' || pr.kind === 'dog') {
+          // Match the exact selected character. A missing model must not flash a fallback.
+          if (!assets.info(pr.kind)) continue;
+          obj = assets.instance(pr.kind, { color: 0xffffff, tint: 0.2 });
+        }
         else {
           const g = new THREE.Group();
           const s = glowSprite(0xc98a4b, 1.1, 0.9);
@@ -973,7 +1010,9 @@ export class Battle {
         for (let i = 0; i < positions.count; i += 1) {
           positions.setZ(i, groundHeight(this.stage, z.x + positions.getX(i), z.z - positions.getY(i)) - y);
         }
-        const mat = new THREE.MeshBasicMaterial({ map: coffeeTexture(), color: 0xffffff, transparent: true, opacity: 0.34, depthWrite: false });
+        const delayed = z.mechanic === 'coffee-vacuum' || z.mechanic === 'lob-aftershock';
+        const color = z.mechanic === 'lob-aftershock' ? 0xffb35d : delayed ? 0xd483ff : 0xffffff;
+        const mat = new THREE.MeshBasicMaterial({ map: delayed ? null : coffeeTexture(), color, transparent: true, opacity: 0.34, depthWrite: false });
         m = new THREE.Mesh(geo, mat);
         m.rotation.x = -Math.PI / 2;
         m.position.set(z.x, y + 0.05, z.z);
@@ -982,7 +1021,7 @@ export class Battle {
         this.fx.ringShock(new THREE.Vector3(z.x, y + 0.08, z.z), z.r * 0.5, 0xc98a4b, 0.5);
       }
       const life = 1 - z.t / Math.max(1, z.dur);
-      m.material.opacity = 0.24 + life * 0.14;
+      m.material.opacity = z.impactIn === undefined ? .24 + life * .14 : .18 + (1 - Math.min(1, z.impactIn / .65)) * .22;
       void dt;
     }
     for (const [id, m] of this.zoneViews) {
@@ -1027,7 +1066,7 @@ export class Battle {
     this.zoneViews.clear();
     for (const warn of this.lobWarnings.values()) warn.marker.dispose();
     this.lobWarnings.clear();
-    this.fx.clear();
+    this.fx.dispose();
     this.arena.dispose();
     this.scene.clear();
   }

@@ -29,6 +29,8 @@ export class Showcase {
   private t = 0;
   private charId: CharId = 'duo';
   private modelCount = assets.models.size;
+  private readonly castOnStage = new Set<CharId>();
+  private soloAsset: { charId: CharId; ready: boolean } | null = null;
   private light: THREE.PointLight;
 
   constructor() {
@@ -105,6 +107,9 @@ export class Showcase {
     const ch = getChar(charId);
     const g = new THREE.Group();
     const keys = KEYS[charId];
+    // The stage starts empty. Never expose a replacement mesh while the real cast loads.
+    g.userData.charId = charId;
+    if (!keys.every(key => assets.info(key))) return g;
     const base = assets.info(keys[0]);
     const effectiveTarget = charId === 'duo' ? target * 0.62 : target;
     const scale = base ? effectiveTarget / base.height : 1;
@@ -155,11 +160,7 @@ export class Showcase {
   }
 
   private buildTrio() {
-    for (const node of [...this.trio.children]) {
-      if ((node as THREE.Sprite).isSprite) (node as THREE.Sprite).material.dispose();
-      else for (const model of [...node.children]) disposeModelInstance(model as THREE.Group);
-    }
-    this.trio.clear();
+
     const layout: { id: CharId; x: number; z: number; yaw: number }[] = [
       // 三人站成一列"合照"：视觉间距大致相等（duo 是宽组合，所以中心更靠外），
       // 中间略靠前形成轻微弧线，两侧微微内收朝向镜头
@@ -168,7 +169,9 @@ export class Showcase {
       { id: 'girl', x: 2.02, z: -0.1, yaw: -0.18 },
     ];
     for (const l of layout) {
+      if (this.castOnStage.has(l.id) || !KEYS[l.id].every(key => assets.info(key))) continue;
       const g = this.makeChar(l.id, true, 1.66);
+      this.castOnStage.add(l.id);
       g.position.set(l.x, 0, l.z);
       g.rotation.y = l.yaw;
       g.userData.phase = Math.random() * 6;
@@ -183,6 +186,9 @@ export class Showcase {
 
   private buildSolo(charId: CharId) {
     this.charId = charId;
+    const ready = KEYS[charId].every(key => assets.info(key));
+    if (this.soloAsset?.charId === charId && this.soloAsset.ready === ready) return;
+    this.soloAsset = { charId, ready };
     for (const character of this.solo.children) {
       for (const model of [...character.children]) disposeModelInstance(model as THREE.Group);
     }

@@ -1,4 +1,5 @@
 import type { CharacterDef, SkillDef, CharId, CounterVariant } from './types.js';
+import { getSkillMechanic } from './skill-mechanics.js';
 
 /** 接近中的反击：每种方式只作用于一次确认命中。 */
 export const COUNTER_REPLIES = {
@@ -30,10 +31,11 @@ const skill = (s: Partial<SkillDef> & Pick<SkillDef, 'id' | 'name' | 'icon' | 'c
   projSpeed: 18,
   slow: 0,
   slowDur: 0,
-  desc: '',
   staminaCost: 18,
   tags: [],
   ...s,
+  mechanic: getSkillMechanic(s.id)?.id,
+  desc: getSkillMechanic(s.id)?.description ?? s.desc ?? '',
 });
 
 export const CHARS: CharacterDef[] = [
@@ -360,6 +362,15 @@ export const CHAR_MAP: Record<CharId, CharacterDef> = {
   office: CHARS[1],
   girl: CHARS[2],
 };
+
+// Decorate the canonical ultimate objects once; equipped loadouts keep their identity.
+for (const ch of CHARS) {
+  const mechanism = getSkillMechanic(ch.ult.id);
+  if (mechanism) {
+    ch.ult.mechanic = mechanism.id;
+    ch.ult.desc = mechanism.description;
+  }
+}
 
 export function getChar(id: CharId): CharacterDef {
   return CHAR_MAP[id] ?? CHARS[0];

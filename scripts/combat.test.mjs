@@ -243,7 +243,12 @@ test('loadout variants change actual projectile cost, range, damage and effect, 
     if (!i) setPlayerInput(m, 'p', { ...makeInput(1), s3: true, aimX: 10.6, aimZ: 0 });
   });
   assert.equal(events.find(e => e.t === 'cast').warningRadius, 1.24);
-  assert.deepEqual(events.filter(hit).map(e => [e.skill,e.dmg]), [['office_s3',15]]);
+  const contacts = events.filter(hit);
+  assert.deepEqual(contacts.map(e => [e.skill,e.dmg]), [['office_s3',15], ['office_s3',6]]);
+  const warned = events.find(e => e.t === 'mechanic' && e.mechanic === 'lob-aftershock' && e.cue === 'field');
+  const pulse = events.find(e => e.t === 'mechanic' && e.mechanic === 'lob-aftershock' && e.cue === 'trigger');
+  assert.ok(warned.durationSec >= .6 && contacts[0].id < warned.id && warned.id < pulse.id && pulse.id < contacts[1].id);
+  assert.equal(contacts[0].castId, contacts[1].castId);
   assert.deepEqual(stepMatch(m).players[0].skillCosts, [22,16,24]);
   assert.deepEqual(stepMatch(m).players[0].loadout, ['base','base','alt']);
 });

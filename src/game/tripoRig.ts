@@ -23,6 +23,14 @@ export interface TripoBipedBones {
   thighR?: THREE.Object3D;
   calfR?: THREE.Object3D;
   footR?: THREE.Object3D;
+  support?: readonly [FootSupport, FootSupport];
+}
+
+interface FootSupport {
+  thigh: THREE.Object3D;
+  calf: THREE.Object3D;
+  foot: THREE.Object3D;
+  points: THREE.Vector3[];
 }
 
 export interface TripoQuadBones {
@@ -206,6 +214,123 @@ function resetAll(all: THREE.Object3D[]) {
   }
 }
 
+function collectFootSupport(
+  wrapper: THREE.Object3D, skeleton: THREE.Skeleton, thigh?: THREE.Object3D, calf?: THREE.Object3D,
+  foot?: THREE.Object3D, toe?: THREE.Object3D,
+): FootSupport | undefined {
+  if (!thigh || !calf || !foot || !toe) return;
+  const footIndex = skeleton.bones.indexOf(foot as THREE.Bone);
+  const toeIndex = skeleton.bones.indexOf(toe as THREE.Bone);
+  if (footIndex < 0 || toeIndex < 0) return;
+  // Measured support vertices from the selected boot. Cache a small support
+  // hull per shoe so the realtime solver never scans the full skinned mesh.
+  const basis: THREE.Vector3[] = [];
+  for (const x of [-1, 0, 1]) for (const y of [-1, 0, 1]) for (const z of [-1, 0, 1]) {
+    if (x || y || z) basis.push(new THREE.Vector3(x, y, z));
+  }
+  const scores = basis.map(() => -Infinity);
+  const samples: THREE.Vector3[] = [];
+  const invFoot = foot.matrixWorld.clone().invert();
+  const vertex = new THREE.Vector3();
+  wrapper.traverse(node => {
+    const mesh = node as THREE.SkinnedMesh;
+    if (!mesh.isSkinnedMesh || mesh.skeleton !== skeleton) return;
+    const joints = mesh.geometry.getAttribute('skinIndex');
+    const weights = mesh.geometry.getAttribute('skinWeight');
+    if (!joints || !weights) return;
+    const m = invFoot.clone().multiply(mesh.matrixWorld);
+    for (let i = 0; i < joints.count; i++) {
+      let boot = 0;
+      for (let k = 0; k < 4; k++) {
+        const index = joints.getComponent(i, k);
+        if (index === footIndex || index === toeIndex) boot += weights.getComponent(i, k);
+      }
+      if (boot < .86) continue;
+      mesh.getVertexPosition(i, vertex).applyMatrix4(m);
+      for (let f = 0; f < basis.length; f++) {
+        const dot = basis[f].dot(vertex);
+        if (dot <= scores[f]) continue;
+        scores[f] = dot;
+        (samples[f] ??= new THREE.Vector3()).copy(vertex);
+      }
+    }
+  });
+  const points = samples.filter((p, i) => p && samples.findIndex(q => q?.equals(p)) === i);
+  return points.length ? { thigh, calf, foot, points } : undefined;
+}
+
+const solveHip = new THREE.Vector3(), solveKnee = new THREE.Vector3(), solveAnkle = new THREE.Vector3();
+const solveTarget = new THREE.Vector3(), reach = new THREE.Vector3(), pole = new THREE.Vector3();
+const wantedKnee = new THREE.Vector3(), axisA = new THREE.Vector3(), axisB = new THREE.Vector3();
+const savedFoot = new THREE.Quaternion(), worldAim = new THREE.Quaternion(), parentQ = new THREE.Quaternion();
+const parentInv = new THREE.Quaternion();
+const groundUp = new THREE.Vector3(0, 1, 0);
+
+function footHeight(foot: FootSupport) {
+  const m = foot.foot.matrixWorld.elements;
+  let y = Infinity;
+  for (const p of foot.points) y = Math.min(y, m[1] * p.x + m[5] * p.y + m[9] * p.z + m[13]);
+  return y;
+}
+
+function aimBone(bone: THREE.Object3D, current: THREE.Vector3, target: THREE.Vector3, origin: THREE.Vector3) {
+  axisA.subVectors(current, origin).normalize();
+  axisB.subVectors(target, origin).normalize();
+  if (axisA.dot(axisB) > .9999995) return;
+  worldAim.setFromUnitVectors(axisA, axisB);
+  if (bone.parent) bone.parent.getWorldQuaternion(parentQ);
+  else parentQ.identity();
+  worldAim.premultiply(parentInv.copy(parentQ).invert()).multiply(parentQ);
+  bone.quaternion.premultiply(worldAim);
+  bone.updateWorldMatrix(false, true);
+}
+
+function raiseBoot(leg: FootSupport, delta: number) {
+  solveHip.setFromMatrixPosition(leg.thigh.matrixWorld);
+  solveKnee.setFromMatrixPosition(leg.calf.matrixWorld);
+  solveAnkle.setFromMatrixPosition(leg.foot.matrixWorld);
+  const upper = solveHip.distanceTo(solveKnee), lower = solveKnee.distanceTo(solveAnkle);
+  if (upper < .005 || lower < .005) return;
+  leg.foot.getWorldQuaternion(savedFoot);
+  solveTarget.copy(solveAnkle).addScaledVector(groundUp, delta);
+  reach.subVectors(solveTarget, solveHip);
+  const dist = Math.max(Math.abs(upper - lower) + .0001, Math.min(upper + lower - .0001, reach.length()));
+  reach.normalize();
+  solveTarget.copy(solveHip).addScaledVector(reach, dist);
+  pole.subVectors(solveKnee, solveHip).addScaledVector(reach, -pole.dot(reach));
+  if (pole.lengthSq() < .000001) {
+    // At full extension the bend plane is numerically undefined; use the
+    // authored boot's forward direction instead of snapping across the body.
+    pole.set(0, 0, 1).applyQuaternion(savedFoot).addScaledVector(reach, -pole.dot(reach));
+  }
+  pole.normalize();
+  const along = (upper * upper - lower * lower + dist * dist) / (2 * dist);
+  wantedKnee.copy(solveHip).addScaledVector(reach, along)
+    .addScaledVector(pole, Math.sqrt(Math.max(0, upper * upper - along * along)));
+  aimBone(leg.thigh, solveKnee, wantedKnee, solveHip);
+  solveKnee.setFromMatrixPosition(leg.calf.matrixWorld);
+  solveAnkle.setFromMatrixPosition(leg.foot.matrixWorld);
+  aimBone(leg.calf, solveAnkle, solveTarget, solveKnee);
+  if (leg.foot.parent) leg.foot.parent.getWorldQuaternion(parentQ);
+  else parentQ.identity();
+  leg.foot.quaternion.copy(parentQ.invert()).multiply(savedFoot);
+  leg.foot.updateWorldMatrix(false, true);
+}
+
+/** Returns any residual visual lift after solving the two individual legs. No simulation state changes. */
+export function plantTripoFeet(rig: TripoRig, floorY: number) {
+  if (rig.kind !== 'biped' || !rig.support) return 0;
+  rig.root.updateWorldMatrix(true, true);
+  let remainder = 0;
+  for (const shoe of rig.support) {
+    const delta = floorY + .004 - footHeight(shoe);
+    if (delta < .0005) continue;
+    raiseBoot(shoe, Math.min(delta, .38));
+    remainder = Math.max(remainder, floorY + .004 - footHeight(shoe));
+  }
+  return Math.max(0, Math.min(.10, remainder));
+}
+
 /** 按模型空间欧拉角（+Z 前、+Y 上、+X 左）驱动任意 rest 朝向的骨骼 */
 function applyModelRot(b: THREE.Object3D | undefined, rx: number, ry: number, rz: number) {
   if (!b) return;
@@ -217,7 +342,7 @@ function applyModelRot(b: THREE.Object3D | undefined, rx: number, ry: number, rz
 }
 
 /** 从 Tripo 导出的骨架自动识别双足或四足骨骼并记录绑定姿态 */
-export function buildTripoRig(skeleton: THREE.Skeleton, wrapper: THREE.Object3D): TripoRig {
+export function buildTripoRig(skeleton: THREE.Skeleton, wrapper: THREE.Object3D, groundedHumanoid = false): TripoRig {
   // 遍历整个场景节点（而不只是 skeleton.bones），确保能拿到作为父节点的 L_Upperarm / L_Forearm / L_Thigh / L_Calf
   const byName = new Map<string, THREE.Object3D>();
   const allNodes: THREE.Object3D[] = [];
@@ -267,7 +392,7 @@ export function buildTripoRig(skeleton: THREE.Skeleton, wrapper: THREE.Object3D)
     };
   }
 
-  return {
+  const result: TripoBipedBones = {
     kind: 'biped',
     all: allNodes,
     root: pick('Root', 'Hip') ?? skeleton.bones[0],
@@ -289,6 +414,12 @@ export function buildTripoRig(skeleton: THREE.Skeleton, wrapper: THREE.Object3D)
     calfR: pick('R_Calf', 'R_CalfTwist01'),
     footR: pick('R_Foot'),
   };
+  if (groundedHumanoid) {
+    const l = collectFootSupport(wrapper, skeleton, result.thighL, result.calfL, result.footL, pick('L_ToeBase'));
+    const r = collectFootSupport(wrapper, skeleton, result.thighR, result.calfR, result.footR, pick('R_ToeBase'));
+    if (l && r) result.support = [l, r];
+  }
+  return result;
 }
 
 /** 驱动 Tripo 真实骨架（双足角色 + 四足猫狗） */
@@ -432,15 +563,22 @@ export function poseTripoRig(rig: TripoRig, a: LimbAnimInput) {
         applyModelRot(rig.foreArmR, -.35, 0, 0);
         break;
       }
-      applyModelRot(rig.spine1, 0.05 + s * 0.03, 0, 0);
-      applyModelRot(rig.head, -0.04 + s * 0.04, Math.sin(t * 1.6) * 0.14, 0);
+      const survey = Math.sin(t * 1.85);
+      applyModelRot(rig.hip, -.06 + s * .035, -.11 - .045 * survey, -.032 * survey);
+      applyModelRot(rig.spine1, .08 + s * .037, .13 + .07 * survey, .025 * survey);
+      applyModelRot(rig.spine2, .04 - .02 * s, .04 + .055 * survey, 0);
+      applyModelRot(rig.head, -.06 + s * .04, -.087 + Math.sin(t * 1.6) * .14, -.036 * survey);
       // 模型默认已是自然 A-Pose，只需轻微收拢并屈肘做格斗架势，避免穿插躯干
-      applyModelRot(rig.armL, -0.28 + s * 0.06, 0, -0.24);
-      applyModelRot(rig.foreArmL, -0.45, 0, 0);
-      applyModelRot(rig.armR, -0.22 - s * 0.06, 0, 0.24);
-      applyModelRot(rig.foreArmR, -0.38, 0, 0);
-      applyModelRot(rig.thighL, 0.06, 0, 0);
-      applyModelRot(rig.thighR, -0.06, 0, 0);
+      applyModelRot(rig.armL, -.42 + s * .05, .09, -.23);
+      applyModelRot(rig.foreArmL, -.67 + survey * .04, .02 * survey, 0);
+      applyModelRot(rig.handL, .095, .05, -.065 * survey);
+      applyModelRot(rig.armR, -.27 - s * .06, -.07, .21);
+      applyModelRot(rig.foreArmR, -.49 - survey * .05, -.025 * survey, 0);
+      applyModelRot(rig.handR, .067, -.06, -.047 * survey);
+      applyModelRot(rig.thighL, -.14, 0, .045);
+      applyModelRot(rig.thighR, .12, 0, -.061);
+      applyModelRot(rig.calfL, .17 + s * .022, 0, 0);
+      applyModelRot(rig.calfR, .14 - s * .02, 0, 0);
       break;
     }
     case 'run':
@@ -458,16 +596,34 @@ export function poseTripoRig(rig: TripoRig, a: LimbAnimInput) {
         applyModelRot(rig.foreArmR, -.43, 0, 0);
         break;
       }
+      applyModelRot(rig.hip, .05 * traction, s * .12 * traction, .04 * s * traction);
       applyModelRot(rig.spine1, (a.action === 'dash' ? 0.22 : 0.12) * traction, -s * 0.14 * traction, 0);
+      applyModelRot(rig.spine2, .065 * traction, -s * .105 * traction, -.028 * s * traction);
       applyModelRot(rig.head, -0.12, 0, 0);
       applyModelRot(rig.thighL, s * amp, 0, 0);
       applyModelRot(rig.calfL, Math.max(0, -s) * 0.68 * traction, 0, 0);
       applyModelRot(rig.thighR, -s * amp, 0, 0);
       applyModelRot(rig.calfR, Math.max(0, s) * 0.68 * traction, 0, 0);
       applyModelRot(rig.armL, -s * amp * 0.85, 0, -0.28);
-      applyModelRot(rig.foreArmL, -0.55, 0, 0);
+      applyModelRot(rig.foreArmL, -.57 + .23 * s * traction, .056 * s * traction, 0);
       applyModelRot(rig.armR, s * amp * 0.85, 0, 0.28);
-      applyModelRot(rig.foreArmR, -0.55, 0, 0);
+      applyModelRot(rig.foreArmR, -.57 - .23 * s * traction, .056 * s * traction, 0);
+      break;
+    }
+    case 'air': {
+      if (a.charId === 'office') break;
+      const flex = .65 + .16 * Math.sin(t * 4);
+      applyModelRot(rig.hip, -.07, -.12, .09);
+      applyModelRot(rig.spine1, .16, .19, -.12);
+      applyModelRot(rig.head, -.12, -.20, .08);
+      applyModelRot(rig.thighL, -.53 * flex, -.12, .14);
+      applyModelRot(rig.calfL, .78 * flex, 0, 0);
+      applyModelRot(rig.thighR, .22 + .15 * flex, .06, -.055);
+      applyModelRot(rig.calfR, .58 * flex, 0, 0);
+      applyModelRot(rig.armL, -.73, .17, .07);
+      applyModelRot(rig.foreArmL, -.61, 0, 0);
+      applyModelRot(rig.armR, .18, -.11, -.07);
+      applyModelRot(rig.foreArmR, -.81, 0, 0);
       break;
     }
     case 'guard': {

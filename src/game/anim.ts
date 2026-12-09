@@ -110,13 +110,13 @@ export function computePose(a: AnimInput): Pose {
         p.rotZ = .051 * lean;
       } else if (girl) {
         // 前后脚交替承重，不靠整体压扁来制造呼吸。
-        const pivot = Math.sin(t * 2.25);
-        p.x = .020 * pivot;
-        p.y = .012 + .009 * Math.cos(t * 2.25);
-        p.z = -.006 + .022 * pivot;
-        p.rotY = -.073 + .092 * pivot;
-        p.rotX = .063 + .02 * pivot;
-        p.rotZ = .036 * pivot;
+        const pivot = Math.sin(t * 2.25), breath = Math.cos(t * 1.9);
+        p.x = .027 * pivot;
+        p.y = .009 + .008 * breath;
+        p.z = -.006 + .017 * pivot + .009 * breath;
+        p.rotY = -.073 + .106 * pivot;
+        p.rotX = .063 + .032 * breath;
+        p.rotZ = .054 * pivot;
       } else {
         const watch = Math.sin(t * 2.15);
         p.x = -.011 * watch;
@@ -148,18 +148,20 @@ export function computePose(a: AnimInput): Pose {
         // 青岚：大幅前倾疾跑 + 明显踏步摆动
         const ph = a.stridePhase ?? t * (a.dashing ? 16 : 12);
         const motion = a.strideSpeed === undefined ? 1 : clamp01(a.strideSpeed / (a.dashing ? 8.5 : 6.2));
-        const hop = Math.abs(Math.sin(ph));
-        p.x = Math.sin(ph) * .029 * motion;
-        p.y = hop * .033 * motion;
-        p.z = Math.cos(ph * 2) * .021 * motion;
-        p.rotX = (a.dashing ? .23 : .14) * motion + Math.cos(ph * 2) * .041 * motion;
-        p.rotZ = Math.sin(ph) * .081 * motion;
-        p.rotY = -.102 * Math.sin(ph) * motion;
+        const transfer = Math.sin(ph);
+        // The chest lags the support foot; the body settles at contact rather than clipping a bounce cusp.
+        const push = transfer * transfer;
+        p.x = transfer * .034 * motion;
+        p.y = push * .027 * motion;
+        p.z = (push - .5) * .037 * motion;
+        p.rotX = ((a.dashing ? .23 : .14) + (.5 - push) * .082) * motion;
+        p.rotZ = Math.sin(ph - .22) * .087 * motion;
+        p.rotY = -.108 * Math.sin(ph + .23) * motion;
       } else {
         // 猫狗对角步态；脚步由实际距离推进，停步不原地弹跳。
         const ph = a.stridePhase ?? t * 11.5;
         const grip = a.strideSpeed === undefined ? 1 : clamp01(a.strideSpeed / 5.2);
-        const hop = Math.abs(Math.sin(ph));
+        const hop = Math.sin(ph) ** 2;
         p.y = hop * (a.dashing ? 0.063 : 0.035) * grip;
         p.x = Math.sin(ph) * .018 * grip;
         p.z = Math.cos(ph * 2) * .022 * grip;
@@ -168,7 +170,7 @@ export function computePose(a: AnimInput): Pose {
         p.rotY = -.087 * Math.sin(ph) * grip;
         p.subX = -.61 - Math.sin(ph) * 0.035 * grip;
         p.subZ = -.16 + Math.cos(ph) * 0.05 * grip;
-        p.subY = Math.abs(Math.sin(ph + 1.1)) * (a.dashing ? .078 : .048) * grip;
+        p.subY = Math.sin(ph + 1.1) ** 2 * (a.dashing ? .078 : .048) * grip;
         p.subRotY = .10 + Math.sin(ph) * .062 * grip;
       }
       break;

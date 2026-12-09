@@ -19,6 +19,7 @@ import { PracticeHub } from './ui/practice-hub.js';
 import type { PracticeChallenge } from './shared/practice-challenges.js';
 import { defaultGamePreferences, isSoftwareWebGL, readGamePreferences, RenderBudget, saveGamePreferences } from './game/preferences.js';
 import type { GamePreferences } from './game/preferences.js';
+import { RenderPacer } from './game/render-pacing.js';
 import { LocalSession, NetSession } from './net/session.js';
 import type { PracticeBotMode } from './net/session.js';
 import { codeInInvite, inviteScope, roomInviteUrl, syncRoomShareUrl } from './net/invite.js';
@@ -85,6 +86,8 @@ class App {
   private room: RoomStateMsg | null = null;
   private last = performance.now();
   private renderBudget = new RenderBudget();
+  private readonly battleDraw = new RenderPacer();
+  private readonly shadowDraw = new RenderPacer();
   private textureDetail = new TextureDetail();
   private softwareWebGL = false;
   private lowPowerGpuHint = false;
@@ -93,6 +96,7 @@ class App {
   private lastLobbyDraw = -Infinity;
   private renderedBattle: Battle | null = null;
   private booted = false;
+  private loadingModels = false;
   private netId: string | null = null;
   private resultShown = false;
 
@@ -114,6 +118,7 @@ class App {
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.06;
     this.renderer.shadowMap.type = THREE.PCFShadowMap;
+    this.renderer.shadowMap.autoUpdate = false;
 
     this.screens = new Screens($('#screens'), $('#toast'));
     $('#hud-root').dataset.healthBars = this.preferences.healthBars;
@@ -153,6 +158,8 @@ class App {
       this.last = performance.now();
       this.lastLobbyDraw = -Infinity;
       this.renderBudget.resetSamples();
+      this.battleDraw.reset();
+      this.shadowDraw.reset();
       this.refreshLocalPause();
     });
     window.addEventListener('keydown', (e) => {
@@ -190,14 +197,34 @@ class App {
     $('#boot').classList.add('done');
     this.booted = true;
     window.setTimeout(() => { $('#boot').style.display = 'none'; }, 500);
-    // 大厅与选角色不等待 GLB；收到模型后在下一帧换入骨骼模型。
+    $('#model-load-retry').addEventListener('click', () => this.loadRealModels());
+    this.loadRealModels();
+  }
+
+  private syncRealModelStatus() {
+    const state = $('#model-load-state');
+    const label = $('#model-load-label');
+    const retry = $('#model-load-retry');
+    const remaining = assets.models.size < assets.total;
+    state.hidden = !remaining;
+    retry.hidden = this.loadingModels || !remaining;
+    const msg = this.loadingModels ? '角色加载中 · ' + assets.models.size + '/' + assets.total : '角色还未加载完成';
+    if (label.textContent !== msg) label.textContent = msg;
+  }
+
+  private loadRealModels() {
+    if (this.loadingModels) return;
+    this.loadingModels = true;
+    this.syncRealModelStatus();
+    // Keep menus responsive; only the real selected assets are allowed on stage.
     const featured = this.charId === 'duo' ? ['cat', 'dog'] as const : this.charId === 'office' ? ['office'] as const : ['girl'] as const;
-    void assets.loadAll(undefined, featured).then(() => {
+    void assets.loadAll(() => this.syncRealModelStatus(), featured).then(() => {
       this.textureDetail.update(assets, this.preferences.renderMode === 'sharp');
-      if (assets.models.size < assets.total) this.screens.toast('部分角色先用轻量外观，刷新可重试高清模型');
     }).catch(err => {
       console.error('[models]', err);
-      this.screens.toast('角色模型未加载，仍可游玩；刷新可重试');
+    }).finally(() => {
+      this.loadingModels = false;
+      this.syncRealModelStatus();
     });
   }
 
@@ -749,6 +776,8 @@ class App {
       software: this.softwareWebGL, lowPower: this.lowPowerGpuHint, width: w, height: h });
     this.applyRenderBudget();
     this.lastLobbyDraw = -Infinity;
+    this.battleDraw.reset();
+    this.shadowDraw.reset();
     this.showcase.resize(w, h);
     this.battle?.resize(w, h);
   }
@@ -760,7 +789,10 @@ class App {
     if (this.renderer.getPixelRatio() !== pixelRatio || gl.width !== Math.floor(w * pixelRatio) || gl.height !== Math.floor(h * pixelRatio)) {
       this.renderer.setDrawingBufferSize(w, h, pixelRatio);
     }
-    if (this.renderer.shadowMap.enabled !== shadows) this.renderer.shadowMap.enabled = shadows;
+    if (this.renderer.shadowMap.enabled !== shadows) {
+      this.renderer.shadowMap.enabled = shadows;
+      this.shadowDraw.reset();
+    }
     this.battle?.setParticleDensity(effects);
   }
 
@@ -774,19 +806,28 @@ class App {
       this.renderedBattle = this.battle;
       this.renderBudget.resetSamples();
       this.lastLobbyDraw = -Infinity;
+      this.battleDraw.reset();
+      this.shadowDraw.reset();
+      this.applyRenderBudget(); // Each new Fx starts at full density until the current budget is attached.
     }
     if (this.battle) {
       if (!this.battle.hasEnded && this.renderBudget.observe(frameMs)) this.applyRenderBudget();
       this.battle.update(dt, now / 1000);
-      this.renderer.render(this.battle.scene, this.battle.camera);
+      // Even on a 90–120 Hz display, input still follows every browser callback.
+      if (this.battleDraw.take(now, 60)) this.draw(this.battle.scene, this.battle.camera, now);
     } else {
       const lobbyMs = now - this.lastLobbyDraw;
       if (lobbyMs < (1000 / 30) - 1) return;
       this.lastLobbyDraw = now;
       this.showcase.refreshAssets();
       this.showcase.update(Math.min(0.075, lobbyMs / 1000), now / 1000);
-      this.renderer.render(this.showcase.scene, this.showcase.camera);
+      this.draw(this.showcase.scene, this.showcase.camera, now);
     }
+  }
+
+  private draw(scene: THREE.Scene, camera: THREE.Camera, now: number) {
+    if (this.renderer.shadowMap.enabled && this.shadowDraw.take(now, 30)) this.renderer.shadowMap.needsUpdate = true;
+    this.renderer.render(scene, camera);
   }
 }
 

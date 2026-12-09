@@ -13,6 +13,7 @@ import { sampleCombatMotion } from './choreography.js';
 import type { CombatMotionInput } from './choreography.js';
 import type { OfficeChair } from './model-standby.js';
 import { keepChairCastersUpright, poseOfficeTablet } from './model-standby.js';
+import { plantTripoFeet } from './tripoRig.js';
 
 const MODEL_OF: Record<CharId, ModelKey[]> = {
   duo: ['cat', 'dog'],
@@ -119,9 +120,13 @@ export class FighterView {
     if (this.modelCount === assets.models.size) return;
     this.modelCount = assets.models.size;
     const keys = MODEL_OF[this.charId];
+    // Wait for the selected files (both pets for the duo). The HUD/ring already
+    // identifies this fighter; never flash a different stand-in character.
+    const ready = keys.map(key => assets.info(key));
+    if (ready.some(model => !model)) return;
     let changed = false;
     keys.forEach((key, i) => {
-      const model = assets.info(key);
+      const model = ready[i];
       if (this.models[i] && this.modelSources[i] === model) return;
       if (this.models[i]) disposeModelInstance(this.models[i].group);
       const ch = getChar(this.charId);
@@ -279,6 +284,10 @@ export class FighterView {
     this.root.position.set(snap.x, snap.y, snap.z);
     this.root.rotation.y = initialized && (locomotion || act.action === 'idle')
       ? turnStep(this.root.rotation.y, snap.face, dt) : snap.face;
+    if (this.charId === 'girl' && snap.alive && snap.y - ground < .38) {
+      const rig = this.models[0]?.rigs[0]?.tripo;
+      if (rig) this.body.position.y += plantTripoFeet(rig, ground) / this.root.scale.y;
+    }
     const groundOffset = (snap.groundY ?? 0) - snap.y;
     this.ring.position.y = groundOffset + 0.04;
     this.blob.position.y = groundOffset + 0.045;

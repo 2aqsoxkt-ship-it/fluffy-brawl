@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { radialTexture, glowSprite } from './assets.js';
 import type { CharId } from '../shared/types.js';
+import { DECOR, DecorParticles } from './decor-particles.js';
 
 export type CombatTraceKind = 'swing' | 'hit' | 'guard' | 'whiff' | 'damage' | 'ultimate';
 
@@ -129,6 +130,15 @@ export class Fx {
   private items: Item[] = [];
   private trailTimer = 0;
   private density = 1;
+  private decor: DecorParticles | null = null;
+
+  private get particleBatch() {
+    if (!this.decor) {
+      this.decor = new DecorParticles(radialTexture());
+      this.group.add(this.decor.mesh);
+    }
+    return this.decor;
+  }
 
   /** Decorative particles only. Hit traces, warnings, rings and objectives remain visible. */
   setParticleDensity(value: number) {
@@ -154,6 +164,7 @@ export class Fx {
   }
 
   update(dt: number) {
+    this.decor?.update(dt);
     for (let i = this.items.length - 1; i >= 0; i -= 1) {
       const it = this.items[i];
       it.t += dt;
@@ -170,6 +181,13 @@ export class Fx {
   clear() {
     for (const it of this.items) this.kill(it);
     this.items.length = 0;
+    this.decor?.clear();
+  }
+
+  dispose() {
+    this.clear();
+    this.decor?.dispose();
+    this.decor = null;
   }
 
   /** Keeps the supplied world height on ramps, ledges, jump hits and launches. */
@@ -249,39 +267,19 @@ export class Fx {
       const m = (o as THREE.Sprite).material as THREE.SpriteMaterial;
       m.opacity = (1 - k) * 0.9;
       o.scale.setScalar(size * (0.7 + k * 1.3));
-    });
+    }, () => s.material.dispose());
   }
 
   hitSpark(pos: THREE.Vector3, color: number, heavy = false) {
-    const group = new THREE.Group();
-    group.position.copy(pos);
     const n = this.particles(heavy ? 12 : 7);
-    const parts: { s: THREE.Sprite; vx: number; vy: number; vz: number }[] = [];
+    const batch = this.particleBatch;
+    const kind = heavy ? DECOR.strongSpark : DECOR.spark;
     for (let i = 0; i < n; i += 1) {
-      const s = glowSprite(i % 3 === 0 ? 0xffffff : color, heavy ? 0.5 : 0.32, 1);
       const a = Math.random() * Math.PI * 2;
       const sp = (heavy ? 5 : 3.4) + Math.random() * 3;
-      parts.push({ s, vx: Math.cos(a) * sp, vy: 1 + Math.random() * 4, vz: Math.sin(a) * sp * 0.6 });
-      group.add(s);
+      batch.emit(kind, pos.x, pos.y, pos.z, Math.cos(a) * sp, 1 + Math.random() * 4, Math.sin(a) * sp * 0.6,
+        i % 3 === 0 ? 0xffffff : color);
     }
-    this.add(
-      group,
-      heavy ? 0.42 : 0.3,
-      (o, k, dt) => {
-        for (const p of parts) {
-          p.s.position.x += p.vx * dt;
-          p.s.position.y += p.vy * dt;
-          p.s.position.z += p.vz * dt;
-          p.vy -= 18 * dt;
-          (p.s.material as THREE.SpriteMaterial).opacity = 1 - k;
-          p.s.scale.setScalar((heavy ? 0.5 : 0.32) * (1 - k * 0.7));
-        }
-        o.rotation.y += dt * 6;
-      },
-      () => {
-        for (const p of parts) p.s.material.dispose();
-      },
-    );
     this.glow(pos, 0xffffff, heavy ? 2.4 : 1.5, 0.16);
     this.ringShock(pos, heavy ? 1.5 : 0.9, 0xffffff, 0.22);
   }
@@ -327,48 +325,27 @@ export class Fx {
   }
 
   dust(pos: THREE.Vector3, color = 0xbfeaff, count = 6) {
+    const batch = this.particleBatch;
     for (let i = 0, n = this.particles(count); i < n; i += 1) {
-      const s = glowSprite(color, 0.3, 0.6);
-      s.position.copy(pos);
-      s.position.y = 0.06;
       const a = Math.random() * Math.PI * 2;
       const sp = 1.2 + Math.random() * 1.8;
-      this.add(s, 0.4, (o, k, dt) => {
-        o.position.x += Math.cos(a) * sp * dt;
-        o.position.z += Math.sin(a) * sp * dt;
-        o.position.y += 0.5 * dt;
-        (o as THREE.Sprite).material.opacity = (1 - k) * 0.5;
-        o.scale.setScalar(0.3 * (1 + k));
-      }, () => (s.material as THREE.SpriteMaterial).dispose());
+      batch.emit(DECOR.dust, pos.x, .06, pos.z, Math.cos(a) * sp, .5, Math.sin(a) * sp, color);
     }
   }
 
   auraBurst(pos: THREE.Vector3, color: number, radius = 2.4) {
     this.ringShock(pos, radius, color, 0.5);
+    const batch = this.particleBatch;
     for (let i = 0, n = this.particles(16); i < n; i += 1) {
-      const s = glowSprite(color, 0.4, 0.9);
-      s.position.copy(pos);
-      const a = (i / 16) * Math.PI * 2;
+      const a = (i / n) * Math.PI * 2;
       const up = 1.5 + Math.random() * 3;
-      this.add(s, 0.55, (o, k, dt) => {
-        o.position.x += Math.cos(a) * 5 * dt;
-        o.position.z += Math.sin(a) * 5 * dt;
-        o.position.y += up * dt;
-        (o as THREE.Sprite).material.opacity = (1 - k) * 0.9;
-        o.scale.setScalar(0.4 * (1 - k * 0.5));
-      }, () => (s.material as THREE.SpriteMaterial).dispose());
+      batch.emit(DECOR.aura, pos.x, pos.y, pos.z, Math.cos(a) * 5, up, Math.sin(a) * 5, color);
     }
   }
 
   /** 冲刺残影 */
   trail(pos: THREE.Vector3, color: number) {
-    const s = glowSprite(color, 0.9, 0.5);
-    s.position.copy(pos);
-    s.position.y += 0.35;
-    this.add(s, 0.26, (o, k) => {
-      (o as THREE.Sprite).material.opacity = (1 - k) * 0.45;
-      o.scale.setScalar(0.9 * (1 - k * 0.5));
-    }, () => (s.material as THREE.SpriteMaterial).dispose());
+    this.particleBatch.emit(DECOR.trail, pos.x, pos.y + .35, pos.z, 0, 0, 0, color);
   }
 
   beam(from: THREE.Vector3, to: THREE.Vector3, color: number, dur = 0.4, width = 1.1) {

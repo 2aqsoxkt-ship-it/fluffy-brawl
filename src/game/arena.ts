@@ -371,7 +371,10 @@ export class Arena {
         addQuad(skirt,[a.x,a.y-0.15,a.z],[b.x,b.y-0.15,b.z],[b.x,b.y-0.36,b.z],[a.x,a.y-0.36,a.z]);
         addQuad(highlights,[a.x,a.y+0.025,a.z],[b.x,b.y+0.025,b.z],this.at(to(b,0.987),0.025),this.at(to(a,0.987),0.025));
       }
-      const material = new THREE.MeshBasicMaterial({color:this.theme.edge, side:THREE.DoubleSide, transparent:true, opacity:0.88, depthWrite:false});
+      // These are thin, non-overlapping strips, not closed transparent volumes.
+      const material = new THREE.MeshBasicMaterial({
+        color:this.theme.edge, side:THREE.DoubleSide, transparent:true, opacity:0.88, depthWrite:false, forceSinglePass:true,
+      });
       const mesh=meshOf(highlights,material);
       this.fence.push({mesh,material,flash:0,broken:0});
       this.group.add(mesh);

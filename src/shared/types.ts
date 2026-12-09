@@ -3,6 +3,7 @@ import type { MatchRules } from './rules.js';
 import type { SkillLoadout } from './loadouts.js';
 import type { SkillUpgradeSlot } from './upgrades.js';
 import type { UtilityId } from './utility.js';
+import type { SkillMechanicCue, SkillMechanicId } from './skill-mechanics.js';
 
 export type CharId = 'duo' | 'office' | 'girl';
 export type CounterVariant = 'duo-switch' | 'duo-sling' | 'office-reverse' | 'girl-step';
@@ -72,6 +73,7 @@ export interface AttackStep {
 
 export interface SkillDef {
   id: string;
+  mechanic?: SkillMechanicId;
   name: string;
   icon: string;
   cd: number;
@@ -116,6 +118,7 @@ export interface ComboRoute {
 }
 
 export interface UltDef {
+  mechanic?: SkillMechanicId;
   staminaCost: number;
   id: string;
   name: string;
@@ -205,6 +208,8 @@ export interface PlayerSnapshot {
   /** Seconds left in the current normal/charge interval; a cut-in freezes this clock. */
   attackCooldown?: number;
   attackCooldownTotal?: number;
+  skillMechanic?: SkillMechanicId;
+  mechanicReady?: { id: SkillMechanicId; remainingSec: number; x?: number; y?: number; z?: number };
   utilityId?: UtilityId;
   utilityCooldown?: number;
   utilityCooldownTotal?: number;
@@ -249,6 +254,8 @@ export interface PlayerSnapshot {
 
 export interface ProjectileSnapshot {
   id: number;
+  mechanic?: SkillMechanicId;
+  returning?: boolean;
   kind: string;
   x: number;
   y: number;
@@ -263,6 +270,8 @@ export interface ProjectileSnapshot {
 
 export interface ZoneSnapshot {
   id: number;
+  mechanic?: SkillMechanicId;
+  impactIn?: number;
   kind: string;
   x: number;
   z: number;
@@ -289,8 +298,10 @@ export type SimEvent =
       skill: string;
       castId?: number;
     }
-  | { id: number; t: 'cast'; src: string; skill: string; castId?: number; aimX: number; aimZ: number; warningSec?: number; warningRadius?: number }
+  | { id: number; t: 'cast'; src: string; skill: string; castId?: number; mechanic?: SkillMechanicId; aimX: number; aimZ: number; warningSec?: number; warningRadius?: number }
   | { id: number; t: 'dodge'; src: string; perfect: boolean }
+  | { id: number; t: 'mechanic'; src: string; mechanic: SkillMechanicId; cue: SkillMechanicCue; dst?: string;
+      x: number; y: number; z: number; radius?: number; durationSec?: number }
   | { id: number; t: 'ult'; src: string; castId?: number; skill?: string }
   | { id: number; t: 'utility'; src: string; utilityId: UtilityId; fromX: number; fromY: number; fromZ: number;
       x: number; y: number; z: number; amount?: number }

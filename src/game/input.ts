@@ -520,18 +520,26 @@ export class TouchInput {
     const counterOn = me.counter > 0.05;
     const fighting = snap.phase === 'fight' && me.alive;
     this.updateUtility(me, fighting && !snap.cinematic);
+    const special = fighting && !snap.cinematic && (me.mechanicReady?.remainingSec ?? 0) > 0
+      ? me.mechanicReady?.id : undefined;
+    const canReturn = special === 'landing-perch';
+    if (canReturn) this.setCd('s3', 0, 1);
+    this.buttons.get('dodge')?.classList.toggle('mechanic-ready', special === 'air-brake' && me.dodgeCharges > 0);
     const cooldowns = [me.cd1, me.cd2, me.cd3] as const;
     for (const { kind, index } of SKILL_CONTROLS) {
       const definition = index === 3 ? kit.ult : kit.skills[index];
       const cost = index === 3 ? me.ultStaminaCost ?? definition.staminaCost
         : me.skillCosts?.[index] ?? definition.staminaCost;
-      const enough = (me.stamina ?? 100) >= cost;
+      const actionReady = index === 2 && canReturn;
+      const enough = actionReady || (me.stamina ?? 100) >= cost;
       const level = me.skillLevels?.[index] ?? 1;
       const meta = this.skillMeta.get(kind)!;
-      const text = '体 ' + cost + (level === 2 ? ' · Lv2' : '');
+      const text = actionReady ? '再点返跳' : '体 ' + cost + (level === 2 ? ' · Lv2' : '');
       if (meta.textContent !== text) meta.textContent = text;
       const button = this.buttons.get(kind)!;
-      const label = definition.name + '，体力 ' + cost + (level === 2 ? '，已强化' : '') + (enough ? '' : '，体力不足');
+      button.classList.toggle('mechanic-ready', actionReady);
+      const label = actionReady ? '再按技能三返回起点' :
+        definition.name + '，体力 ' + cost + (level === 2 ? '，已强化' : '') + (enough ? '' : '，体力不足');
       if (button.getAttribute('aria-label') !== label) button.setAttribute('aria-label', label);
       this.affordable.set(kind, enough);
       button.classList.toggle('skill-no-stamina', !enough);
@@ -554,6 +562,7 @@ export class TouchInput {
     if (atk.getAttribute('aria-label') !== attackLabel) atk.setAttribute('aria-label', attackLabel);
     atk.classList.toggle('combo', me.combo > 0 && me.action === 'attack');
     atk.classList.toggle('counter-ready', counterOn);
+    atk.classList.toggle('mechanic-ready', special === 'fetch-tag' || special === 'air-bridge');
     this.root.classList.toggle('dim', !me.alive);
     this.charId = me.charId;
     void DODGE_MAX_CHARGES;

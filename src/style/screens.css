@@ -1061,6 +1061,9 @@
 .skill-guide-grid h3 small { margin-left: 6px; color: #a3c3da; font-size: 11px; white-space: nowrap; }
 .skill-guide-grid p, .skill-guide-routes p { font-size: 12px; line-height: 1.35; color: #c7deee; margin: 2px 0; }
 .skill-guide-level b { color: var(--gold); }
+.skill-mechanic-copy b { color: var(--cyan); }
+.skill-counter-copy b { color: #ffdb9b; }
+.skill-guide-grid .skill-counter-copy, .loadout-option .skill-counter-copy { color: #e3bf9c; }
 .skill-guide-tags { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 5px; }
 .skill-guide-tags span { border-radius: 5px; padding: 1px 5px; color: #a7f7fd; background: #223c51; font-size: 11px; }
 .skill-guide-routes { margin-top: 9px; }

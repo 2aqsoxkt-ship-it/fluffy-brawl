@@ -118,8 +118,9 @@ test('displayed action timeline keeps skill identity and gait advances only when
 });
 
 async function loadChoreography() {
-  const chars = await loadTs('../src/shared/characters.ts');
-  const loadouts = await loadTs('../src/shared/loadouts.ts', {}, { './characters.js': chars });
+  const mechanics = await loadTs('../src/shared/skill-mechanics.ts');
+  const chars = await loadTs('../src/shared/characters.ts', {}, { './skill-mechanics.js': mechanics });
+  const loadouts = await loadTs('../src/shared/loadouts.ts', {}, { './characters.js': chars, './skill-mechanics.js': mechanics });
   const choreography = await loadTs('../src/game/choreography.ts', {}, {
     '../shared/characters.js': chars,
     '../shared/loadouts.js': loadouts,

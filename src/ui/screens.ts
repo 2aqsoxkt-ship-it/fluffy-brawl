@@ -1,3 +1,4 @@
+import { getSkillMechanic } from '../shared/skill-mechanics.js';
 import { CHARS, getChar } from '../shared/characters.js';
 import type { CharId, PlayerBrief, RoomStateMsg } from '../shared/types.js';
 import type { PlayerResult } from '../shared/protocol.js';
@@ -454,7 +455,12 @@ export class Screens {
   private openSkillGuide() {
     if (this.skillGuide || !this.layer?.classList.contains('select')) return;
     const ch = getChar(this.charId);
-    const resolved = resolveLoadout(ch.id, this.opts?.getLoadout?.(ch.id));
+    const selected = this.opts?.getLoadout?.(ch.id);
+    const resolved = resolveLoadout(ch.id, selected);
+    const mechanic = (id: string, slot?: number) => {
+      const spec = getSkillMechanic(id, slot === undefined ? 'base' : selected?.[slot] ?? 'base');
+      return spec ? `<p class="skill-mechanic-copy"><b>${escapeHtml(spec.label)}</b> ${escapeHtml(spec.description)}</p><p class="skill-counter-copy"><b>怎么躲</b> ${escapeHtml(spec.counterplay)}</p>` : '';
+    };
     const nums = ['①', '②', '③'];
     const counterHelp: Record<CharId, string> = {
       duo: '白团领队时，阿黄接力挑空；阿黄领队时，白团从侧面甩开对手。',
@@ -471,10 +477,10 @@ export class Screens {
         </header>
         <div class="skill-guide-grid">
           ${resolved.skills.map((s,i) => `<article><h3><span>${nums[i]}</span> ${escapeHtml(s.name)} <small>${s.cd} 秒 · ${s.staminaCost ?? '–'} 体力</small></h3>
-            <p>${escapeHtml(s.desc)}</p><p class="skill-guide-level"><b>升到 Lv2</b> ${escapeHtml(upgrades[i])}</p>
+            ${mechanic(s.id,i) || `<p>${escapeHtml(s.desc)}</p>`}<p class="skill-guide-level"><b>升到 Lv2</b> ${escapeHtml(upgrades[i])}</p>
             <div class="skill-guide-tags">${s.tags.map(tag => `<span>${escapeHtml(tag)}</span>`).join('')}</div>
           </article>`).join('')}
-          <article class="skill-guide-ult"><h3><span>✦</span> ${escapeHtml(resolved.ult.name)} <small>满能量 · ${resolved.ult.staminaCost} 体力</small></h3><p>${escapeHtml(resolved.ult.desc)}</p><p class="skill-guide-level"><b>升到 Lv2</b> 开大时解除减速，短时间免受减速。</p><p class="skill-guide-level">大招开始时全场暂停半秒，画面恢复后仍可闪避。</p></article>
+          <article class="skill-guide-ult"><h3><span>✦</span> ${escapeHtml(resolved.ult.name)} <small>满能量 · ${resolved.ult.staminaCost} 体力</small></h3>${mechanic(resolved.ult.id) || `<p>${escapeHtml(resolved.ult.desc)}</p>`}<p class="skill-guide-level"><b>升到 Lv2</b> 开大时解除减速，短时间免受减速。</p><p class="skill-guide-level">大招开始时全场暂停半秒，画面恢复后仍可闪避。</p></article>
         </div>
         <div class="skill-guide-routes"><h3>专属反击</h3><p><b>完美闪避后</b> 用普攻或近身招式命中。${escapeHtml(counterHelp[ch.id])}</p></div>
         ${ch.routes.length ? `<div class="skill-guide-routes"><h3>连招参考</h3>${ch.routes.map(route => `<p><b>${escapeHtml(route.name)}</b> ${escapeHtml(route.seq)}</p>`).join('')}</div>` : ''}

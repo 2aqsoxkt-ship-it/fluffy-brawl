@@ -1,4 +1,5 @@
 import { getChar } from '../shared/characters.js';
+import { getSkillMechanic } from '../shared/skill-mechanics.js';
 import {
   DEFAULT_SKILL_LOADOUT, normalizeSkillLoadout, resolveLoadout, SKILL_SLOTS, skillOptions,
   sparingSkillLoadout,
@@ -179,8 +180,15 @@ function optionCard(skill: SkillDef, variant: SkillVariant, checked: boolean): H
     metrics.append(spec);
   }
   const desc = document.createElement('p');
-  desc.textContent = skill.desc;
+  const mechanic = getSkillMechanic(skill.id, variant);
+  desc.textContent = mechanic ? mechanic.label + '：' + mechanic.description : skill.desc;
   copy.append(version, title, metrics, desc);
+  if (mechanic) {
+    const counter = document.createElement('p');
+    counter.className = 'skill-counter-copy';
+    counter.textContent = '反制：' + mechanic.counterplay;
+    copy.append(counter);
+  }
   label.append(radio, copy);
   return label;
 }
