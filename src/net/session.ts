@@ -238,10 +238,14 @@ export class LocalSession extends Emitter implements SessionLike {
   charId: CharId = 'girl';
 
   private rules: MatchRules;
+  private paused = false;
   private loadout?: SkillLoadout;
   private pendingLoadout?: SkillLoadout;
 
-  constructor(private readonly practiceBotMode: PracticeBotMode = 'active', rules?: MatchRules, loadout?: SkillLoadout) {
+  constructor(
+    private readonly practiceBotMode: PracticeBotMode = 'active',
+    rules?: MatchRules, loadout?: SkillLoadout, private readonly trialOpponent?: CharId,
+  ) {
     super();
     this.rules = normalizeMatchRules(rules);
     this.pendingLoadout = loadout;
@@ -278,6 +282,13 @@ export class LocalSession extends Emitter implements SessionLike {
       this.emit('error', { code: 'UPGRADE_UNAVAILABLE', msg: '没有可用升级芯片，或招式已升满' });
     }
   }
+  setPaused(paused: boolean) {
+    if (this.paused === paused) return;
+    this.paused = paused;
+    this.acc = 0;
+    this.last = performance.now();
+  }
+
   setSize() {}
   setStage(stageId: StageId) { this.stageId = stageId; }
   setRules(rules: MatchRules) {
@@ -311,7 +322,7 @@ export class LocalSession extends Emitter implements SessionLike {
     ];
     const used = new Set<CharId>([charId]);
     for (let i = 1; i < n; i += 1) {
-      const other = bots.find((c) => !used.has(c)) ?? 'girl';
+      const other = (n === 2 ? this.trialOpponent : undefined) ?? bots.find((c) => !used.has(c)) ?? 'girl';
       used.add(other);
       const label = this.practiceBotMode === 'stationary' ? '站桩' : 'AI';
       roster.push({ id: `bot${i}`, name: `${getChar(other).name}·${label}`, charId: other, bot: true, ready: true, online: true });
@@ -354,17 +365,19 @@ export class LocalSession extends Emitter implements SessionLike {
     const loop = () => {
       if (!this.match) return;
       const now = performance.now();
-      this.acc += now - this.last;
+      this.acc += this.paused ? 0 : Math.min(Math.max(0, now - this.last), 1000 / 10);
       this.last = now;
       let guard = 0;
-      while (this.acc >= 1000 / 30 && guard < 4) {
+      while (!this.paused && this.acc >= 1000 / 30 && guard < 4) {
         this.acc -= 1000 / 30;
         guard += 1;
-        for (const [id, brain] of this.brains) setPlayerInput(this.match, id, brain.update(this.match));
-        const snap: Snapshot = stepMatch(this.match);
-        // 单机模式全 30Hz 零延迟直出快照
+        const current: MatchState = this.match;
+        for (const [id, brain] of this.brains) setPlayerInput(current, id, brain.update(current));
+        const snap: Snapshot = stepMatch(current);
+        // 本机训练完成目标时，监听器可能同步结束这一局。
         this.emit('snap', { snap, serverTime: Date.now() });
-        if (snap.phase === 'ended' && this.match) {
+        if (this.match !== current) return;
+        if (snap.phase === 'ended') {
           this.stop();
           return;
         }

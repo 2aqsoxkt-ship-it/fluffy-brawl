@@ -12,14 +12,21 @@ interface Card {
   energyMeter: HTMLDivElement | null;
   energyText: HTMLSpanElement | null;
   energyPercent: number;
+  energyVal: number;
   staminaMeter: HTMLDivElement | null;
+  staminaRow: HTMLElement | null;
   staminaFill: HTMLDivElement | null;
   staminaText: HTMLSpanElement | null;
   staminaDisplay: string;
+  staminaVal: number;
   shield: HTMLDivElement | null;
-  nameEl: HTMLSpanElement;
+  shieldVal: number;
   livesEl: HTMLSpanElement;
+  lives: number;
+  stocks: number;
+  flags: number;
   ghostVal: number;
+  ghostPaint: number;
   hpVal: number;
 }
 
@@ -34,6 +41,7 @@ interface FloatItem {
 export interface HudMenuCallbacks {
   onExit: () => void;
   onSettings: (trigger: HTMLElement) => void;
+  exitDetail?: string;
 }
 
 export class Hud {
@@ -45,12 +53,18 @@ export class Hud {
   private timerEl: HTMLSpanElement;
   private timerBox: HTMLDivElement;
   private roundLabel: HTMLDivElement;
+  private shownTime = -1;
+  private shownUrgency = false;
+  private shownLives = 0;
+  private shownDuration = 0;
   private cards = new Map<string, Card>();
   private localId = '';
   private floats: FloatItem[] = [];
+  private readonly projected = new THREE.Vector3();
   private comboEl: HTMLDivElement;
   private comboVal: HTMLSpanElement;
-  private comboTimer = 0;
+  private comboAnimation: Animation | null = null;
+  private comboFrame: number | null = null;
   private bannerEl: HTMLDivElement;
   private bannerTimer = 0;
   private countEl: HTMLDivElement;
@@ -124,13 +138,14 @@ export class Hud {
     this.modalEl.innerHTML = `
       <div class="hud-card">
         <h4>退出当前对局？</h4>
-        <div class="hud-tip">退出后将离开当前房间并返回主大厅。</div>
+        <div class="hud-tip"></div>
         <div class="hud-btns">
           <button class="hm-btn" data-m="close">取消</button>
           <button class="hm-btn danger" data-m="confirm">确认退出</button>
         </div>
       </div>
     `;
+    this.modalEl.querySelector('.hud-tip')!.textContent = this.menuCb.exitDetail ?? '退出后将返回大厅。';
     this.modalEl.classList.remove('hidden');
     this.modalEl.querySelector('[data-m="close"]')?.addEventListener('click', () => this.closeModal());
     this.modalEl.querySelector('[data-m="confirm"]')?.addEventListener('click', () => {
@@ -149,6 +164,7 @@ export class Hud {
     this.leftWrap.innerHTML = '';
     this.rightWrap.innerHTML = '';
     this.cards.clear();
+    this.maxHp.clear();
     for (const p of players) {
       const local = p.id === localId;
       const ch = getChar(p.charId ?? 'girl');
@@ -166,6 +182,7 @@ export class Hud {
         <div class="shield ${local ? '' : 'hide'}"><div class="sfill"></div></div>
       `;
       (local ? this.leftWrap : this.rightWrap).appendChild(el);
+      const staminaMeter = el.querySelector<HTMLDivElement>('.stamina-meter');
       const card: Card = {
         id: p.id,
         el,
@@ -175,15 +192,22 @@ export class Hud {
         energyMeter: el.querySelector('.energy'),
         energyText: el.querySelector('.energy-text'),
         energyPercent: -1,
-        staminaMeter: el.querySelector('.stamina-meter'),
+        energyVal: -1,
+        staminaMeter,
+        staminaRow: staminaMeter?.parentElement ?? null,
         staminaFill: el.querySelector('.stamina-fill'),
         staminaText: el.querySelector('.stamina-text'),
         staminaDisplay: '',
+        staminaVal: -1,
         shield: el.querySelector('.sfill') as HTMLDivElement | null,
-        nameEl: el.querySelector('.nm') as HTMLSpanElement,
+        shieldVal: -1,
         livesEl: el.querySelector('.lives') as HTMLSpanElement,
+        lives: -1,
+        stocks: -1,
+        flags: 0,
         ghostVal: 1,
-        hpVal: 1,
+        ghostPaint: -1,
+        hpVal: -1,
       };
       this.cards.set(p.id, card);
     }
@@ -198,63 +222,123 @@ export class Hud {
       const card = this.cards.get(p.id);
       if (!card) continue;
       const max = p.maxHp || this.maxHp.get(p.id) || 100;
-      const hp = Math.max(0, p.hp / max);
-      card.hpVal = hp;
-      card.hp.style.transform = `scaleX(${hp})`;
-      card.ghostVal += (hp - card.ghostVal) * 0.08;
-      card.ghost.style.transform = `scaleX(${Math.max(hp, card.ghostVal)})`;
+      const hp = Math.max(0, Math.min(1, p.hp / max));
+      if (card.hpVal !== hp) {
+        card.hpVal = hp;
+        card.hp.style.transform = `scaleX(${hp})`;
+      }
+      // The last 0.1% is subpixel. Settle instead of invalidating the style forever.
+      if (card.ghostVal - hp <= 0.001) card.ghostVal = hp;
+      else card.ghostVal += (hp - card.ghostVal) * 0.08;
+      const ghost = Math.max(hp, Math.round(card.ghostVal * 1000) / 1000);
+      if (card.ghostPaint !== ghost) {
+        card.ghostPaint = ghost;
+        card.ghost.style.transform = `scaleX(${ghost})`;
+      }
       const stocks = p.maxLives ?? snap.rules?.lives ?? 2;
-      const lives = '●'.repeat(Math.max(0, p.lives)) + '○'.repeat(Math.max(0, stocks - p.lives));
-      if (card.livesEl.textContent !== lives) card.livesEl.textContent = lives;
+      if (card.lives !== p.lives || card.stocks !== stocks) {
+        card.lives = p.lives;
+        card.stocks = stocks;
+        card.livesEl.textContent = '●'.repeat(Math.max(0, p.lives)) + '○'.repeat(Math.max(0, stocks - p.lives));
+      }
       if (p.id === localId) {
         const fill = Math.max(0, Math.min(1, p.energy / ULT_COST));
-        if (card.energy) card.energy.style.transform = `scaleX(${fill})`;
+        if (card.energy && card.energyVal !== fill) {
+          card.energyVal = fill;
+          card.energy.style.transform = `scaleX(${fill})`;
+        }
         const percent = Math.floor(fill * 100);
         if (card.energyPercent !== percent) {
           card.energyPercent = percent;
           card.energyMeter?.setAttribute('aria-valuenow', String(percent));
           if (card.energyText) card.energyText.textContent = percent === 100 ? '大招就绪' : `大招 ${percent}%`;
         }
-        const staminaRow = card.staminaMeter?.parentElement;
+        const staminaRow = card.staminaRow;
         const stamina = p.stamina;
-        if (staminaRow && stamina !== undefined && Number.isFinite(stamina)) {
-          if (staminaRow.hidden) staminaRow.hidden = false;
-          const amount = Math.max(0, Math.min(1, stamina / STAMINA_MAX));
-          const remaining = Math.floor(amount * 100);
-          const locked = p.sprintLocked === true;
-          if (card.staminaFill) card.staminaFill.style.transform = `scaleX(${amount})`;
-          const display = locked ? '松开冲刺' : `体力 ${remaining}%`;
-          const info = `${remaining}|${locked}`;
-          if (card.staminaDisplay !== info) {
-            card.staminaDisplay = info;
-            card.staminaText!.textContent = display;
-            staminaRow.classList.toggle('exhausted', locked);
-            card.staminaMeter?.setAttribute('aria-valuenow', String(remaining));
-            card.staminaMeter?.setAttribute('aria-valuetext', locked ? `${remaining}%，松开冲刺恢复` : `${remaining}%`);
+        if (staminaRow) {
+          if (stamina !== undefined && Number.isFinite(stamina)) {
+            if (staminaRow.hidden) staminaRow.hidden = false;
+            const amount = Math.max(0, Math.min(1, stamina / STAMINA_MAX));
+            const remaining = Math.floor(amount * 100);
+            const locked = p.sprintLocked === true;
+            if (card.staminaFill && card.staminaVal !== amount) {
+              card.staminaVal = amount;
+              card.staminaFill.style.transform = `scaleX(${amount})`;
+            }
+            const display = locked ? '松开冲刺' : `体力 ${remaining}%`;
+            const info = `${remaining}|${locked}`;
+            if (card.staminaDisplay !== info) {
+              card.staminaDisplay = info;
+              if (card.staminaText && card.staminaText.textContent !== display) card.staminaText.textContent = display;
+              staminaRow.classList.toggle('exhausted', locked);
+              card.staminaMeter?.setAttribute('aria-valuenow', String(remaining));
+              card.staminaMeter?.setAttribute('aria-valuetext', locked ? `${remaining}%，松开冲刺恢复` : `${remaining}%`);
+            }
+          } else if (!staminaRow.hidden) {
+            staminaRow.hidden = true;
           }
         }
-        if (card.shield) card.shield.style.transform = `scaleX(${Math.max(0, Math.min(1, p.shield / 100))})`;
+        const shield = Math.max(0, Math.min(1, p.shield / 100));
+        if (card.shield && card.shieldVal !== shield) {
+          card.shieldVal = shield;
+          card.shield.style.transform = `scaleX(${shield})`;
+        }
       }
-      card.el.classList.toggle('dead', !p.alive);
-      card.el.classList.toggle('low', hp < 0.3 && p.alive);
-      card.el.classList.toggle('ult-ready', p.energy >= ULT_COST);
+      const flags = (!p.alive ? 1 : 0) | (hp < 0.3 && p.alive ? 2 : 0) | (p.energy >= ULT_COST ? 4 : 0);
+      const changed = card.flags ^ flags;
+      if (changed & 1) card.el.classList.toggle('dead', Boolean(flags & 1));
+      if (changed & 2) card.el.classList.toggle('low', Boolean(flags & 2));
+      if (changed & 4) card.el.classList.toggle('ult-ready', Boolean(flags & 4));
+      card.flags = flags;
     }
     const t = Math.ceil(snap.timeLeft);
-    this.timerEl.textContent = String(t);
-    const rule = snap.rules;
-    const label = rule ? `${rule.lives} 命 · ${rule.durationSec} 秒` : '2 命 · 90 秒';
-    if (this.roundLabel.textContent !== label) this.roundLabel.textContent = label;
-    this.timerBox.classList.toggle('urgent', t <= 10 && snap.phase === 'fight');
+    if (t !== this.shownTime) {
+      this.shownTime = t;
+      this.timerEl.textContent = String(t);
+    }
+    const lives = snap.rules?.lives ?? 2, duration = snap.rules?.durationSec ?? 90;
+    if (lives !== this.shownLives || duration !== this.shownDuration) {
+      this.shownLives = lives;
+      this.shownDuration = duration;
+      this.roundLabel.textContent = `${lives} 命 · ${duration} 秒`;
+    }
+    const urgent = t <= 10 && snap.phase === 'fight';
+    if (urgent !== this.shownUrgency) {
+      this.shownUrgency = urgent;
+      this.timerBox.classList.toggle('urgent', urgent);
+    }
   }
 
   private _comboHide = 0;
   combo(n: number) {
     if (n < 2) return;
     this.comboVal.textContent = String(n);
-    this.comboEl.classList.remove('pop');
-    void this.comboEl.offsetWidth;
-    this.comboEl.classList.add('pop');
     this._comboHide = 1.2;
+    this.stopComboPulse();
+    if (typeof this.comboEl.animate === 'function') {
+      try {
+        this.comboEl.style.animation = 'none';
+        this.comboEl.classList.add('pop');
+        this.comboAnimation = this.comboEl.animate([{ transform: 'scale(1.5) rotate(-4deg)' }, { transform: 'none' }],
+          { duration: 340, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' });
+        return;
+      } catch { this.comboEl.style.animation = ''; }
+    }
+    // An older browser can reapply the CSS animation after a paint, without reading layout.
+    this.comboEl.classList.remove('pop');
+    this.comboFrame = requestAnimationFrame(() => {
+      this.comboFrame = requestAnimationFrame(() => {
+        this.comboFrame = null;
+        this.comboEl.classList.add('pop');
+      });
+    });
+  }
+
+  private stopComboPulse() {
+    this.comboAnimation?.cancel();
+    this.comboAnimation = null;
+    if (this.comboFrame !== null) cancelAnimationFrame(this.comboFrame);
+    this.comboFrame = null;
   }
 
   banner(main: string, sub = '', dur = 1.1) {
@@ -292,10 +376,12 @@ export class Hud {
   }
 
   tick(dt: number, camera: THREE.Camera, w: number, h: number) {
-    this.comboTimer = Math.max(0, this.comboTimer - dt);
     if (this._comboHide > 0) {
       this._comboHide -= dt;
-      if (this._comboHide <= 0) this.comboEl.classList.remove('pop');
+      if (this._comboHide <= 0) {
+        this.stopComboPulse();
+        this.comboEl.classList.remove('pop');
+      }
     }
     if (this.bannerTimer > 0) {
       this.bannerTimer -= dt;
@@ -305,10 +391,15 @@ export class Hud {
       this.cineTimer -= dt;
       if (this.cineTimer <= 0) this.cineEl.classList.remove('show');
     }
-    const v = new THREE.Vector3();
+    const v = this.projected;
     for (let i = this.floats.length - 1; i >= 0; i -= 1) {
       const f = this.floats[i];
       f.life += dt;
+      if (f.life >= f.max) {
+        f.el.remove();
+        this.floats.splice(i, 1);
+        continue;
+      }
       f.world.y += f.vy * dt;
       f.vy -= 2.2 * dt;
       v.copy(f.world).project(camera);
@@ -317,10 +408,6 @@ export class Hud {
       const k = f.life / f.max;
       f.el.style.transform = `translate(-50%,-50%) translate(${x}px,${y}px) scale(${1 + (1 - k) * 0.25 - k * 0.25})`;
       f.el.style.opacity = String(Math.max(0, 1 - k * k));
-      if (f.life >= f.max) {
-        f.el.remove();
-        this.floats.splice(i, 1);
-      }
     }
   }
 
@@ -360,6 +447,8 @@ export class Hud {
   reset() {
     for (const f of this.floats) f.el.remove();
     this.floats.length = 0;
+    this.stopComboPulse();
+    this._comboHide = 0;
     this.comboEl.classList.remove('pop');
     this.bannerEl.classList.remove('show');
     this.countEl.classList.remove('show');

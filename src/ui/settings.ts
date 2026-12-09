@@ -125,12 +125,12 @@ export class SettingsPanel {
 
   get opened(): boolean { return !this.overlay.hidden; }
 
-  open(inMatch: boolean, trigger?: HTMLElement) {
+  open(inMatch: boolean, trigger?: HTMLElement, localPause = false) {
     if (this.opened) return;
     this.focusBefore = trigger ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null);
-    this.title.textContent = inMatch ? '对局设置' : '游戏设置';
+    this.title.textContent = localPause ? '已暂停' : inMatch ? '对局设置' : '游戏设置';
     this.overlay.querySelector('#game-settings-intro')!.textContent = inMatch
-      ? '对局不会暂停。关闭设置后恢复操作。'
+      ? localPause ? '计时和人机已暂停。继续战斗后恢复。' : '联机对局不会暂停。关闭设置后恢复操作。'
       : '更改立即生效，并保存在当前设备。';
     this.overlay.querySelector('[data-settings="done"]')!.textContent = inMatch ? '继续战斗' : '完成';
     this.status.textContent = '';

@@ -30,6 +30,7 @@ export interface BattleCallbacks {
   onToast: (msg: string) => void;
   onExit: () => void;
   onSettings: (trigger: HTMLElement) => void;
+  trial?: boolean;
   getHaptics: () => boolean;
   getCameraEffects: () => boolean;
 }
@@ -131,6 +132,7 @@ export class Battle {
 
     this.hud = new Hud(hudHost, fxHost, {
       onExit: cb.onExit,
+      exitDetail: cb.trial ? '结束本次挑战，未完成的挑战不记录成绩。' : undefined,
       onSettings: cb.onSettings,
     });
     this.hud.setRoster(roster, localId);
@@ -208,7 +210,10 @@ export class Battle {
 
     if (snap.phase === 'ended' && !this.ended) {
       this.ended = true;
-      this.hud.banner(snap.winner === this.localId ? 'WIN' : 'LOSE', snap.winner === this.localId ? '毛茸茸的胜利' : '再来一局找回场子', 2.4);
+      if (!this.cb.trial) {
+        const result = snap.winner === null ? '平局' : snap.winner === this.localId ? '胜利' : '对局结束';
+        this.hud.banner(result, '', 2.4);
+      }
       this.endTimer = window.setTimeout(() => {
         this.endTimer = null;
         this.cb.onEnd(snap.winner, snap);

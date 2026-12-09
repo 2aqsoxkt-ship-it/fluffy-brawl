@@ -1,0 +1,231 @@
+/* Offline training layers. Only a modal captures input; the in-fight strip does not. */
+.practice-overlay,
+.practice-live {
+  --trial-tone: #a8ecff;
+  --trial-rgb: 168, 236, 255;
+  font-family: var(--font, system-ui, sans-serif);
+  color: #eff7ff;
+}
+[data-trial="damage"] { --trial-tone: #ffa78f; --trial-rgb: 255, 167, 143; }
+[data-trial="chip-route"] { --trial-tone: #9cffe0; --trial-rgb: 156, 255, 224; }
+[data-trial="defense"] { --trial-tone: #b7c9ff; --trial-rgb: 183, 201, 255; }
+
+.practice-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 76;
+  display: grid;
+  place-items: center;
+  padding: calc(12px + var(--safe-t)) calc(14px + var(--safe-r)) calc(12px + var(--safe-b)) calc(14px + var(--safe-l));
+  pointer-events: auto;
+  background: radial-gradient(ellipse at 63% 2%, rgba(29, 52, 80, 0.82), transparent 73%), rgba(3, 8, 20, 0.82);
+}
+.practice-shell {
+  display: flex;
+  flex-direction: column;
+  width: min(100%, 850px);
+  max-height: 100%;
+  min-height: 0;
+  overflow: auto;
+  scrollbar-width: thin;
+  overscroll-behavior: contain;
+  touch-action: pan-y;
+  padding: clamp(12px, calc(3.1 * var(--vh)), 28px);
+  border: 1px solid rgba(174, 221, 255, 0.3);
+  border-radius: 17px;
+  background:
+    linear-gradient(148deg, rgba(52, 107, 144, 0.2), transparent 46%),
+    linear-gradient(175deg, #101b2d, #060c18 84%);
+  box-shadow: 0 24px 64px #0009, inset 0 1px 0 #b2e5ff14;
+}
+.practice-shell:focus { outline: none; }
+.practice-shell button:focus-visible { outline: 2px solid #d7faff; outline-offset: 3px; }
+.practice-header, .practice-actions { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.practice-kicker {
+  margin: 0 0 2px;
+  color: #97d6ed;
+  font: 700 10px / 1.2 var(--mono, monospace);
+  letter-spacing: .12em;
+}
+.practice-shell h2 { margin: 0; font-size: clamp(25px, calc(5.4 * var(--vh)), 43px); line-height: 1.05; letter-spacing: .035em; }
+.practice-intro { margin: 7px 0 13px; color: #adc1d5; font-size: 12px; line-height: 1.45; }
+.practice-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: clamp(7px, calc(1.5 * var(--vw)), 14px);
+}
+.practice-card {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 5px;
+  padding: clamp(8px, calc(1.65 * var(--vh)), 16px);
+  border: 1px solid rgba(var(--trial-rgb), 0.28);
+  border-radius: 12px;
+  background: linear-gradient(156deg, rgba(var(--trial-rgb), 0.16), rgba(11, 18, 35, 0.93) 67%);
+  box-shadow: inset 0 2px 0 rgba(var(--trial-rgb), 0.15);
+}
+.practice-card-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  color: var(--trial-tone);
+  font: 700 10px var(--mono, monospace);
+}
+.practice-card-meta .practice-limit {
+  margin-left: auto;
+  color: #d7e5f5;
+  background: #111e30;
+  border: 1px solid #4a5f78;
+  border-radius: 20px;
+  padding: 3px 6px;
+}
+.practice-symbol {
+  display: grid;
+  flex: 0 0 auto;
+  place-items: center;
+  width: 27px;
+  height: 27px;
+  border: 1px solid rgba(var(--trial-rgb), .4);
+  border-radius: 8px;
+  background: rgba(var(--trial-rgb), .12);
+  color: var(--trial-tone);
+}
+.practice-symbol svg { width: 16px; height: 16px; }
+.practice-card h3 { margin: 0; font-size: clamp(16px, calc(3.7 * var(--vh)), 26px); line-height: 1.15; }
+.practice-map, .practice-objective, .practice-record { margin: 0; font-size: 11px; }
+.practice-map { color: #adc2d7; }
+.practice-objective { color: #e4edf3; line-height: 1.4; margin-bottom: auto; }
+.practice-thresholds {
+  display: flex;
+  align-items: baseline;
+  gap: 4px 7px;
+  flex-wrap: wrap;
+  line-height: 1.25;
+  color: #c5d1de;
+  font: 650 10px var(--mono, monospace);
+}
+.practice-thresholds span { white-space: nowrap; color: var(--medal-ink); }
+.practice-thresholds i {
+  display: inline-block;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: currentColor;
+  margin: 0 3px 1px 0;
+}
+.practice-overlay [data-medal="1"], .practice-live [data-medal="1"] { --medal-ink: #ffc2a1; }
+.practice-overlay [data-medal="2"], .practice-live [data-medal="2"] { --medal-ink: #d8ebff; }
+.practice-overlay [data-medal="3"], .practice-live [data-medal="3"] { --medal-ink: #ffda82; }
+.practice-record {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  column-gap: 8px;
+  border-top: 1px solid #48638470;
+  padding-top: 6px;
+  color: #abc1d8;
+}
+.practice-record strong { color: var(--medal-ink, #bdcce0); white-space: nowrap; }
+.practice-shell button {
+  border: 1px solid #587793;
+  border-radius: 8px;
+  min-height: 38px;
+  padding: 6px 12px;
+  font: 750 12px / 1.2 var(--font, system-ui, sans-serif);
+  cursor: pointer;
+  touch-action: manipulation;
+}
+.practice-shell .practice-secondary { color: #e1f0ff; background: #1b2a3d; }
+.practice-shell .practice-primary {
+  border-color: rgba(var(--trial-rgb), .82);
+  color: #10212b;
+  background: linear-gradient(110deg, var(--trial-tone), #edfaff);
+  box-shadow: inset 0 1px 0 #fff9;
+}
+.practice-shell button:hover { filter: brightness(1.12); }
+.practice-shell button:active { filter: brightness(.9); }
+
+.practice-live {
+  position: absolute;
+  top: calc(66px + var(--safe-t));
+  z-index: 15;
+  left: 50%;
+  transform: translateX(-50%);
+  width: clamp(108px, calc(34 * var(--vw)), 235px);
+  border: 1px solid rgba(var(--trial-rgb), .52);
+  border-radius: 8px;
+  padding: 4px 7px;
+  pointer-events: none;
+  background: linear-gradient(130deg, #13273ce8, #0c1427e8);
+  box-shadow: 0 3px 12px #0007;
+}
+.practice-live-head,
+.practice-live-head > span,
+.practice-live-score { display: flex; align-items: center; gap: 4px; }
+.practice-live-head, .practice-live-score { justify-content: space-between; }
+.practice-live-head { font-size: 10px; }
+.practice-live-head > span { color: var(--trial-tone); }
+.practice-live-head svg { width: 12px; height: 12px; }
+.practice-live-head > strong { font: 700 9px var(--font); color: var(--medal-ink, #bcd0e6); }
+.practice-live-score { color: #b8cadb; font-size: 9px; }
+.practice-live-score b { color: #fff; font: 700 15px var(--mono); }
+.practice-live progress {
+  display: block;
+  appearance: none;
+  width: 100%;
+  height: 4px;
+  margin: 2px 0;
+  accent-color: var(--trial-tone);
+}
+.practice-live progress::-webkit-progress-bar { background: #536478; border-radius: 40px; }
+.practice-live progress::-webkit-progress-value { background: var(--trial-tone); border-radius: 40px; }
+.practice-live progress::-moz-progress-bar { background: var(--trial-tone); border-radius: 40px; }
+.practice-live small { display: block; margin-top: 4px; font-size: 9px; line-height: 1.35; color: #c0d0df; }
+
+.practice-finish .practice-shell { width: min(100%, 515px); }
+.practice-result-head { display: flex; align-items: center; gap: 12px; }
+.practice-result-head .practice-symbol { width: 49px; height: 49px; border-radius: 13px; }
+.practice-result-head svg { width: 29px; height: 29px; }
+.practice-result-head h2 { color: var(--medal-ink, #e5f0f9); }
+.practice-new {
+  margin-inline-start: auto;
+  color: #ffda82;
+  font: 720 11px var(--mono);
+  border: 1px solid #a18149;
+  padding: 4px 8px;
+  border-radius: 9px;
+}
+.practice-result-next, .practice-result-tip { color: #bacde2; font-size: 12px; line-height: 1.4; }
+.practice-result-next { margin: 8px 0; }
+.practice-result-tip { margin: 10px 0; }
+.practice-stats {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 7px;
+  margin: 0;
+}
+.practice-stats > div {
+  min-width: 0;
+  padding: 7px 9px;
+  border: 1px solid #415772;
+  border-radius: 9px;
+  background: #172638;
+}
+.practice-stats dt { font-size: 10px; color: #a9bfd7; }
+.practice-stats dd { margin: 3px 0 0; color: #eaf7ff; font: 700 clamp(11px, calc(3.6 * var(--vh)), 16px) / 1.3 var(--mono); }
+.practice-actions { justify-content: flex-end; }
+.practice-actions button { min-width: 111px; }
+
+@supports not (overflow: clip) {
+  .practice-live progress { border: 0; }
+}
+@media (pointer: coarse) {
+  .practice-shell button { min-height: 44px; }
+}
+@media (max-height: 365px) and (orientation: landscape), (max-width: 365px) and (orientation: portrait) {
+  .practice-intro { margin-bottom: 7px; }
+  .practice-live { top: calc(52px + var(--safe-t)); }
+  .practice-live small { font-size: 8px; }
+}

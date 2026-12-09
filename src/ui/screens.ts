@@ -21,9 +21,16 @@ export interface LobbyOpts {
   onBrawl: () => void;
   onFriend: () => void;
   onSolo: () => void;
+  onChallenge?: () => void;
   onJoin: (code: string) => void;
   joinDraft?: string;
   onSettings: (trigger: HTMLElement) => void;
+}
+
+export interface ResultContext {
+  stageId?: StageId;
+  modeLabel?: string;
+  rematchLabel?: string;
 }
 
 export interface SelectOpts {
@@ -70,6 +77,7 @@ export class Screens {
   private roomLayer: HTMLElement | null = null;
   private invitePanel: RoomInvitePanel;
   private skillGuide: HTMLElement | null = null;
+  private controlGuide: { overlay: HTMLElement; trigger: HTMLButtonElement; lobby: HTMLElement; inert: boolean } | null = null;
   private rulesPanel: MatchRulesPanel;
   private loadoutClose: (() => void) | null = null;
   private resultLayer: HTMLElement | null = null;
@@ -88,6 +96,7 @@ export class Screens {
     this.closeLoadout();
     this.rulesPanel.close(false);
     this.closeSkillGuide(false);
+    this.closeControlGuide(false);
     this.invitePanel.close(false);
     this.host.innerHTML = '';
     this.layer = null;
@@ -99,6 +108,7 @@ export class Screens {
     this.closeLoadout();
     this.rulesPanel.close(false);
     this.closeSkillGuide(false);
+    this.closeControlGuide(false);
     this.invitePanel.close(false);
     this.host.innerHTML = '';
     this.layer = null;
@@ -116,7 +126,7 @@ export class Screens {
   setStatus(status: 'connecting' | 'online' | 'offline', ping = 0) {
     if (!this.lobbyStatus) return;
     const chip = this.lobbyStatus.parentElement as HTMLElement;
-    chip.className = `chip ${status === 'online' ? '' : status === 'offline' ? 'off' : 'connecting'}`;
+    chip.className = `chip lobby-network ${status === 'online' ? '' : status === 'offline' ? 'off' : 'connecting'}`;
     const label = status === 'online' ? (ping > 0 ? `${Math.round(ping)}ms` : '已联机') : status === 'offline' ? '离线' : '连接中';
     this.lobbyStatus.textContent = label;
   }
@@ -128,28 +138,39 @@ export class Screens {
     el.innerHTML = `
       <div class="lobby-top">
         <div class="logo">
-          <span class="kicker">MOBILE · 3D ARENA · 60FPS</span>
+          <span class="kicker">FLUFFY BRAWL · 3D ARENA</span>
           <h1>毛茸茸乱斗</h1>
-          <div class="en">FLUFFY BRAWL MOBILE</div>
-          <p class="desc">港口、山谷、熔炉。90 秒，2 条命，把对面打出擂台。</p>
+          <p class="desc">选个角色，抢住高地，把对手打出擂台。</p>
         </div>
         <div class="lobby-tools">
-          <span class="chip connecting"><i></i><span class="net-txt">连接中</span></span>
-          <button type="button" class="toggle settings-trigger" data-a="settings" aria-haspopup="dialog">⚙ 设置</button>
+          <span class="chip connecting lobby-network" title="联机状态"><i aria-hidden="true"></i><span class="net-txt">连接中</span></span>
+          <button type="button" class="toggle lobby-guide-trigger" data-a="guide" aria-haspopup="dialog" aria-expanded="false">操作指南</button>
+          <button type="button" class="toggle settings-trigger" data-a="settings" aria-haspopup="dialog"><span aria-hidden="true">⚙</span> 设置</button>
         </div>
       </div>
-      <div class="lobby-actions">
-        <button class="btn-big primary" data-a="quick"><span>快速对战</span><small>1v1 · AI 随时补位，点开就打</small></button>
-        <button class="btn-big" data-a="brawl"><span>三人乱斗</span><small>三人同场，最后站着的人赢</small></button>
-        <button class="btn-big" data-a="friend"><span>好友开房</span><small>4 位房号 · 复制链接开打</small></button>
-        <button class="btn-big ghost" data-a="solo"><span>单机练习</span><small>离线可玩，随时练连招</small></button>
+      <div class="lobby-menu">
+        <section class="lobby-group" aria-labelledby="lobby-play-title">
+          <h2 id="lobby-play-title">对战</h2>
+          <div class="lobby-actions lobby-actions-play">
+            <button type="button" class="btn-big primary" data-a="quick"><span>快速对战</span><small>1 对 1 · 人机可补位</small></button>
+            <button type="button" class="btn-big" data-a="brawl"><span>三人乱斗</span><small>三人同场，各自为战</small></button>
+            <button type="button" class="btn-big" data-a="friend"><span>好友开房</span><small>邀请好友，自选规则</small></button>
+          </div>
+        </section>
+        <section class="lobby-group" aria-labelledby="lobby-practice-title">
+          <h2 id="lobby-practice-title">训练</h2>
+          <div class="lobby-actions lobby-actions-practice">
+            <button type="button" class="btn-big ghost" data-a="solo"><span>单机练习</span><small>站桩或实战人机</small></button>
+            ${o.onChallenge ? '<button type="button" class="btn-big lobby-challenge" data-a="challenge"><span>训练挑战</span><small>按目标练习技巧</small></button>' : ''}
+          </div>
+        </section>
       </div>
       <div class="lobby-foot">
         <div class="join-row">
           <input inputmode="numeric" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="房号 / 粘贴好友邀请" aria-label="输入房号或粘贴好友邀请" />
-          <button data-a="join">加入房间</button>
+          <button type="button" data-a="join">加入房间</button>
         </div>
-        <span>昵称 · ${escapeHtml(o.name)}　|　横屏 · 触控 · 支持微信内打开</span>
+        <span class="lobby-profile" title="${escapeHtml(o.name)}">当前昵称 · ${escapeHtml(o.name)}</span>
       </div>
     `;
     this.host.appendChild(el);
@@ -164,10 +185,13 @@ export class Screens {
         if (a === 'brawl') o.onBrawl();
         if (a === 'friend') o.onFriend();
         if (a === 'solo') o.onSolo();
+        if (a === 'challenge') o.onChallenge?.();
       });
     });
     const settings = el.querySelector<HTMLButtonElement>('.lobby-tools [data-a="settings"]');
     settings?.addEventListener('click', () => o.onSettings(settings));
+    const guide = el.querySelector<HTMLButtonElement>('[data-a="guide"]');
+    guide?.addEventListener('click', () => this.openControlGuide(el, guide));
     const input = el.querySelector('.join-row input') as HTMLInputElement;
     input.value = o.joinDraft ?? '';
     const joinBtn = el.querySelector('[data-a="join"]') as HTMLButtonElement;
@@ -197,6 +221,71 @@ export class Screens {
         input.removeAttribute('aria-invalid');
       }
     });
+  }
+
+  private openControlGuide(lobby: HTMLElement, trigger: HTMLButtonElement) {
+    if (this.controlGuide) return;
+    const overlay = document.createElement('div');
+    overlay.className = 'control-guide-overlay';
+    overlay.innerHTML = `
+      <section class="control-guide-card" role="dialog" aria-modal="true" aria-labelledby="control-guide-title">
+        <header class="control-guide-head">
+          <div><p>上场前</p><h2 id="control-guide-title">操作指南</h2></div>
+          <button type="button" class="close-guide" data-guide="close" aria-label="关闭操作指南">×</button>
+        </header>
+        <div class="control-guide-grid">
+          <section aria-labelledby="guide-touch-title">
+            <h3 id="guide-touch-title">手机触控</h3>
+            <dl>
+              <div><dt>移动</dt><dd>左侧摇杆；推到外圈冲刺</dd></div>
+              <div><dt>普攻</dt><dd>点按普攻，长按后松手打蓄力重击</dd></div>
+              <div><dt>技能</dt><dd>点按施放；可瞄准的技能可拖动后松手</dd></div>
+              <div><dt>防守</dt><dd>点「闪/挡」闪避，长按格挡</dd></div>
+              <div><dt>其他</dt><dd>右侧大招；仅猫狗可以换位</dd></div>
+            </dl>
+          </section>
+          <section aria-labelledby="guide-keyboard-title">
+            <h3 id="guide-keyboard-title">电脑键盘</h3>
+            <dl>
+              <div><dt>移动</dt><dd><kbd>WASD</kbd> / <kbd>方向键</kbd>；按住 <kbd>Shift</kbd> 冲刺</dd></div>
+              <div><dt>普攻</dt><dd><kbd>J</kbd> 普攻 · <kbd>O</kbd> 蓄力重击</dd></div>
+              <div><dt>技能</dt><dd><kbd>K</kbd> 技能 1 · <kbd>L</kbd> 技能 2 · <kbd>I</kbd> 技能 3</dd></div>
+              <div><dt>防守</dt><dd><kbd>空格</kbd> 闪避 · 按住 <kbd>H</kbd> 格挡</dd></div>
+              <div><dt>其他</dt><dd><kbd>U</kbd> 大招 · <kbd>E</kbd> 猫狗换位</dd></div>
+            </dl>
+          </section>
+        </div>
+        <footer class="control-guide-foot"><p>冲刺和技能消耗体力，大招还要满能量。拾取强化芯片后，点技能旁的「＋」。</p><button type="button" class="pill primary" data-guide="done">知道了</button></footer>
+      </section>`;
+    this.controlGuide = { overlay, trigger, lobby, inert: lobby.inert };
+    this.host.append(overlay);
+    lobby.inert = true;
+    trigger.setAttribute('aria-expanded', 'true');
+    const close = overlay.querySelector<HTMLButtonElement>('[data-guide="close"]')!;
+    const done = overlay.querySelector<HTMLButtonElement>('[data-guide="done"]')!;
+    for (const button of [close, done]) button.addEventListener('click', () => this.closeControlGuide());
+    overlay.addEventListener('click', (e) => { if (e.target === overlay) this.closeControlGuide(); });
+    overlay.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        this.closeControlGuide();
+      } else if (e.key === 'Tab' && document.activeElement === (e.shiftKey ? close : done)) {
+        e.preventDefault();
+        (e.shiftKey ? done : close).focus({ preventScroll: true });
+      }
+    });
+    close.focus({ preventScroll: true });
+  }
+
+  private closeControlGuide(restoreFocus = true) {
+    const guide = this.controlGuide;
+    if (!guide) return;
+    this.controlGuide = null;
+    guide.overlay.remove();
+    guide.lobby.inert = guide.inert;
+    guide.trigger.setAttribute('aria-expanded', 'false');
+    if (restoreFocus && guide.trigger.isConnected) guide.trigger.focus({ preventScroll: true });
   }
 
   showSelect(o: SelectOpts) {
@@ -505,46 +594,89 @@ export class Screens {
     this.roomLayer = null;
   }
 
-  showResult(data: { winner: string | null; players: PlayerResult[]; selfId: string }, h: { onRematch: () => void; onLobby: () => void }) {
+  showResult(
+    data: { winner: string | null; players: PlayerResult[]; selfId: string; context?: ResultContext },
+    h: { onRematch: () => void; onLobby: () => void },
+  ) {
     this.hideRoom();
     this.resultLayer?.remove();
-    const win = data.winner === data.selfId;
+    this.closeControlGuide(false);
+    const outcome = data.winner === null ? 'draw' : data.winner === data.selfId ? 'win' : 'lose';
+    const outcomeTitle = { win: '胜利', draw: '平局', lose: '落败' }[outcome];
     const me = data.players.find((p) => p.id === data.selfId);
-    const rows = data.players
+    const winner = data.players.find((p) => p.id === data.winner);
+    const context = [data.context?.modeLabel, data.context?.stageId ? getStage(data.context.stageId).name : undefined]
+      .filter((value): value is string => !!value)
+      .map(escapeHtml)
+      .join(' · ');
+    const titleLine = outcome === 'draw' ? '这局没有分出胜负'
+      : outcome === 'win' ? '你赢下了这局'
+        : winner ? `获胜：${winner.name}` : '本局已结束';
+    const rows = [...data.players]
+      .sort((a, b) => Number(b.id === data.winner) - Number(a.id === data.winner) || b.lives - a.lives || b.dmgDealt - a.dmgDealt)
       .map((p) => {
         const ch = getChar(p.charId);
         const cls = [p.id === data.selfId ? 'me' : '', p.id === data.winner ? 'w' : ''].join(' ');
-        return `<div class="rv-row ${cls}">
-          <i style="background:${ch.color}"></i>
-          <span class="rv-name">${escapeHtml(p.name)}${p.bot && !/AI/i.test(p.name) ? ' · AI' : ''}</span>
-          <span class="rv-char">${escapeHtml(ch.name)}</span>
-          <span class="rv-dmg">${Math.round(p.dmgDealt)}<em>输出</em></span>
-          <span class="rv-lives">${'●'.repeat(Math.max(0, p.lives))}</span>
-        </div>`;
+        const name = escapeHtml(p.name);
+        const tags = [p.id === data.selfId ? '你' : '', p.id === data.winner ? '胜者' : '', p.bot ? '人机' : ''].filter(Boolean);
+        return `<li class="rv-row ${cls}">
+          <i style="background:${ch.color}" aria-hidden="true"></i>
+          <div class="rv-who">
+            <div class="rv-name" title="${name}">${name}</div>
+            <div class="rv-char">${escapeHtml(ch.name)}${tags.length ? ' · ' + tags.join(' · ') : ''}</div>
+          </div>
+          <span class="rv-dmg" aria-label="伤害 ${Math.round(p.dmgDealt)}">${Math.round(p.dmgDealt)}</span>
+          <span class="rv-lives" aria-label="剩余 ${p.lives} 条命">${p.lives}</span>
+        </li>`;
       })
       .join('');
     const el = document.createElement('div');
     el.className = 'screen result';
+    el.dataset.outcome = outcome;
     el.innerHTML = `
-      <div class="res-head">
-        <div class="res-title ${win ? '' : 'lose'}">${win ? 'WIN' : 'LOSE'}</div>
-        <div class="res-sub">${win ? 'FLUFFY CHAMPION' : 'THE ROOFTOP REMEMBERS'}</div>
-      </div>
-      <div class="res-stats">
-        <div class="res-cell"><b>${me ? Math.round(me.dmgDealt) : 0}</b><span>输出伤害</span></div>
-        <div class="res-cell"><b>${me ? me.comboMax : 0}</b><span>最高连击</span></div>
-        <div class="res-cell"><b>${me ? me.lives : 0}</b><span>剩余命数</span></div>
-      </div>
-      <div class="res-versus">${rows}</div>
-      <div class="res-actions">
-        <button class="pill primary" data-a="again">再来一局</button>
-        <button class="pill" data-a="lobby">返回大厅</button>
-      </div>
+      <section class="res-shell" aria-labelledby="res-title">
+        <div class="res-body">
+          <section class="res-summary" aria-label="我的战绩">
+            <header class="res-head">
+              <p class="res-kicker">对局结算${context ? ' / ' + context : ''}</p>
+              <h2 class="res-title ${outcome}" id="res-title" tabindex="-1">${outcomeTitle}</h2>
+              <div class="res-sub">${escapeHtml(titleLine)}</div>
+            </header>
+            <dl class="res-stats">
+              <div class="res-cell"><dt><span>输出伤害</span></dt><dd><b>${me ? Math.round(me.dmgDealt) : '—'}</b></dd></div>
+              <div class="res-cell"><dt><span>最高连击</span></dt><dd><b>${me ? me.comboMax : '—'}</b></dd></div>
+              <div class="res-cell"><dt><span>剩余命数</span></dt><dd><b>${me ? me.lives : '—'}</b></dd></div>
+            </dl>
+          </section>
+          <section class="res-roster" aria-labelledby="res-roster-title">
+            <h3 id="res-roster-title">本局玩家</h3>
+            <div class="rv-legend" aria-hidden="true"><span>玩家</span><span>伤害</span><span>余命</span></div>
+            <ul class="res-versus">${rows}</ul>
+          </section>
+        </div>
+        <footer class="res-actions">
+          <button type="button" class="pill" data-a="lobby">返回大厅</button>
+          <button type="button" class="pill primary" data-a="again">${escapeHtml(data.context?.rematchLabel ?? '再来一局')}</button>
+        </footer>
+      </section>
     `;
     this.host.appendChild(el);
     this.resultLayer = el;
-    el.querySelector('[data-a="again"]')?.addEventListener('click', h.onRematch);
-    el.querySelector('[data-a="lobby"]')?.addEventListener('click', h.onLobby);
+    const again = el.querySelector<HTMLButtonElement>('[data-a="again"]')!;
+    const lobby = el.querySelector<HTMLButtonElement>('[data-a="lobby"]')!;
+    const heading = el.querySelector<HTMLElement>('#res-title')!;
+    again.addEventListener('click', h.onRematch);
+    lobby.addEventListener('click', h.onLobby);
+    el.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && !e.repeat) {
+        e.preventDefault();
+        h.onLobby();
+      } else if (e.key === 'Tab' && document.activeElement === (e.shiftKey ? lobby : again)) {
+        e.preventDefault();
+        (e.shiftKey ? again : lobby).focus({ preventScroll: true });
+      }
+    });
+    heading.focus({ preventScroll: true });
   }
 
   hideResult() {

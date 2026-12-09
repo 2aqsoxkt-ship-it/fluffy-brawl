@@ -326,7 +326,7 @@ async function mockLocalPractice(step = () => ({ phase: 'fight' })) {
     '../shared/rules.js': { normalizeMatchRules },
     '../shared/loadouts.js': { normalizeSkillLoadout: (raw) => raw ?? ['base', 'base', 'base'] },
   });
-  const nextFrame = () => { now += 34; assert.ok(queued); queued(); };
+  const nextFrame = (elapsed = 34) => { now += elapsed; const frame = queued; queued = undefined; assert.ok(frame); frame(); };
   return { LocalSession, botFrames, nextFrame };
 }
 
@@ -352,6 +352,38 @@ test('default local opponent still sends normal AI input', async () => {
   nextFrame();
   local.dispose();
   assert.equal(botFrames[0]?.id, 'bot1');
+});
+
+
+test('offline pause freezes the countdown and simulation with no burst after a hidden tab', async () => {
+  let ticks = 0;
+  const { LocalSession, botFrames, nextFrame } = await mockLocalPractice(() => ({ phase: 'fight', tick: ++ticks }));
+  const local = new LocalSession();
+  local.quickMatch(2, 'duo', 'rail');
+  nextFrame();
+  assert.equal(ticks, 1);
+  local.setPaused(true);
+  nextFrame(5400);
+  nextFrame(3600);
+  assert.equal(ticks, 1);
+  assert.equal(botFrames.length, 1);
+  local.setPaused(false);
+  nextFrame();
+  assert.equal(ticks, 2);
+  assert.equal(botFrames.length, 2);
+  local.dispose();
+});
+
+test('a challenge may end synchronously inside a snapshot without another simulation step', async () => {
+  let ticks = 0;
+  const { LocalSession, nextFrame } = await mockLocalPractice(() => ({ phase: 'fight', tick: ++ticks }));
+  const local = new LocalSession();
+  local.on('snap', () => local.dispose());
+  local.quickMatch(2, 'duo', 'rail');
+  nextFrame(110);
+  assert.equal(ticks, 1);
+  assert.equal(local.match, null);
+  assert.equal(local.timer, null);
 });
 
 test('an ended offline three-player match replays with the same map, fighter, loadout and match rules', async () => {

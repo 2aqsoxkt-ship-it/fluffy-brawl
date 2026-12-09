@@ -5,6 +5,7 @@ import './style/room-invite.css';
 import './style/hud.css';
 import './style/controls.css';
 import './style/settings.css';
+import './style/practice-hub.css';
 
 import { assets } from './game/assets.js';
 import { Showcase } from './game/showcase.js';
@@ -13,6 +14,8 @@ import { Sfx } from './game/sfx.js';
 import { TouchInput } from './game/input.js';
 import { Screens } from './ui/screens.js';
 import { SettingsPanel } from './ui/settings.js';
+import { PracticeHub } from './ui/practice-hub.js';
+import type { PracticeChallenge } from './shared/practice-challenges.js';
 import { defaultGamePreferences, isSoftwareWebGL, readGamePreferences, RenderBudget, saveGamePreferences } from './game/preferences.js';
 import type { GamePreferences } from './game/preferences.js';
 import { LocalSession, NetSession } from './net/session.js';
@@ -28,7 +31,7 @@ import type { SkillLoadout } from './shared/loadouts.js';
 import { getStage, isStageId } from './shared/stages.js';
 import type { StageId } from './shared/stages.js';
 
-type Mode = 'quick' | 'brawl' | 'friend' | 'solo' | 'join';
+type Mode = 'quick' | 'brawl' | 'friend' | 'solo' | 'join' | 'challenge';
 
 const $ = <T extends HTMLElement>(sel: string) => document.querySelector(sel) as T;
 const MATCH_RULES_KEY = 'fb_match_rules_v1';
@@ -53,6 +56,9 @@ class App {
   private showcase = new Showcase();
   private screens: Screens;
   private settings: SettingsPanel;
+  private practice: PracticeHub;
+  private pendingChallenge: PracticeChallenge | null = null;
+  private activeChallenge: PracticeChallenge | null = null;
   private preferences = readGamePreferences();
   private settingsInput: { input: TouchInput; enabled: boolean } | null = null;
   private sfx = new Sfx();
@@ -112,6 +118,13 @@ class App {
       reset: () => this.updatePreferences(defaultGamePreferences()),
       onClose: () => this.restoreSettingsControls(),
     });
+    this.practice = new PracticeHub({
+      onStart: (definition) => this.prepareChallenge(definition),
+      onBack: () => {
+        if (this.activeChallenge) this.leaveChallenge(true);
+        else this.practice.close();
+      },
+    });
     this.sfx.enabled = this.preferences.sound;
 
     const wsProto = location.protocol === 'https:' ? 'wss:' : 'ws:';
@@ -135,6 +148,13 @@ class App {
       this.last = performance.now();
       this.lastLobbyDraw = -Infinity;
       this.renderBudget.resetSamples();
+      this.refreshLocalPause();
+    });
+    window.addEventListener('keydown', (e) => {
+      if (e.key !== 'Escape' || e.repeat || e.defaultPrevented || this.settings.opened || !this.battle || this.resultShown) return;
+      if (document.querySelector('#hud-root .hud-modal:not(.hidden)')) return;
+      const button = document.querySelector<HTMLElement>('#hud-root .hud-actions [data-a=settings]');
+      if (button) { e.preventDefault(); this.openSettings(button, true); }
     });
     window.addEventListener('pointerdown', () => this.sfx.unlock(), { once: true });
     window.addEventListener('keydown', () => this.sfx.unlock(), { once: true });
@@ -187,14 +207,14 @@ class App {
         this.clearRoomRequest();
         this.screens.toast('连接已断开，请重连后重试');
       }
-      if (st === 'offline' && this.battle) this.screens.toast('连接中断，正在自动重连…');
+      if (st === 'offline' && this.battle && this.session === s) this.screens.toast('连接中断，正在自动重连…');
     });
     // A returning server connection must not take over an active offline round.
     s.on('room', (room) => {
-      if (!(this.battle && this.session instanceof LocalSession)) this.handleRoom(room);
+      if (!this.pendingChallenge && !this.activeChallenge && !(this.battle && this.session instanceof LocalSession)) this.handleRoom(room);
     });
     s.on('matchStart', (start) => {
-      if (!(this.battle && this.session instanceof LocalSession)) this.startBattle(start, s);
+      if (!this.pendingChallenge && !this.activeChallenge && !(this.battle && this.session instanceof LocalSession)) this.startBattle(start, s);
     });
     s.on('snap', ({ snap }) => {
       if (this.session === s) this.battle?.onSnapshot(snap);
@@ -212,7 +232,7 @@ class App {
         $('#hud-root').style.display = 'none';
         $('#controls-root').style.display = 'none';
         this.screens.showResult(
-          { winner, players, selfId },
+          { winner, players, selfId, context: this.resultContext() },
           {
             onRematch: () => this.rematch(),
             onLobby: () => this.backToLobby(),
@@ -238,8 +258,11 @@ class App {
   private bindLocal(s: LocalSession) {
     s.on('matchStart', (start) => this.startBattle(start, s));
     s.on('snap', ({ snap }) => {
-      if (this.session === s) this.battle?.onSnapshot(snap);
+      if (this.session !== s) return;
+      this.battle?.onSnapshot(snap);
+      if (this.activeChallenge && !this.resultShown && this.practice.update(snap)) this.finishChallenge();
     });
+    s.on('error', ({ msg }) => { if (this.session === s) this.screens.toast(msg); });
     s.on('room', () => {});
     s.on('left', () => {});
   }
@@ -257,6 +280,7 @@ class App {
       onBrawl: () => this.openSelect('brawl'),
       onFriend: () => this.openSelect('friend'),
       onSolo: () => this.openSelect('solo'),
+      onChallenge: () => this.practice.open(),
       onJoin: (code) => {
         this.joinCode = code;
         this.openSelect('join');
@@ -284,10 +308,16 @@ class App {
       this.settingsInput = { input: battle.input, enabled: battle.input.enabled };
       battle.suspendInputForSettings();
     }
-    this.settings.open(inMatch, trigger);
+    this.settings.open(inMatch, trigger, Boolean(battle && this.session instanceof LocalSession));
+    this.refreshLocalPause();
+  }
+
+  private refreshLocalPause() {
+    this.local?.setPaused(document.hidden || Boolean(this.battle && this.session === this.local && this.settings.opened));
   }
 
   private restoreSettingsControls() {
+    this.refreshLocalPause();
     const saved = this.settingsInput;
     this.settingsInput = null;
     if (saved && this.battle?.input === saved.input && !this.battle.hasEnded && !this.resultShown) {
@@ -323,9 +353,11 @@ class App {
       friend: ['好友开房', '邀请'],
       solo: ['单机练习', 'AI'],
       join: ['好友房', this.joinCode ? `房号 ${this.joinCode}` : '加入'],
+      challenge: [this.pendingChallenge?.name ?? '训练挑战',
+        this.pendingChallenge ? getStage(this.pendingChallenge.stageId).name + ' · ' + this.pendingChallenge.rules.durationSec + ' 秒' : '单人'],
     };
     const [m, sub] = labels[mode];
-    const confirmLabel = mode === 'friend' ? '创建房间' : mode === 'join' ? '加入房间' : mode === 'solo' ? '开始练习' : '开始战斗';
+    const confirmLabel = mode === 'friend' ? '创建房间' : mode === 'join' ? '加入房间' : mode === 'solo' ? '开始练习' : mode === 'challenge' ? '开始挑战' : '开始战斗';
     this.screens.showSelect({
       mode: m,
       sub,
@@ -355,7 +387,8 @@ class App {
       onConfirm: () => this.confirmSelect(),
       onBack: () => {
         syncRoomShareUrl(null);
-        this.showLobby();
+        if (mode === 'challenge') this.leaveChallenge(true);
+        else this.showLobby();
       },
       onRotate: (dx) => this.showcase.rotate(dx),
     });
@@ -363,6 +396,10 @@ class App {
 
   private confirmSelect() {
     this.sfx.unlock();
+    if (this.mode === 'challenge') {
+      if (this.pendingChallenge) this.startChallenge(this.pendingChallenge);
+      return;
+    }
     if (this.mode === 'solo') {
       this.playLocal();
       return;
@@ -377,7 +414,7 @@ class App {
     }
     if (this.net.status !== 'online') {
       if (this.mode === 'friend') {
-        this.screens.toast('正在连接房间服，请稍等 2 秒再点创建房间');
+        this.screens.toast('房间服还没连上。等连接后再开房，或先到单机练习。');
         return;
       }
       this.screens.toast('联机服未连接，已切换单机对战');
@@ -417,6 +454,53 @@ class App {
     this.screens.setRoomRequestPending(null);
   }
 
+  private prepareChallenge(definition: PracticeChallenge) {
+    if (this.activeChallenge?.id === definition.id && this.resultShown) {
+      this.startChallenge(definition);
+      return;
+    }
+    this.practice.close();
+    this.pendingChallenge = definition;
+    this.openSelect('challenge');
+  }
+
+  private startChallenge(definition: PracticeChallenge) {
+    this.practice.close();
+    this.pendingChallenge = null;
+    this.activeChallenge = definition;
+    this.mode = 'challenge';
+    this.maxPlayers = 2;
+    this.local?.dispose();
+    const local = new LocalSession(definition.botMode, definition.rules, this.skillLoadout[this.charId], definition.opponentCharId);
+    this.local = local;
+    local.name = this.net.name;
+    this.bindLocal(local);
+    this.session = local;
+    this.practice.begin(definition.id, local.id);
+    local.quickMatch(2, this.charId, definition.stageId);
+    this.refreshLocalPause();
+  }
+
+  private finishChallenge() {
+    if (this.resultShown || !this.activeChallenge) return;
+    this.resultShown = true;
+    this.closeSettingsForTransition();
+    this.input?.setEnabled(false);
+    this.local?.dispose();
+    $('#hud-root').style.display = 'none';
+    $('#controls-root').style.display = 'none';
+  }
+
+  private leaveChallenge(reopen: boolean) {
+    this.local?.dispose();
+    this.local = null;
+    this.session = null;
+    this.pendingChallenge = this.activeChallenge = null;
+    this.practice.close();
+    this.showLobby();
+    if (reopen) this.practice.open();
+  }
+
   private playLocal() {
     this.local?.dispose();
     this.local = new LocalSession(this.mode === 'solo' ? this.practiceBotMode : 'active', this.mode === 'solo' ? this.customRules : undefined, this.skillLoadout[this.charId]);
@@ -425,6 +509,7 @@ class App {
     this.session = this.local;
     this.maxPlayers = this.mode === 'brawl' ? 3 : 2;
     this.local.quickMatch(this.maxPlayers, this.charId, this.stageId);
+    this.refreshLocalPause();
   }
 
   private handleRoom(room: RoomStateMsg) {
@@ -518,21 +603,29 @@ class App {
       {
         onEnd: (winner, snap) => this.finishMatch(winner, snap),
         onToast: (msg) => this.screens.toast(msg),
-        onExit: () => this.backToLobby(),
+        onExit: () => this.activeChallenge ? this.leaveChallenge(true) : this.backToLobby(),
         onSettings: (trigger) => this.openSettings(trigger, true),
+        trial: this.activeChallenge !== null,
         getHaptics: () => this.preferences.haptics,
         getCameraEffects: () => this.preferences.cameraEffects,
       },
       this.input,
       stage,
     );
+    if (session instanceof LocalSession) {
+      const pauseButton = document.querySelector<HTMLElement>('#hud-root .hud-actions [data-a=settings]');
+      if (pauseButton) {
+        pauseButton.textContent = 'Ⅱ 暂停';
+        pauseButton.setAttribute('aria-label', '暂停并打开设置');
+      }
+    }
     const { w, h } = this.logicalSize();
     this.battle.resize(w, h);
     this.onResize();
   }
 
   private finishMatch(winner: string | null, snap: Snapshot) {
-    if (this.resultShown) return;
+    if (this.resultShown || this.activeChallenge) return;
     this.resultShown = true;
     this.closeSettingsForTransition();
     const selfId = this.session?.id ?? 'local';
@@ -550,12 +643,19 @@ class App {
       bot: p.bot,
     }));
     this.screens.showResult(
-      { winner, players, selfId },
+      { winner, players, selfId, context: this.resultContext() },
       {
         onRematch: () => this.rematch(),
         onLobby: () => this.backToLobby(),
       },
     );
+  }
+
+  private resultContext() {
+    const stageId = this.battle?.stage.id;
+    const local = this.session instanceof LocalSession;
+    const modeLabel = local ? '单机对局' : this.mode === 'friend' || this.mode === 'join' ? '好友房' : this.maxPlayers === 3 ? '三人乱斗' : '快速对战';
+    return { stageId, modeLabel, rematchLabel: local ? '再来一局' : this.mode === 'friend' || this.mode === 'join' ? '回房准备' : '再来一局' };
   }
 
   private rematch() {
