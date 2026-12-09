@@ -192,10 +192,16 @@ export class FighterView {
 
     const visible = snap.alive || act.action === 'ko';
     this.root.visible = visible;
-    // 无敌帧用护盾光晕提示，而不是整只角色闪烁消失
-    const shieldOn = snap.alive && snap.invuln > 0 && snap.action !== 'dodge';
+    // 格挡时亮起明显蓝盾光罩；无敌帧用柔和光晕提示
+    const guarding = snap.alive && act.action === 'guard';
+    const shieldOn = guarding || (snap.alive && snap.invuln > 0 && snap.action !== 'dodge');
     const shieldMat = this.shield.material as THREE.SpriteMaterial;
-    shieldMat.opacity = shieldOn ? 0.1 + Math.sin(now * 10) * 0.04 : Math.max(0, shieldMat.opacity - dt * 4);
+    shieldMat.opacity = guarding
+      ? 0.55 + Math.sin(now * 14) * 0.1
+      : shieldOn
+        ? 0.1 + Math.sin(now * 10) * 0.04
+        : Math.max(0, shieldMat.opacity - dt * 4);
+    this.shield.scale.setScalar(guarding ? 3.05 : 2.8);
     this.shield.visible = shieldOn || shieldMat.opacity > 0.01;
     if (this.tag.visible) this.tag.position.y = this.baseHeight + 0.3;
 

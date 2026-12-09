@@ -2,12 +2,16 @@ import * as THREE from 'three';
 import type { InputFrame, PlayerSnapshot, Snapshot } from '../shared/types.js';
 import { getChar } from '../shared/characters.js';
 
-export type ActionKind = 'attack' | 's1' | 's2' | 'dodge' | 'ult' | 'swap';
+import { DODGE_MAX_CHARGES, DODGE_RECHARGE_SEC } from '../shared/constants.js';
+
+export type ActionKind = 'attack' | 's1' | 's2' | 's3' | 'dodge' | 'ult' | 'swap';
 
 interface Pending {
   attack: boolean;
+  charge: boolean;
   s1: boolean;
   s2: boolean;
+  s3: boolean;
   dodge: boolean;
   ult: boolean;
   swap: boolean;
@@ -21,7 +25,8 @@ export class TouchInput {
   dirZ = 0;
   mag = 0;
   dash = false;
-  pending: Pending = { attack: false, s1: false, s2: false, dodge: false, ult: false, swap: false, aimX: null, aimZ: null };
+  pending: Pending = { attack: false, charge: false, s1: false, s2: false, s3: false, dodge: false, ult: false, swap: false, aimX: null, aimZ: null };
+  guardHeld = false;
   camera: THREE.Camera | null = null;
   private root: HTMLDivElement;
   private stickZone: HTMLDivElement;
@@ -35,6 +40,12 @@ export class TouchInput {
   private cdMaps = new Map<ActionKind, HTMLDivElement>();
   private cdTexts = new Map<ActionKind, HTMLSpanElement>();
   private holdAttack: number | null = null;
+  private atkDownAt = 0;
+  private atkCharged = false;
+  private dodgeDownAt = 0;
+  private dodgeTimer: number | null = null;
+  private dodgeGuardActive = false;
+  private dodgeDotsEl!: HTMLDivElement;
   private aim: { kind: ActionKind; id: number; startX: number; startY: number; moved: boolean; point: THREE.Vector3 | null } | null = null;
   private keys = new Set<string>();
   private charId: 'duo' | 'office' | 'girl' = 'girl';
@@ -57,10 +68,11 @@ export class TouchInput {
       <div class="pad">
         <button class="btn btn-ult" data-a="ult"><span class="ico">✦</span><em class="label">大招</em><div class="cd"></div><span class="cdt"></span><div class="gold-ring"></div></button>
         <button class="btn btn-swap" data-a="swap"><span class="ico">⇄</span><em class="label">换位</em></button>
-        <button class="btn btn-s2" data-a="s2"><span class="ico">②</span><em class="label">技能2</em><div class="cd"></div><span class="cdt"></span></button>
-        <button class="btn btn-s1" data-a="s1"><span class="ico">①</span><em class="label">技能1</em><div class="cd"></div><span class="cdt"></span></button>
-        <button class="btn btn-dodge" data-a="dodge"><span class="ico">↯</span><em class="label">闪避</em><div class="cd"></div><span class="cdt"></span></button>
-        <button class="btn btn-atk" data-a="attack"><span class="ico">✊</span><em class="label">普攻</em></button>
+        <button class="btn btn-s3" data-a="s3"><span class="tag"></span><span class="ico">③</span><em class="label">技能3</em><div class="cd"></div><span class="cdt"></span></button>
+        <button class="btn btn-s2" data-a="s2"><span class="tag"></span><span class="ico">②</span><em class="label">技能2</em><div class="cd"></div><span class="cdt"></span></button>
+        <button class="btn btn-s1" data-a="s1"><span class="tag"></span><span class="ico">①</span><em class="label">技能1</em><div class="cd"></div><span class="cdt"></span></button>
+        <button class="btn btn-dodge" data-a="dodge"><span class="ico">↯</span><em class="label">闪/挡</em><div class="charges"><i></i><i></i></div><div class="cd"></div><span class="cdt"></span></button>
+        <button class="btn btn-atk" data-a="attack"><span class="ico">✊</span><em class="label">普攻/蓄</em></button>
       </div>
       <div class="aim-reticle"><div class="r-ring"></div><div class="r-dot"></div></div>
     `;
@@ -70,6 +82,7 @@ export class TouchInput {
     this.knob = this.root.querySelector('.stick-knob')!;
     this.pad = this.root.querySelector('.pad')!;
     this.reticle = this.root.querySelector('.aim-reticle')!;
+    this.dodgeDotsEl = this.root.querySelector('.btn-dodge .charges') as HTMLDivElement;
 
     for (const el of Array.from(this.root.querySelectorAll<HTMLButtonElement>('.btn'))) {
       const kind = el.dataset.a as ActionKind;
@@ -95,10 +108,23 @@ export class TouchInput {
   setChar(charId: 'duo' | 'office' | 'girl') {
     this.charId = charId;
     const ch = getChar(charId);
-    const s1 = this.buttons.get('s1')!;
-    const s2 = this.buttons.get('s2')!;
-    s1.querySelector('.label')!.textContent = ch.skills[0].name.slice(0, 5);
-    s2.querySelector('.label')!.textContent = ch.skills[1].name.slice(0, 5);
+    const slots: [ActionKind, number][] = [
+      ['s1', 0],
+      ['s2', 1],
+      ['s3', 2],
+    ];
+    for (const [k, idx] of slots) {
+      const btn = this.buttons.get(k);
+      const s = ch.skills[idx];
+      if (!btn || !s) continue;
+      btn.querySelector('.ico')!.textContent = s.icon;
+      btn.querySelector('.label')!.textContent = s.name.slice(0, 5);
+      const tag = btn.querySelector('.tag') as HTMLElement | null;
+      if (tag) {
+        tag.textContent = s.tags[0] || '';
+        tag.classList.toggle('breaker', !!s.breaker);
+      }
+    }
     const ultBtn = this.buttons.get('ult')!;
     ultBtn.querySelector('.label')!.textContent = '大招';
     ultBtn.style.setProperty('--c', ch.color2);
@@ -184,7 +210,7 @@ export class TouchInput {
   }
 
   private bindButton(el: HTMLButtonElement, kind: ActionKind) {
-    const aimable = kind === 's1' || kind === 's2';
+    const aimable = kind === 's1' || kind === 's2' || kind === 's3';
     el.addEventListener('pointerdown', (e) => {
       if (!this.enabled) return;
       e.preventDefault();
@@ -192,8 +218,23 @@ export class TouchInput {
       el.classList.add('press');
       el.setPointerCapture(e.pointerId);
       if (kind === 'attack') {
+        this.atkDownAt = performance.now();
+        this.atkCharged = false;
         this.pending.attack = true;
-        this.startHoldAttack();
+        this.stopHoldAttack();
+        this.holdAttack = window.setTimeout(() => {
+          this.atkCharged = true;
+          el.classList.add('charged');
+        }, 340);
+      } else if (kind === 'dodge') {
+        this.dodgeDownAt = performance.now();
+        this.dodgeGuardActive = false;
+        if (this.dodgeTimer) clearTimeout(this.dodgeTimer);
+        this.dodgeTimer = window.setTimeout(() => {
+          this.dodgeGuardActive = true;
+          this.guardHeld = true;
+          el.classList.add('guarding');
+        }, 170);
       } else if (aimable) {
         const pt = this.toAppPoint(e.clientX, e.clientY);
         this.aim = { kind, id: e.pointerId, startX: pt.x, startY: pt.y, moved: false, point: null };
@@ -211,8 +252,26 @@ export class TouchInput {
       if (this.aim.moved) this.updateAim(e.clientX, e.clientY);
     });
     const up = (e: PointerEvent) => {
-      el.classList.remove('press');
-      if (kind === 'attack') this.stopHoldAttack();
+      el.classList.remove('press', 'charged', 'guarding');
+      if (kind === 'attack') {
+        this.stopHoldAttack();
+        if (this.atkCharged || performance.now() - this.atkDownAt >= 340) {
+          this.pending.charge = true;
+        }
+        this.atkCharged = false;
+      }
+      if (kind === 'dodge') {
+        if (this.dodgeTimer) {
+          clearTimeout(this.dodgeTimer);
+          this.dodgeTimer = null;
+        }
+        if (this.dodgeGuardActive) {
+          this.guardHeld = false;
+          this.dodgeGuardActive = false;
+        } else if (performance.now() - this.dodgeDownAt < 260) {
+          this.fire('dodge');
+        }
+      }
       if (this.aim && this.aim.id === e.pointerId) {
         const p = this.aim.moved ? this.aim.point : null;
         this.aim = null;
@@ -226,7 +285,13 @@ export class TouchInput {
     };
     el.addEventListener('pointerup', up);
     el.addEventListener('pointercancel', () => {
-      el.classList.remove('press');
+      el.classList.remove('press', 'charged', 'guarding');
+      if (kind === 'dodge') {
+        if (this.dodgeTimer) clearTimeout(this.dodgeTimer);
+        this.dodgeTimer = null;
+        this.guardHeld = false;
+        this.dodgeGuardActive = false;
+      }
       if (this.aim?.kind === kind) {
         this.aim = null;
         this.reticle.classList.remove('show');
@@ -235,17 +300,9 @@ export class TouchInput {
     });
   }
 
-  private startHoldAttack() {
-    this.stopHoldAttack();
-    this.holdAttack = window.setInterval(() => {
-      if (!this.enabled) return;
-      this.pending.attack = true;
-    }, 190);
-  }
-
   private stopHoldAttack() {
     if (this.holdAttack !== null) {
-      clearInterval(this.holdAttack);
+      clearTimeout(this.holdAttack);
       this.holdAttack = null;
     }
   }
@@ -254,6 +311,7 @@ export class TouchInput {
     if (kind === 'attack') this.pending.attack = true;
     else if (kind === 's1') this.pending.s1 = true;
     else if (kind === 's2') this.pending.s2 = true;
+    else if (kind === 's3') this.pending.s3 = true;
     else if (kind === 'dodge') this.pending.dodge = true;
     else if (kind === 'ult') this.pending.ult = true;
     else if (kind === 'swap') this.pending.swap = true;
@@ -288,8 +346,10 @@ export class TouchInput {
     if (['arrowup', 'arrowdown', 'arrowleft', 'arrowright', ' '].includes(k)) e.preventDefault();
     if (!down) return;
     if (k === 'j') this.pending.attack = true;
+    if (k === 'o') this.pending.charge = true;
     if (k === 'k') this.pending.s1 = true;
     if (k === 'l') this.pending.s2 = true;
+    if (k === 'i') this.pending.s3 = true;
     if (k === ' ') this.pending.dodge = true;
     if (k === 'u') this.pending.ult = true;
     if (k === 'e') this.pending.swap = true;
@@ -329,17 +389,22 @@ export class TouchInput {
       mz: mag > 0.08 ? mz : 0,
       dash,
       attack: p.attack,
+      charge: p.charge,
       s1: p.s1,
       s2: p.s2,
+      s3: p.s3,
       dodge: p.dodge,
       ult: p.ult,
       swap: p.swap,
+      guard: this.guardHeld || this.keys.has('h'),
       aimX: p.aimX,
       aimZ: p.aimZ,
     };
     p.attack = false;
+    p.charge = false;
     p.s1 = false;
     p.s2 = false;
+    p.s3 = false;
     p.dodge = false;
     p.ult = false;
     p.swap = false;
@@ -354,14 +419,26 @@ export class TouchInput {
     const ch = getChar(me.charId);
     this.setCd('s1', me.cd1, ch.skills[0].cd);
     this.setCd('s2', me.cd2, ch.skills[1].cd);
-    this.setCd('dodge', me.cdDodge, 1.6);
+    this.setCd('s3', me.cd3, ch.skills[2].cd);
+    this.setCd('dodge', me.dodgeCharges === 0 ? me.cdDodge : 0, DODGE_RECHARGE_SEC);
+    if (this.dodgeDotsEl) {
+      const dots = this.dodgeDotsEl.querySelectorAll('i');
+      dots.forEach((d, idx) => d.classList.toggle('on', idx < me.dodgeCharges));
+    }
+    const linkOn = me.link > 0.05;
+    const counterOn = me.counter > 0.05;
+    this.buttons.get('s1')?.classList.toggle('link-ready', linkOn && me.cd1 <= 0.05);
+    this.buttons.get('s2')?.classList.toggle('link-ready', linkOn && me.cd2 <= 0.05);
+    this.buttons.get('s3')?.classList.toggle('link-ready', linkOn && me.cd3 <= 0.05);
     const ultBtn = this.buttons.get('ult')!;
     ultBtn.classList.toggle('ready', me.energy >= 100);
     ultBtn.style.setProperty('--ep', `${Math.min(100, me.energy)}%`);
     const atk = this.buttons.get('attack')!;
     atk.classList.toggle('combo', me.combo > 0 && me.action === 'attack');
+    atk.classList.toggle('counter-ready', counterOn);
     this.root.classList.toggle('dim', !me.alive);
     this.charId = me.charId;
+    void DODGE_MAX_CHARGES;
   }
 
   private setCd(kind: ActionKind, remain: number, total: number) {

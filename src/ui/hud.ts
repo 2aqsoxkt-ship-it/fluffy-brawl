@@ -8,6 +8,7 @@ interface Card {
   hp: HTMLDivElement;
   ghost: HTMLDivElement;
   energy: HTMLDivElement | null;
+  shield: HTMLDivElement | null;
   nameEl: HTMLSpanElement;
   livesEl: HTMLSpanElement;
   ghostVal: number;
@@ -192,6 +193,7 @@ export class Hud {
         <div class="pname"><i class="ch-dot"></i><span class="nm">${escapeHtml(p.name.replace(/·AI$/, ''))}</span><span class="lives"></span></div>
         <div class="hpbar"><div class="ghost"></div><div class="fill"></div><div class="ticks"></div></div>
         <div class="energy ${local ? '' : 'hide'}"><div class="efill"></div></div>
+        <div class="shield ${local ? '' : 'hide'}"><div class="sfill"></div></div>
       `;
       (local ? this.leftWrap : this.rightWrap).appendChild(el);
       const card: Card = {
@@ -200,6 +202,7 @@ export class Hud {
         hp: el.querySelector('.fill') as HTMLDivElement,
         ghost: el.querySelector('.ghost') as HTMLDivElement,
         energy: el.querySelector('.efill') as HTMLDivElement | null,
+        shield: el.querySelector('.sfill') as HTMLDivElement | null,
         nameEl: el.querySelector('.nm') as HTMLSpanElement,
         livesEl: el.querySelector('.lives') as HTMLSpanElement,
         ghostVal: 1,
@@ -227,6 +230,7 @@ export class Hud {
       if (card.livesEl.textContent !== lives) card.livesEl.textContent = lives;
       if (p.id === localId) {
         if (card.energy) card.energy.style.transform = `scaleX(${p.energy / 100})`;
+        if (card.shield) card.shield.style.transform = `scaleX(${Math.max(0, Math.min(1, p.shield / 100))})`;
       }
       card.el.classList.toggle('dead', !p.alive);
       card.el.classList.toggle('low', hp < 0.3 && p.alive);

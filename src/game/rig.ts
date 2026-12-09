@@ -241,7 +241,8 @@ export function updateRigBones(b: RigBones, a: LimbAnimInput) {
       }
       case 'attack':
       case 'skill1':
-      case 'skill2': {
+      case 'skill2':
+      case 'skill3': {
         const hit = Math.sin(prog * Math.PI);
         // 双前爪向前猛抓扑咬 + 后腿蹬地
         legFL.rotation.x = -1.25 * hit;
@@ -304,7 +305,8 @@ export function updateRigBones(b: RigBones, a: LimbAnimInput) {
       break;
     case 'attack':
     case 'skill1':
-    case 'skill2': {
+    case 'skill2':
+    case 'skill3': {
       const hit = Math.sin(prog * Math.PI);
       torso.rotation.x = 0.35 * hit;
       torso.rotation.y = Math.sin(prog * Math.PI * 2) * 0.35;

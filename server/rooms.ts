@@ -189,9 +189,11 @@ export class Room {
             attack: false,
             s1: false,
             s2: false,
+            s3: false,
             dodge: false,
             ult: false,
             swap: false,
+            charge: false,
             aimX: null,
             aimZ: null,
           };
@@ -204,11 +206,10 @@ export class Room {
     const snap = stepMatch(m);
     this.tickCount += 1;
     this.lastSnapshot = snap;
-    if (this.tickCount % 2 === 0 || m.phase === 'ended') {
-      const payload = { t: 'snap' as const, snap, serverTime: Date.now() };
-      for (const mem of this.members) {
-        if (mem.ws) send(mem.ws, payload);
-      }
+    // 全 30Hz 推送快照（从 15Hz 翻倍），彻底消除移动与动作的阶梯顿挫感
+    const payload = { t: 'snap' as const, snap, serverTime: Date.now() };
+    for (const mem of this.members) {
+      if (mem.ws) send(mem.ws, payload);
     }
     if (m.phase === 'ended' && this.phase === 'playing') {
       this.phase = 'result';

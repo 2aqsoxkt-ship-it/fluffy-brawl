@@ -14,7 +14,8 @@ import { moveSpeedFactor } from '../shared/sim.js';
 import type { InputFrame, MatchStartMsg, PlayerBrief, PlayerSnapshot, SimEvent, Snapshot } from '../shared/types.js';
 import type { SessionLike } from '../shared/protocol.js';
 
-const INTERP_DELAY = 0.12;
+const INTERP_ONLINE = 0.07;
+const INTERP_LOCAL = 0.034;
 const TICK = 1 / 30;
 const shortAngle = (a: number) => Math.atan2(Math.sin(a), Math.cos(a));
 
@@ -247,15 +248,53 @@ export class Battle {
         case 'cast': {
           const st = this.latest?.players.find((p) => p.id === e.src);
           if (!st) break;
-          const color = getChar(st.charId).color;
+          const ch = getChar(st.charId);
+          const color = ch.color;
+          const sk = ch.skills.find((x) => x.id === e.skill);
           this.sfx.cast();
           v3.set(st.x, 0.1, st.z);
           this.fx.ringShock(v3, 1.4, new THREE.Color(color).getHex(), 0.3);
+          if (sk) {
+            this.hud.float(new THREE.Vector3(st.x, st.y + ch.height + 0.55, st.z), `${sk.icon} ${sk.name}`, 'info');
+          }
           if (st.charId === 'office' && e.skill === 'office_s2') {
             this.fx.glow(new THREE.Vector3(e.aimX, 0.4, e.aimZ), 0xffb066, 2.4, 0.3);
           }
-          if (e.skill === 'girl_s2' || e.skill === 'duo_s1') {
+          if (e.skill === 'girl_s2' || e.skill === 'duo_s1' || e.skill === 'girl_s3' || e.skill === 'duo_s3') {
             this.shake = Math.max(this.shake, 0.18);
+          }
+          break;
+        }
+        case 'block': {
+          v3.set(e.x, e.y, e.z);
+          this.fx.ringShock(v3, 1.1, 0x6cf5ff, 0.22);
+          this.hud.float(v3, '格挡', 'info');
+          this.sfx.ui();
+          if (e.dst === this.localId) this.vibrate(14);
+          break;
+        }
+        case 'guardbreak': {
+          v3.set(e.x, e.y, e.z);
+          this.fx.auraBurst(v3, 0xffd166, 2.1);
+          this.hud.float(v3, '破防!', 'crit');
+          this.sfx.hit(true);
+          this.shake = Math.max(this.shake, 0.52);
+          this.hitstop = Math.max(this.hitstop, 0.09);
+          if (e.dst === this.localId || e.src === this.localId) this.vibrate(45);
+          break;
+        }
+        case 'link': {
+          const st = this.latest?.players.find((p) => p.id === e.src);
+          if (st && e.src === this.localId) {
+            this.hud.float(new THREE.Vector3(st.x, st.y + 1.5, st.z), '连携 +20%', 'crit');
+          }
+          break;
+        }
+        case 'counter': {
+          const st = this.latest?.players.find((p) => p.id === e.src);
+          if (st) {
+            this.hud.float(new THREE.Vector3(st.x, st.y + 1.7, st.z), '完美反击!', 'crit');
+            if (e.src === this.localId) this.hud.flash(0.3);
           }
           break;
         }
@@ -437,9 +476,9 @@ export class Battle {
       act = 'ult';
       dur = ch.ult.dur;
       skill = ch.ult.id;
-    } else if (f.dodge && me.cdDodge <= 0.02) {
+    } else if (f.dodge && me.dodgeCharges > 0) {
       act = 'dodge';
-      dur = 0.3;
+      dur = 0.28;
     } else if (f.s1 && me.cd1 <= 0.02) {
       act = 'skill1';
       skill = ch.skills[0].id;
@@ -450,6 +489,17 @@ export class Battle {
       skill = ch.skills[1].id;
       const s = ch.skills[1];
       dur = s.windup + s.active + s.recovery;
+    } else if (f.s3 && me.cd3 <= 0.02) {
+      act = 'skill3';
+      skill = ch.skills[2].id;
+      const s = ch.skills[2];
+      dur = s.windup + s.active + s.recovery;
+    } else if (f.charge) {
+      act = 'attack';
+      comboIndex = 4;
+      const step = ch.charge;
+      dur = step.windup + step.active + step.recovery;
+      skill = 'charge';
     } else if (f.attack) {
       act = 'attack';
       comboIndex = this.chain;
@@ -513,12 +563,14 @@ export class Battle {
   private updateViews(dt: number, now: number) {
     const snap = this.latest;
     if (!snap) return;
-    const renderTime = performance.now() / 1000 - INTERP_DELAY;
+    const isLocalMode = this.localId === 'local';
+    const renderTime = performance.now() / 1000 - (isLocalMode ? INTERP_LOCAL : INTERP_ONLINE);
     for (const p of snap.players) {
       const v = this.views.get(p.id);
       if (!v) continue;
       let base: ViewSnap;
-      if (p.id === this.localId && this.pred.init) {
+      // 单机模式直接按 30Hz 快照做平滑插值，消除客户端预测与本地权威互相拉扯的抖动
+      if (p.id === this.localId && this.pred.init && !isLocalMode) {
         base = {
           x: this.pred.x,
           y: p.y,
@@ -548,17 +600,18 @@ export class Battle {
           invuln: p.invuln,
         };
       }
-      const ov =
-        p.id === this.localId && this.override
-          ? {
-              action: this.override.action,
-              actT: this.override.t * 30,
-              actDur: this.override.dur * 30,
-              skill: this.override.skill,
-              comboIndex: this.override.comboIndex,
-            }
-          : undefined;
-      v.comboIndex = ov?.comboIndex ?? 1;
+      // 单机或服务端已进入对应动作时，完全以真实模拟状态为单一数据源，避免动画与逻辑错位
+      const useOv = !isLocalMode && p.id === this.localId && this.override && p.action !== this.override.action && (p.action === 'idle' || p.action === 'run' || p.action === 'dash');
+      const ov = useOv && this.override
+        ? {
+            action: this.override.action,
+            actT: this.override.t * 30,
+            actDur: this.override.dur * 30,
+            skill: this.override.skill,
+            comboIndex: this.override.comboIndex,
+          }
+        : undefined;
+      v.comboIndex = ov?.comboIndex ?? (p.comboIndex || 1);
       v.update(base, dt, now, ov);
       if (this.fallViews.has(p.id)) v.root.position.y = -(this.fallViews.get(p.id)! ** 2) * 26;
     }

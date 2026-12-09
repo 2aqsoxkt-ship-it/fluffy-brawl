@@ -256,11 +256,17 @@ export class Screens {
       )
       .join('');
     const skills = this.layer.querySelector('.skill-mini') as HTMLDivElement;
-    skills.innerHTML = `
-      <div><em>①</em>${ch.skills[0].icon} ${escapeHtml(ch.skills[0].name)}</div>
-      <div><em>②</em>${ch.skills[1].icon} ${escapeHtml(ch.skills[1].name)}</div>
-      <div class="ult"><em>★</em>${escapeHtml(ch.ult.name)}</div>
-    `;
+    const nums = ['①', '②', '③'];
+    const skillRows = ch.skills
+      .map((s, idx) => {
+        const tag = s.tags[0] ? `<b style="margin-left:4px;font-size:9px;color:${s.breaker ? '#ffd166' : '#6cf5ff'}">[${escapeHtml(s.tags[0])}]</b>` : '';
+        return `<div><em>${nums[idx]}</em>${s.icon} ${escapeHtml(s.name)}${tag}</div>`;
+      })
+      .join('');
+    const routeRow = ch.routes[0]
+      ? `<div style="font-size:10px;opacity:.78;margin-top:2px;color:#bde9ff">连招：${escapeHtml(ch.routes[0].seq)}</div>`
+      : '';
+    skills.innerHTML = `${skillRows}<div class="ult"><em>★</em>${escapeHtml(ch.ult.name)}</div>${routeRow}`;
   }
 
   showRoom(room: RoomStateMsg, h: RoomHandlers) {

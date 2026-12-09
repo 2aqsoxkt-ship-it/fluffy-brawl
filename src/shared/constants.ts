@@ -25,6 +25,16 @@ export const PERFECT_DODGE_TICKS = 7;
 /** 完美闪避后视觉子弹时间时长（秒，客户端表现层） */
 export const BULLET_TIME = 0.55;
 
+/** 闪避最大充能格数与单格恢复时间（秒） */
+export const DODGE_MAX_CHARGES = 2;
+export const DODGE_RECHARGE_SEC = 1.5;
+/** 格挡护盾上限与破防眩晕时长（秒） */
+export const SHIELD_MAX = 100;
+export const GUARD_BREAK_STUN = 1.05;
+/** 普攻命中后的连携取消窗口 & 完美闪避反击窗口（秒） */
+export const LINK_WINDOW_SEC = 0.75;
+export const COUNTER_WINDOW_SEC = 1.5;
+
 export const MAX_PLAYERS = 3;
 
 export const BOT_NAMES = ['阿团', '橘老板', '小岚', '奶茶怪', '周末战神', '打工人'];

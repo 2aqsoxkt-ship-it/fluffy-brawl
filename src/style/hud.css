@@ -615,3 +615,23 @@
   border-color: rgba(255, 95, 130, 0.55);
   color: #ff9ab2;
 }
+
+/* 格挡护盾条 */
+.shield {
+  height: 3px;
+  margin-top: 3px;
+  border-radius: 3px;
+  background: rgba(108, 245, 255, 0.14);
+  overflow: hidden;
+}
+.shield.hide {
+  display: none;
+}
+.shield .sfill {
+  height: 100%;
+  width: 100%;
+  transform-origin: left center;
+  background: linear-gradient(90deg, #4cc9f0, #90f1ff);
+  box-shadow: 0 0 8px rgba(108, 245, 255, 0.65);
+  transition: transform 0.08s linear;
+}

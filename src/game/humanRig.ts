@@ -313,7 +313,8 @@ export function poseHumanRig(b: HumanBones, a: LimbAnimInput) {
       }
       break;
     }
-    case 'skill2': {
+    case 'skill2':
+    case 'skill3': {
       // 连续侧闪 + 反手挑
       const hit = ease(Math.sin(prog * Math.PI));
       apply(b.spine, [0.06, 0.3 * hit, -0.2 * hit]);

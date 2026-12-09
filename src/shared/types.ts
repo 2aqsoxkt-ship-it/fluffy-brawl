@@ -13,6 +13,9 @@ export type ActionKind =
   | 'attack'
   | 'skill1'
   | 'skill2'
+  | 'skill3'
+  | 'guard'
+  | 'stun'
   | 'dodge'
   | 'hit'
   | 'air'
@@ -67,6 +70,20 @@ export interface SkillDef {
   /** 减速持续时间（秒） */
   slowDur: number;
   desc: string;
+  /** 命中格挡时直接破盾 */
+  breaker?: boolean;
+  /** 带霸体：释放期间普攻打不断 */
+  armor?: boolean;
+  /** 飞行物 / 区域的表现类型 */
+  fxKind?: string;
+  /** 技能标签（按钮与选人页展示） */
+  tags: string[];
+}
+
+/** 选人页展示的推荐连招 */
+export interface ComboRoute {
+  name: string;
+  seq: string;
 }
 
 export interface UltDef {
@@ -96,8 +113,11 @@ export interface CharacterDef {
   height: number;
   models: { role: string; file: string }[];
   combo: AttackStep[];
-  skills: [SkillDef, SkillDef];
+  /** 长按普攻释放的蓄力重击（必定破防） */
+  charge: AttackStep;
+  skills: [SkillDef, SkillDef, SkillDef];
   ult: UltDef;
+  routes: ComboRoute[];
   passive: string;
   stats: { power: number; speed: number; tough: number; tech: number };
 }
@@ -110,9 +130,14 @@ export interface InputFrame {
   attack: boolean;
   s1: boolean;
   s2: boolean;
+  s3?: boolean;
   dodge: boolean;
   ult: boolean;
   swap: boolean;
+  /** 按住格挡（持续状态，不是单次触发） */
+  guard?: boolean;
+  /** 蓄力重击（长按普攻后松手触发一次） */
+  charge?: boolean;
   /** 瞄准世界坐标（技能拖拽落点），可为空 */
   aimX: number | null;
   aimZ: number | null;
@@ -141,7 +166,16 @@ export interface PlayerSnapshot {
   slow: number;
   cd1: number;
   cd2: number;
+  cd3: number;
+  /** 距离下一格闪避恢复的秒数（满格时为 0） */
   cdDodge: number;
+  dodgeCharges: number;
+  /** 格挡护盾值 0-100 */
+  shield: number;
+  /** 普攻命中后的技能连携窗口（秒） */
+  link: number;
+  /** 完美闪避后的反击窗口（秒） */
+  counter: number;
   comboIndex: number;
   combo: number;
   skill: string;
@@ -200,7 +234,11 @@ export type SimEvent =
   | { id: number; t: 'boom'; x: number; y: number; z: number; r: number; kind: string }
   | { id: number; t: 'fence'; x: number; z: number; angle: number }
   | { id: number; t: 'swap'; src: string; lead: number }
-  | { id: number; t: 'perfect'; src: string };
+  | { id: number; t: 'perfect'; src: string }
+  | { id: number; t: 'block'; src: string; dst: string; x: number; y: number; z: number }
+  | { id: number; t: 'guardbreak'; src: string; dst: string; x: number; y: number; z: number }
+  | { id: number; t: 'link'; src: string; skill: string }
+  | { id: number; t: 'counter'; src: string };
 
 export interface Snapshot {
   tick: number;

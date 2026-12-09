@@ -344,9 +344,12 @@ wss.on('connection', (ws: WebSocket) => {
           attack: !!f.attack,
           s1: !!f.s1,
           s2: !!f.s2,
+          s3: !!f.s3,
           dodge: !!f.dodge,
           ult: !!f.ult,
           swap: !!f.swap,
+          guard: !!f.guard,
+          charge: !!f.charge,
           aimX: typeof f.aimX === 'number' ? f.aimX : null,
           aimZ: typeof f.aimZ === 'number' ? f.aimZ : null,
         };

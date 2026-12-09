@@ -238,7 +238,32 @@ export function computePose(a: AnimInput): Pose {
     }
 
     case 'skill1':
-    case 'skill2': {
+    case 'skill2':
+    case 'skill3': {
+      if (a.skill === 'girl_s3' || a.skill === 'duo_s3') {
+        // 升龙旋风踢 / 猫狗飞扑挑空：高速腾空螺旋上挑
+        const arc = Math.sin(prog * Math.PI);
+        p.y = arc * 0.95;
+        p.z = arc * 0.65;
+        p.rotY = prog * TAU * 1.5;
+        p.rotX = -0.35 * arc;
+        p.sy = 1 + 0.18 * arc;
+        if (duo) {
+          p.subX = -0.42;
+          p.subZ = 0.25 + arc * 0.7;
+          p.subY = arc * 1.05;
+          p.subRotY = -prog * TAU * 1.5;
+        }
+        break;
+      }
+      if (a.skill === 'office_s3') {
+        // 需求弹窗炮：大幅后仰蓄力 -> 猛力前推发射
+        const hit = Math.sin(prog * Math.PI);
+        p.rotX = -0.45 * (1 - hit) + 0.35 * hit;
+        p.z = 0.32 * hit;
+        p.sx = 1 + 0.12 * hit;
+        break;
+      }
       if (a.skill === 'office_s1') {
         // 转椅大风车：腾空高速 4 圈陀螺狂转
         p.rotY = prog * TAU * 4;
@@ -355,6 +380,23 @@ export function computePose(a: AnimInput): Pose {
         p.subY = 0.35 + Math.sin(prog * Math.PI) * 0.55;
         p.subRotY = -ang * 1.5;
       }
+      break;
+    }
+
+    case 'guard': {
+      // 稳固格挡压低重心
+      p.sy = 0.92;
+      p.sx = 1.06;
+      p.sz = 1.06;
+      p.rotX = -0.08;
+      break;
+    }
+
+    case 'stun': {
+      // 破防眩晕：左右大晃
+      p.rotZ = Math.sin(t * 14) * 0.32;
+      p.rotX = -0.22 + Math.cos(t * 10) * 0.12;
+      p.y = Math.abs(Math.sin(t * 7)) * 0.05;
       break;
     }
 

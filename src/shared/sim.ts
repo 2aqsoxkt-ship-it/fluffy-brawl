@@ -1,13 +1,19 @@
 import {
   ARENA_R,
   COUNTDOWN,
+  COUNTER_WINDOW_SEC,
+  DODGE_MAX_CHARGES,
+  DODGE_RECHARGE_SEC,
   DT,
   GRAVITY,
+  GUARD_BREAK_STUN,
+  LINK_WINDOW_SEC,
   LIVES,
   MATCH_TIME,
   RESPAWN_DELAY,
   RESPAWN_INVULN,
   RINGOUT_KB,
+  SHIELD_MAX,
   TICK_RATE,
   ULT_COST,
 } from './constants.js';
@@ -49,6 +55,9 @@ export interface ActiveAction {
   skillId: string;
   aim: { x: number; z: number } | null;
   heavy: boolean;
+  breaker: boolean;
+  armor: boolean;
+  linked: boolean;
 }
 
 export interface Proj {
@@ -108,8 +117,14 @@ export interface SimPlayer {
   invuln: number;
   slowT: number;
   slowMul: number;
-  cd: [number, number];
-  dodgeCd: number;
+  cd: [number, number, number];
+  dodgeCharges: number;
+  dodgeRecharge: number;
+  shield: number;
+  guarding: boolean;
+  stunT: number;
+  linkT: number;
+  counterT: number;
   comboIndex: number;
   comboWindow: number;
   comboCount: number;
@@ -120,7 +135,7 @@ export interface SimPlayer {
   falling: boolean;
   respawnT: number;
   alive: boolean;
-  buf: { attack: number; s1: number; s2: number; dodge: number; ult: number; swap: number };
+  buf: { attack: number; charge: number; s1: number; s2: number; s3: number; dodge: number; ult: number; swap: number };
   perfectT: number;
   drifting: boolean;
   bouncedCd: number;
@@ -183,8 +198,14 @@ function mkPlayer(id: string, charId: CharId, name: string, bot: boolean, idx: n
     invuln: TICK_RATE,
     slowT: 0,
     slowMul: 0,
-    cd: [0, 0],
-    dodgeCd: 0,
+    cd: [0, 0, 0],
+    dodgeCharges: DODGE_MAX_CHARGES,
+    dodgeRecharge: 0,
+    shield: SHIELD_MAX,
+    guarding: false,
+    stunT: 0,
+    linkT: 0,
+    counterT: 0,
     comboIndex: 0,
     comboWindow: 0,
     comboCount: 0,
@@ -195,7 +216,7 @@ function mkPlayer(id: string, charId: CharId, name: string, bot: boolean, idx: n
     falling: false,
     respawnT: 0,
     alive: true,
-    buf: { attack: 0, s1: 0, s2: 0, dodge: 0, ult: 0, swap: 0 },
+    buf: { attack: 0, charge: 0, s1: 0, s2: 0, s3: 0, dodge: 0, ult: 0, swap: 0 },
     perfectT: 0,
     drifting: false,
     bouncedCd: 0,
@@ -281,7 +302,7 @@ export function nearestEnemy(m: MatchState, p: SimPlayer, maxDist = 999): SimPla
 }
 
 function canAct(p: SimPlayer) {
-  return p.hitstun <= 0 && (p.action === 'idle' || p.action === 'run' || p.action === 'dash');
+  return p.hitstun <= 0 && p.stunT <= 0 && (p.action === 'idle' || p.action === 'run' || p.action === 'dash' || p.action === 'guard');
 }
 
 interface ActionData {
@@ -301,6 +322,9 @@ interface ActionData {
   skillId: string;
   aim: { x: number; z: number } | null;
   heavy: boolean;
+  breaker?: boolean;
+  armor?: boolean;
+  linked?: boolean;
 }
 
 function startAction(m: MatchState, p: SimPlayer, kind: ActionKind, d: ActionData, comboIndex = 0) {
@@ -330,17 +354,22 @@ function startAction(m: MatchState, p: SimPlayer, kind: ActionKind, d: ActionDat
     skillId: d.skillId,
     aim: d.aim,
     heavy: d.heavy,
+    breaker: !!d.breaker,
+    armor: !!d.armor,
+    linked: !!d.linked,
   };
 }
 
-function skillData(s: SkillDef, chRadius: number): ActionData {
+function skillData(s: SkillDef, chRadius: number, linked: boolean): ActionData {
+  const windupMul = linked ? 0.65 : 1;
+  const dmgMul = linked ? 1.2 : 1;
   return {
-    windup: sec(s.windup),
+    windup: Math.max(2, Math.round(sec(s.windup) * windupMul)),
     active: sec(s.active),
     recovery: sec(s.recovery),
-    dmg: s.dmg,
+    dmg: Math.round(s.dmg * dmgMul),
     range: s.kind === 'dashStrike' ? s.range : s.radius,
-    arc: s.kind === 'spin' || s.kind === 'zone' ? 360 : 170,
+    arc: s.kind === 'spin' || s.kind === 'zone' ? 360 : 165,
     radius: s.radius || chRadius,
     kb: s.kb,
     hitstun: sec(s.hitstun),
@@ -351,6 +380,9 @@ function skillData(s: SkillDef, chRadius: number): ActionData {
     skillId: s.id,
     aim: null,
     heavy: true,
+    breaker: !!s.breaker,
+    armor: !!s.armor,
+    linked,
   };
 }
 
@@ -372,6 +404,9 @@ function ultData(u: UltDef): ActionData {
     skillId: u.id,
     aim: null,
     heavy: true,
+    breaker: true,
+    armor: true,
+    linked: false,
   };
 }
 
@@ -399,12 +434,14 @@ function applyHit(
   skillId: string,
   dirX: number,
   dirZ: number,
+  breaker = false,
 ) {
   if (!dst.alive) return;
   if (dst.invuln > 0) {
     if (dst.perfectT > 0 && dst.action === 'dodge') {
       dst.perfectT = 0;
-      dst.energy = Math.min(ULT_COST, dst.energy + 14);
+      dst.energy = Math.min(ULT_COST, dst.energy + 18);
+      dst.counterT = sec(COUNTER_WINDOW_SEC);
       ev(m, { t: 'perfect', src: dst.id });
       if (src.act) src.act.t = Math.max(0, src.act.t - 8);
     }
@@ -412,22 +449,63 @@ function applyHit(
   }
   if (dst.action === 'dodge') return;
 
-  const armor = dst.charId === 'office' && dst.action === 'attack' && dst.dashing;
+  // 完美闪避反击强化：伤害 +35% 且必带破防与重击
+  const isCounter = src.counterT > 0;
+  if (isCounter) {
+    src.counterT = 0;
+    dmg = Math.round(dmg * 1.35);
+    heavy = true;
+    breaker = true;
+    ev(m, { t: 'counter', src: src.id });
+  }
+
+  // 格挡判定：非破防技命中格挡时减伤 80% 并消耗护盾；破防技或护盾归零直接破盾眩晕
+  if (dst.action === 'guard' && dst.shield > 0) {
+    const shieldCost = breaker ? SHIELD_MAX : Math.round(dmg * 1.9 + 6);
+    dst.shield = Math.max(0, dst.shield - shieldCost);
+    if (breaker || dst.shield <= 0) {
+      dst.shield = 0;
+      dst.guarding = false;
+      dst.stunT = sec(GUARD_BREAK_STUN);
+      dst.hitstun = dst.stunT;
+      dst.action = 'stun';
+      dst.act = null;
+      dst.actT = 0;
+      dst.actDur = dst.stunT;
+      dst.velX += dirX * 5.2;
+      dst.velZ += dirZ * 5.2;
+      ev(m, { t: 'guardbreak', src: src.id, dst: dst.id, x: dst.pos.x, y: dst.pos.y + 0.9, z: dst.pos.z });
+      dmg = Math.max(1, Math.round(dmg * 0.6));
+    } else {
+      const chip = Math.max(1, Math.round(dmg * 0.2));
+      dst.hp = Math.max(1, dst.hp - chip);
+      dst.velX += dirX * 2.2;
+      dst.velZ += dirZ * 2.2;
+      dst.energy = Math.min(ULT_COST, dst.energy + 4);
+      ev(m, { t: 'block', src: src.id, dst: dst.id, x: dst.pos.x, y: dst.pos.y + 0.8, z: dst.pos.z });
+      return;
+    }
+  }
+
+  const armor = (dst.charId === 'office' && dst.action === 'attack' && dst.dashing) || !!dst.act?.armor;
   const scale = Math.max(0.55, 1 - src.comboCount * 0.05);
   const real = Math.max(1, Math.round(dmg * scale * (armor ? 0.7 : 1)));
 
   dst.hp = Math.max(0, dst.hp - real);
   src.dmgDealt += real;
   src.comboCount += 1;
-  src.comboT = 40;
+  src.comboT = 44;
   src.comboMax = Math.max(src.comboMax, src.comboCount);
   src.energy = Math.min(ULT_COST, src.energy + 7);
   dst.energy = Math.min(ULT_COST, dst.energy + 5);
+  if (src.action === 'attack') {
+    src.linkT = sec(LINK_WINDOW_SEC);
+  }
   dst.lastHitTick = m.tick;
   dst.lastHitBy = src.id;
   dst.hitDir = { x: dirX, z: dirZ };
 
-  if (!armor) {
+  if (!armor && dst.stunT <= 0) {
     dst.hitstun = Math.max(dst.hitstun, hitstun);
     dst.action = 'hit';
     dst.actT = 0;
@@ -436,8 +514,10 @@ function applyHit(
     dst.comboIndex = 0;
     dst.comboWindow = 0;
     dst.buf.attack = 0;
+    dst.buf.charge = 0;
     dst.buf.s1 = 0;
     dst.buf.s2 = 0;
+    dst.buf.s3 = 0;
   }
 
   const weight = getChar(dst.charId).weight;
@@ -523,8 +603,14 @@ function respawn(m: MatchState, p: SimPlayer) {
   p.comboIndex = 0;
   p.comboCount = 0;
   p.respawnT = 0;
-  p.cd = [0, 0];
-  p.dodgeCd = 0;
+  p.cd = [0, 0, 0];
+  p.dodgeCharges = DODGE_MAX_CHARGES;
+  p.dodgeRecharge = 0;
+  p.shield = SHIELD_MAX;
+  p.guarding = false;
+  p.stunT = 0;
+  p.linkT = 0;
+  p.counterT = 0;
   p.face = Math.atan2(-px, -pz);
   ev(m, { t: 'respawn', src: p.id });
 }
@@ -547,10 +633,13 @@ function readInput(p: SimPlayer) {
   p.moveX = mx;
   p.moveZ = mz;
   p.dashing = inp.dash && len > 0.88;
+  p.guarding = !!inp.guard;
   const B = 8;
   if (inp.attack) p.buf.attack = B;
+  if (inp.charge) p.buf.charge = B;
   if (inp.s1) p.buf.s1 = B;
   if (inp.s2) p.buf.s2 = B;
+  if (inp.s3) p.buf.s3 = B;
   if (inp.dodge) p.buf.dodge = B;
   if (inp.ult) p.buf.ult = B;
   if (inp.swap) p.buf.swap = B;
@@ -561,15 +650,67 @@ function readInput(p: SimPlayer) {
   }
 }
 
+/** 收紧自动锁敌：仅在前方扇形与近距离内微调朝向，不再 360° 全图乱吸 */
+function assistTarget(m: MatchState, p: SimPlayer, maxDist: number, maxConeRad: number): SimPlayer | null {
+  let best: SimPlayer | null = null;
+  let bd = maxDist;
+  for (const o of m.players) {
+    if (o.id === p.id || !o.alive) continue;
+    const d = dist(p.pos.x, p.pos.z, o.pos.x, o.pos.z);
+    if (d > bd) continue;
+    const ang = Math.atan2(o.pos.x - p.pos.x, o.pos.z - p.pos.z);
+    const diff = Math.abs(wrapAngle(ang - p.face));
+    if (d > 1.6 && diff > maxConeRad) continue;
+    bd = d;
+    best = o;
+  }
+  return best;
+}
+
+function tryStartCharge(m: MatchState, p: SimPlayer) {
+  const ch = getChar(p.charId);
+  const step = ch.charge;
+  const target = assistTarget(m, p, 3.8, Math.PI * 0.55);
+  if (target) p.face = Math.atan2(target.pos.x - p.pos.x, target.pos.z - p.pos.z);
+  startAction(
+    m,
+    p,
+    'attack',
+    {
+      windup: sec(step.windup),
+      active: sec(step.active),
+      recovery: sec(step.recovery),
+      dmg: step.dmg,
+      range: step.range,
+      arc: step.arc,
+      radius: 0,
+      kb: step.kb,
+      hitstun: sec(step.hitstun),
+      launch: step.launch,
+      lunge: step.lunge,
+      hits: 1,
+      interval: 0,
+      skillId: 'charge',
+      aim: null,
+      heavy: true,
+      breaker: true,
+      armor: p.charId === 'office',
+    },
+    4,
+  );
+  p.comboIndex = 0;
+  p.comboWindow = 0;
+}
+
 function tryStartAttack(m: MatchState, p: SimPlayer) {
   const ch = getChar(p.charId);
   const inChain = p.comboWindow > 0 && p.comboIndex > 0;
   const idx = inChain ? Math.min(p.comboIndex, ch.combo.length - 1) : 0;
   const step: AttackStep = ch.combo[idx];
-  const target = nearestEnemy(m, p, 6.5);
+  const target = assistTarget(m, p, 3.2, Math.PI * 0.45);
   if (target) p.face = Math.atan2(target.pos.x - p.pos.x, target.pos.z - p.pos.z);
 
-  const airborne = target && target.pos.y > 0.65 && dist(p.pos.x, p.pos.z, target.pos.x, target.pos.z) < 4.2;
+  const airborne = target && target.pos.y > 0.65 && dist(p.pos.x, p.pos.z, target.pos.x, target.pos.z) < 3.6;
   if (airborne && p.charId === 'girl' && p.pos.y < 0.3) {
     p.vy = 8.4;
     p.pos.y = 0.32;
@@ -603,13 +744,19 @@ function tryStartAttack(m: MatchState, p: SimPlayer) {
   p.comboWindow = 0;
 }
 
-function tryStartSkill(m: MatchState, p: SimPlayer, which: 0 | 1): boolean {
+function tryStartSkill(m: MatchState, p: SimPlayer, which: 0 | 1 | 2): boolean {
   const ch = getChar(p.charId);
   const s = ch.skills[which];
-  if (p.cd[which] > 0) return false;
-  const target = nearestEnemy(m, p, 9);
+  if (!s || p.cd[which] > 0) return false;
+  const linked = p.linkT > 0;
+  if (linked) {
+    p.linkT = 0;
+    ev(m, { t: 'link', src: p.id, skill: s.id });
+  }
+  const target = assistTarget(m, p, 6.8, Math.PI * 0.65);
   const aim = p.aim;
-  const data = skillData(s, ch.radius);
+  p.aim = null;
+  const data = skillData(s, ch.radius, linked);
   let dirX = p.moveX;
   let dirZ = p.moveZ;
 
@@ -634,7 +781,8 @@ function tryStartSkill(m: MatchState, p: SimPlayer, which: 0 | 1): boolean {
     p.face = Math.atan2(target.pos.x - p.pos.x, target.pos.z - p.pos.z);
   }
 
-  startAction(m, p, which === 0 ? 'skill1' : 'skill2', data);
+  const kind: ActionKind = which === 0 ? 'skill1' : which === 1 ? 'skill2' : 'skill3';
+  startAction(m, p, kind, data);
   p.cd[which] = sec(s.cd);
   p.lastSkill = s.id;
   ev(m, {
@@ -650,7 +798,7 @@ function tryStartSkill(m: MatchState, p: SimPlayer, which: 0 | 1): boolean {
 }
 
 function tryStartDodge(m: MatchState, p: SimPlayer) {
-  if (p.dodgeCd > 0) return;
+  if (p.dodgeCharges <= 0) return;
   let dx = p.moveX;
   let dz = p.moveZ;
   if (Math.hypot(dx, dz) < 0.2) {
@@ -658,16 +806,17 @@ function tryStartDodge(m: MatchState, p: SimPlayer) {
     dz = -Math.cos(p.face);
   }
   const len = Math.hypot(dx, dz) || 1;
+  p.dodgeCharges -= 1;
+  if (p.dodgeRecharge <= 0) p.dodgeRecharge = sec(DODGE_RECHARGE_SEC);
   p.action = 'dodge';
   p.actT = 0;
-  p.actDur = sec(0.3);
+  p.actDur = sec(0.28);
   p.act = null;
   p.face = Math.atan2(dx / len, dz / len);
-  p.velX = (dx / len) * 15.5;
-  p.velZ = (dz / len) * 15.5;
+  p.velX = (dx / len) * 15.8;
+  p.velZ = (dz / len) * 15.8;
   p.invuln = sec(0.26);
-  p.perfectT = 7;
-  p.dodgeCd = sec(1.6);
+  p.perfectT = 8;
   p.hitstun = 0;
   p.comboIndex = 0;
   ev(m, { t: 'dodge', src: p.id, perfect: false });
@@ -701,7 +850,7 @@ function meleeCheck(m: MatchState, p: SimPlayer, a: ActiveAction) {
     }
     const dirX = d < 0.01 ? Math.sin(p.face) : (o.pos.x - p.pos.x) / d;
     const dirZ = d < 0.01 ? Math.cos(p.face) : (o.pos.z - p.pos.z) / d;
-    applyHit(m, p, o, a.dmg, a.kb, a.hitstun, a.launch, a.heavy, a.skillId, dirX, dirZ);
+    applyHit(m, p, o, a.dmg, a.kb, a.hitstun, a.launch, a.heavy, a.skillId, dirX, dirZ, a.breaker);
   }
 }
 
@@ -713,7 +862,7 @@ function spawnSkill(m: MatchState, p: SimPlayer, a: ActiveAction) {
     const tx = a.aim ? a.aim.x : p.pos.x + Math.sin(p.face) * 6;
     const tz = a.aim ? a.aim.z : p.pos.z + Math.cos(p.face) * 6;
     const d = dist(p.pos.x, p.pos.z, tx, tz);
-    const kind = p.charId === 'duo' ? (p.lead === 0 ? 'cat' : 'dog') : p.charId === 'office' ? 'coffee' : 'bag';
+    const kind = s.fxKind ?? (p.charId === 'duo' ? (p.lead === 0 ? 'cat' : 'dog') : p.charId === 'office' ? 'coffee' : 'bag');
     m.projs.push({
       id: m.nextId++,
       kind,
@@ -964,7 +1113,7 @@ function stepAction(m: MatchState, p: SimPlayer) {
 
   if (a.phase === 'active') {
     lungeStep(p);
-    if (a.t === 1 && (a.skillId === 'duo_s2' || a.skillId === 'office_s2')) {
+    if (a.t === 1 && (a.skillId === 'duo_s2' || a.skillId === 'office_s2' || a.skillId === 'office_s3')) {
       spawnSkill(m, p, a);
     }
     if (a.kind === 'ult' && a.skillId === 'girl_ult') {
@@ -1038,8 +1187,18 @@ export function stepMatch(m: MatchState): Snapshot {
   for (const p of m.players) {
     if (p.cd[0] > 0) p.cd[0] -= 1;
     if (p.cd[1] > 0) p.cd[1] -= 1;
-    if (p.dodgeCd > 0) p.dodgeCd -= 1;
+    if (p.cd[2] > 0) p.cd[2] -= 1;
+    if (p.dodgeCharges < DODGE_MAX_CHARGES) {
+      p.dodgeRecharge -= 1;
+      if (p.dodgeRecharge <= 0) {
+        p.dodgeCharges += 1;
+        p.dodgeRecharge = p.dodgeCharges < DODGE_MAX_CHARGES ? sec(DODGE_RECHARGE_SEC) : 0;
+      }
+    }
     if (p.hitstun > 0) p.hitstun -= 1;
+    if (p.stunT > 0) p.stunT -= 1;
+    if (p.linkT > 0) p.linkT -= 1;
+    if (p.counterT > 0) p.counterT -= 1;
     if (p.invuln > 0) p.invuln -= 1;
     if (p.perfectT > 0) p.perfectT -= 1;
     if (p.slowT > 0) p.slowT -= 1;
@@ -1063,17 +1222,25 @@ export function stepMatch(m: MatchState): Snapshot {
       }
       continue;
     }
-    if (p.hitstun > 0) {
+    if (p.stunT > 0) {
+      p.action = 'stun';
+    } else if (p.hitstun > 0) {
       p.action = 'hit';
-    } else if (p.action === 'hit') {
+    } else if (p.action === 'hit' || p.action === 'stun') {
       p.action = 'idle';
+    }
+    if (p.action === 'guard') {
+      p.shield = Math.max(0, p.shield - 6 * DT);
+      if (p.shield <= 0) p.action = 'idle';
+    } else if (p.stunT <= 0) {
+      p.shield = Math.min(SHIELD_MAX, p.shield + 16 * DT);
     }
   }
 
   for (const p of m.players) {
     if (!p.alive) continue;
     readInput(p);
-    if (p.hitstun > 0) {
+    if (p.hitstun > 0 || p.stunT > 0) {
       p.moveX = 0;
       p.moveZ = 0;
       continue;
@@ -1085,24 +1252,20 @@ export function stepMatch(m: MatchState): Snapshot {
       ev(m, { t: 'swap', src: p.id, lead: p.lead });
     }
 
-    // 闪避最高优先级：普攻或技能期间随时可以闪避取消，绝不吞键
-    if (p.buf.dodge > 0 && p.dodgeCd <= 0 && p.action !== 'dodge' && p.action !== 'ult') {
+    // 闪避最高优先级：普攻或技能期间随时可以闪避取消（只要还有闪避格数）
+    if (p.buf.dodge > 0 && p.dodgeCharges > 0 && p.action !== 'dodge' && p.action !== 'ult') {
       p.buf.dodge = 0;
       p.act = null;
       tryStartDodge(m, p);
       continue;
     }
 
-    const chainAttack = p.action === 'attack' && p.comboWindow > 0 && p.buf.attack > 0;
-    if (canAct(p) || chainAttack) {
+    const linkSkill = p.action === 'attack' && p.linkT > 0 && (p.buf.s1 > 0 || p.buf.s2 > 0 || p.buf.s3 > 0 || (p.buf.ult > 0 && p.energy >= ULT_COST));
+    const chainAttack = p.action === 'attack' && p.comboWindow > 0 && (p.buf.attack > 0 || p.buf.charge > 0);
+    if (canAct(p) || chainAttack || linkSkill) {
       if (p.buf.ult > 0 && p.energy >= ULT_COST) {
         p.buf.ult = 0;
         tryStartUlt(m, p);
-        continue;
-      }
-      if (p.buf.dodge > 0) {
-        p.buf.dodge = 0;
-        tryStartDodge(m, p);
         continue;
       }
       if (p.buf.s1 > 0 && p.cd[0] <= 0) {
@@ -1113,10 +1276,29 @@ export function stepMatch(m: MatchState): Snapshot {
         p.buf.s2 = 0;
         if (tryStartSkill(m, p, 1)) continue;
       }
+      if (p.buf.s3 > 0 && p.cd[2] <= 0) {
+        p.buf.s3 = 0;
+        if (tryStartSkill(m, p, 2)) continue;
+      }
+      if (p.buf.charge > 0) {
+        p.buf.charge = 0;
+        tryStartCharge(m, p);
+        continue;
+      }
       if (p.buf.attack > 0) {
         p.buf.attack = 0;
         tryStartAttack(m, p);
         continue;
+      }
+      if (p.guarding && p.shield > 8 && (p.action === 'idle' || p.action === 'run' || p.action === 'dash' || p.action === 'guard')) {
+        p.action = 'guard';
+        p.moveX = 0;
+        p.moveZ = 0;
+        const foe = nearestEnemy(m, p, 6);
+        if (foe) p.face = Math.atan2(foe.pos.x - p.pos.x, foe.pos.z - p.pos.z);
+        continue;
+      } else if (p.action === 'guard' && !p.guarding) {
+        p.action = 'idle';
       }
     }
   }
@@ -1174,7 +1356,12 @@ function buildSnapshot(m: MatchState, eventsStart: number): Snapshot {
         slow: p.slowT > 0 ? p.slowMul : 0,
         cd1: Math.max(0, p.cd[0]) / TICK_RATE,
         cd2: Math.max(0, p.cd[1]) / TICK_RATE,
-        cdDodge: Math.max(0, p.dodgeCd) / TICK_RATE,
+        cd3: Math.max(0, p.cd[2]) / TICK_RATE,
+        cdDodge: Math.max(0, p.dodgeRecharge) / TICK_RATE,
+        dodgeCharges: p.dodgeCharges,
+        shield: Math.round(p.shield),
+        link: Math.max(0, p.linkT) / TICK_RATE,
+        counter: Math.max(0, p.counterT) / TICK_RATE,
         comboIndex: p.comboIndex,
         combo: p.comboCount,
         skill: p.act ? p.act.skillId : '',

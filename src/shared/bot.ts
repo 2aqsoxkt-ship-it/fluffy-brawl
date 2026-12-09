@@ -31,9 +31,12 @@ export class BotBrain {
       attack: false,
       s1: false,
       s2: false,
+      s3: false,
       dodge: false,
       ult: false,
       swap: false,
+      guard: false,
+      charge: false,
       aimX: null,
       aimZ: null,
     };
@@ -93,9 +96,33 @@ export class BotBrain {
 
     const foeAttacking = foe.act !== null && foe.action !== 'idle';
     if (foeAttacking && d < 2.9 && this.dodgeCd <= 0) {
-      if (Math.random() < 0.22 * this.difficulty) {
+      const rRoll = Math.random();
+      if (rRoll < 0.18 * this.difficulty && p.dodgeCharges > 0) {
         input.dodge = true;
         this.dodgeCd = 34;
+        return input;
+      }
+      if (rRoll < 0.42 * this.difficulty && p.shield > 35 && !foe.act?.breaker) {
+        input.guard = true;
+        input.mx = 0;
+        input.mz = 0;
+        return input;
+      }
+    }
+
+    // 对手正在格挡时，优先用破防技能或蓄力重击破盾
+    if (foe.action === 'guard' && d < 3.2) {
+      const brkIdx = ch.skills.findIndex((s) => s.breaker);
+      if (brkIdx >= 0 && p.cd[brkIdx] <= 0) {
+        if (brkIdx === 0) input.s1 = true;
+        else if (brkIdx === 1) input.s2 = true;
+        else input.s3 = true;
+        this.skillCd = 45;
+        return input;
+      }
+      if (this.atkCd <= 0) {
+        input.charge = true;
+        this.atkCd = 24;
         return input;
       }
     }
@@ -105,21 +132,19 @@ export class BotBrain {
       return input;
     }
 
-    if (d < 3.4 && this.skillCd <= 0 && Math.random() < 0.5 * this.difficulty) {
-      const s1 = ch.skills[0];
-      const s2 = ch.skills[1];
-      const pickS2 = Math.random() < 0.45;
-      const s = pickS2 ? s2 : s1;
-      const cdReady = p.cd[pickS2 ? 1 : 0] <= 0;
-      if (cdReady) {
-        if (pickS2) {
-          input.s2 = true;
+    if (d < 4.2 && this.skillCd <= 0 && Math.random() < 0.52 * this.difficulty) {
+      const ready = [0, 1, 2].filter((idx) => p.cd[idx] <= 0);
+      if (ready.length > 0) {
+        const pick = ready[Math.floor(Math.random() * ready.length)];
+        const s = ch.skills[pick];
+        if (pick === 0) input.s1 = true;
+        else if (pick === 1) input.s2 = true;
+        else input.s3 = true;
+        if (s.aim) {
           input.aimX = foe.pos.x + nx * 0.4;
           input.aimZ = foe.pos.z + nz * 0.4;
-        } else {
-          input.s1 = true;
         }
-        this.skillCd = s.cd * 30 * 0.5;
+        this.skillCd = s.cd * 30 * 0.45;
         return input;
       }
     }
