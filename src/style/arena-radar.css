@@ -55,7 +55,7 @@
    utility lives near bottom center, so tuck the map below the left health bar. */
 @media (max-width: 660px) and (orientation: landscape), (max-height: 660px) and (orientation: portrait) {
   .arena-radar {
-    top: calc(clamp(73px, calc(24 * var(--vh)), 85px) + var(--safe-t));
+    top: calc(clamp(84px, calc(24 * var(--vh)), 92px) + var(--safe-t));
     left: calc(8px + var(--safe-l));
     bottom: auto;
     transform: none;
