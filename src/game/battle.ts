@@ -298,6 +298,22 @@ export class Battle {
           }
           break;
         }
+        case 'pad': {
+          v3.set(e.x, 0.2, e.z);
+          this.fx.ringShock(v3, 1.8, 0x6cf5ff, 0.35);
+          this.hud.float(new THREE.Vector3(e.x, 1.4, e.z), '弹射起飞!', 'info');
+          this.sfx.cast();
+          if (e.src === this.localId) this.vibrate(18);
+          break;
+        }
+        case 'boost': {
+          v3.set(e.x, 0.8, e.z);
+          this.fx.auraBurst(v3, 0xffd166, 2.0);
+          this.hud.float(new THREE.Vector3(e.x, 1.6, e.z), '+22 HP · +25 能量', 'crit');
+          this.sfx.ready();
+          if (e.src === this.localId) this.vibrate(22);
+          break;
+        }
         case 'ult': {
           const st = this.latest?.players.find((p) => p.id === e.src);
           if (!st) break;
@@ -405,6 +421,7 @@ export class Battle {
     this.updateViews(sdt, now);
     this.updateProjectiles(sdt, now);
     this.updateZones(dt);
+    this.arena.setBoosts(snap.boosts);
     this.arena.update(sdt, now);
     this.fx.update(sdt);
 
@@ -743,15 +760,13 @@ export class Battle {
     }
     // 拉近一版：机位距离与俯角同时收，让手机上的角色更大、更有临场感。
     // 技能盘已在此前收缩 10% 贴边，中下部腾出了空间，不必再靠后仰来避让。
-    const base = Math.min(12.2, Math.max(6.4, 5.9 + spread * 0.44));
-    // 兜底：按透视反解一个"所有人都不出画"的最小距离，避免窄屏/极端站位上有人被裁掉
+    const base = Math.min(15.2, Math.max(6.8, 6.2 + spread * 0.48));
+    // 兜底：按透视反解一个"所有人都不出画"的最小距离，适配 25 米大天台
     const vHalf = Math.tan((this.camera.fov * Math.PI) / 360);
     const hHalf = vHalf * Math.max(1.2, this.camera.aspect);
-    const fit = (spread * 0.72 + 2.0) / Math.max(0.5, hHalf);
-    const dist = Math.min(12.8, Math.max(base, fit));
-    // 俯角约 28°：比原 31° 平一点（角色更大更立体），但要留住前后纵深，
-    // 否则贴身互殴时两个角色会糊成一团，分不清谁在上面
-    const height = 2.5 + dist * 0.29 + Math.max(0, dist - 8.0) * 0.3;
+    const fit = (spread * 0.72 + 2.2) / Math.max(0.5, hHalf);
+    const dist = Math.min(16.2, Math.max(base, fit));
+    const height = 2.8 + dist * 0.31 + Math.max(0, dist - 8.5) * 0.28;
     const mx = cx * 0.92 + 0.42;
     const mz = cz * 0.92;
     this.camCtl.update(dt, { x: mx, z: mz, dist, height, look: 0.92 }, this.shake, this.latest);

@@ -1,5 +1,9 @@
 import {
+  ARENA_BOOSTS,
+  ARENA_OBSTACLES,
+  ARENA_PADS,
   ARENA_R,
+  BOOST_RESPAWN_SEC,
   COUNTDOWN,
   COUNTER_WINDOW_SEC,
   DODGE_MAX_CHARGES,
@@ -139,6 +143,7 @@ export interface SimPlayer {
   perfectT: number;
   drifting: boolean;
   bouncedCd: number;
+  padCd: number;
   lastSkill: string;
   moveX: number;
   moveZ: number;
@@ -153,6 +158,15 @@ export interface SimPlayer {
   believeAction: ActionKind;
 }
 
+export interface BoostState {
+  id: string;
+  x: number;
+  z: number;
+  r: number;
+  active: boolean;
+  cd: number;
+}
+
 export interface MatchState {
   tick: number;
   phase: 'countdown' | 'fight' | 'ended';
@@ -160,6 +174,7 @@ export interface MatchState {
   players: SimPlayer[];
   projs: Proj[];
   zones: Zone[];
+  boosts: BoostState[];
   events: SimEvent[];
   eventSeq: number;
   nextId: number;
@@ -220,6 +235,7 @@ function mkPlayer(id: string, charId: CharId, name: string, bot: boolean, idx: n
     perfectT: 0,
     drifting: false,
     bouncedCd: 0,
+    padCd: 0,
     lastSkill: '',
     moveX: 0,
     moveZ: 0,
@@ -251,6 +267,7 @@ export function createMatch(setup: MatchSetupPlayer[], seed = Date.now()): Match
     players,
     projs: [],
     zones: [],
+    boosts: ARENA_BOOSTS.map((b) => ({ id: b.id, x: b.x, z: b.z, r: b.r, active: true, cd: 0 })),
     events: [],
     eventSeq: 0,
     nextId: 1,
@@ -1072,15 +1089,82 @@ function resolvePlayerCollisions(m: MatchState) {
         }
       }
     }
-    // 推开后重新限制在擂台安全半径内，防止把人挤进边缘灯柱
+    // 推开后处理场地实体掩体障碍物（可绕柱拉扯，高速撞击触发反弹）
     for (const p of ps) {
       if (!p.alive) continue;
-      const maxR = Math.max(1, m.arenaR - getChar(p.charId).radius - 0.12);
+      const pr = getChar(p.charId).radius;
+      for (const ob of ARENA_OBSTACLES) {
+        const dx = p.pos.x - ob.x;
+        const dz = p.pos.z - ob.z;
+        const d = Math.hypot(dx, dz);
+        const minD = pr + ob.r;
+        if (d < minD) {
+          const nx = d > 1e-4 ? dx / d : 1;
+          const nz = d > 1e-4 ? dz / d : 0;
+          p.pos.x = ob.x + nx * minD;
+          p.pos.z = ob.z + nz * minD;
+          const vn = p.velX * nx + p.velZ * nz;
+          if (vn < -3.5 && p.bouncedCd <= 0) {
+            p.velX -= 1.65 * vn * nx;
+            p.velZ -= 1.65 * vn * nz;
+            p.bouncedCd = 10;
+            ev(m, { t: 'bounce', src: p.id, x: p.pos.x, z: p.pos.z });
+          } else if (vn < 0) {
+            p.velX -= vn * nx;
+            p.velZ -= vn * nz;
+          }
+        }
+      }
+      const maxR = Math.max(1, m.arenaR - pr - 0.12);
       const r = Math.hypot(p.pos.x, p.pos.z);
       if (r > maxR) {
         const inv = maxR / r;
         p.pos.x *= inv;
         p.pos.z *= inv;
+      }
+    }
+  }
+}
+
+/** 场地机关：弹簧跳板 + 能量回血咖啡球 */
+function stepArenaInteractives(m: MatchState) {
+  // 弹簧跳板：落地踩上立刻高跳 + 向前加速，可打空中连招或极限拉扯
+  for (const p of m.players) {
+    if (!p.alive || p.pos.y > 0.35 || p.padCd > 0) continue;
+    for (const pad of ARENA_PADS) {
+      if (dist(p.pos.x, p.pos.z, pad.x, pad.z) <= pad.r) {
+        p.vy = 11.4;
+        p.pos.y = 0.08;
+        const hasMove = Math.hypot(p.moveX, p.moveZ) > 0.15;
+        const dx = hasMove ? p.moveX : Math.sin(p.face);
+        const dz = hasMove ? p.moveZ : Math.cos(p.face);
+        const dl = Math.hypot(dx, dz) || 1;
+        p.velX += (dx / dl) * 5.6;
+        p.velZ += (dz / dl) * 5.6;
+        p.padCd = sec(0.9);
+        ev(m, { t: 'pad', src: p.id, x: pad.x, z: pad.z });
+        break;
+      }
+    }
+  }
+
+  // 能量咖啡补给球：抢到立刻回血 +22 & 充能 +25
+  for (const b of m.boosts) {
+    if (!b.active) {
+      b.cd -= 1;
+      if (b.cd <= 0) b.active = true;
+      continue;
+    }
+    for (const p of m.players) {
+      if (!p.alive) continue;
+      if (dist(p.pos.x, p.pos.z, b.x, b.z) <= b.r + getChar(p.charId).radius * 0.7) {
+        b.active = false;
+        b.cd = sec(BOOST_RESPAWN_SEC);
+        p.hp = Math.min(p.maxHp, p.hp + 22);
+        p.energy = Math.min(ULT_COST, p.energy + 25);
+        p.shield = Math.min(SHIELD_MAX, p.shield + 35);
+        ev(m, { t: 'boost', src: p.id, x: b.x, z: b.z });
+        break;
       }
     }
   }
@@ -1204,6 +1288,7 @@ export function stepMatch(m: MatchState): Snapshot {
     if (p.slowT > 0) p.slowT -= 1;
     else p.slowMul = 0;
     if (p.bouncedCd > 0) p.bouncedCd -= 1;
+    if (p.padCd > 0) p.padCd -= 1;
     if (p.comboWindow > 0) p.comboWindow -= 1;
     if (p.comboT > 0) {
       p.comboT -= 1;
@@ -1310,6 +1395,7 @@ export function stepMatch(m: MatchState): Snapshot {
   }
 
   resolvePlayerCollisions(m);
+  stepArenaInteractives(m);
 
   stepProjectiles(m);
   stepZones(m);
@@ -1375,6 +1461,7 @@ function buildSnapshot(m: MatchState, eventsStart: number): Snapshot {
     }),
     projs: m.projs.map((p) => ({ id: p.id, kind: p.kind, x: p.x, y: p.y, z: p.z, t: p.t, dur: p.dur, owner: p.owner })),
     zones: m.zones.map((z) => ({ id: z.id, kind: z.kind, x: z.x, z: z.z, r: z.r, t: z.t, dur: z.dur, owner: z.owner })),
+    boosts: m.boosts.map((b) => ({ id: b.id, x: b.x, z: b.z, active: b.active })),
     events: m.events.slice(eventsStart),
     winner: m.winner,
     arenaR: m.arenaR,

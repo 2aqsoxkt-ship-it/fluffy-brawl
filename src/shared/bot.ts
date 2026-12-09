@@ -1,4 +1,4 @@
-import { ARENA_R, ULT_COST } from './constants.js';
+import { ARENA_OBSTACLES, ARENA_R, ULT_COST } from './constants.js';
 import { getChar } from './characters.js';
 import type { InputFrame } from './types.js';
 import type { MatchState } from './sim.js';
@@ -68,28 +68,65 @@ export class BotBrain {
     let mz = 0;
     let dash = false;
 
-    if (this.mode === 'retreat') {
+    // 丝血或能量不足时，优先抢夺附近已刷新的补给能量球
+    const wantBoost = p.hp / p.maxHp < 0.72 || p.energy < 75;
+    let boostTarget: { x: number; z: number } | null = null;
+    if (wantBoost && m.boosts) {
+      let bestBd = 7.5;
+      for (const b of m.boosts) {
+        if (!b.active) continue;
+        const bd = Math.hypot(b.x - p.pos.x, b.z - p.pos.z);
+        if (bd < bestBd) {
+          bestBd = bd;
+          boostTarget = b;
+        }
+      }
+    }
+
+    if (boostTarget && d > 2.6) {
+      const bdx = boostTarget.x - p.pos.x;
+      const bdz = boostTarget.z - p.pos.z;
+      const bl = Math.hypot(bdx, bdz) || 1;
+      mx = bdx / bl;
+      mz = bdz / bl;
+      dash = true;
+    } else if (this.mode === 'retreat') {
       mx = -nx * 0.9;
       mz = -nz * 0.9;
       dash = true;
     } else if (d > reach * 0.86) {
       mx = nx;
       mz = nz;
-      dash = d > 2.6;
+      dash = d > 2.8;
     } else {
       mx = nx * 0.25 + -nz * 0.8 * this.strafe;
       mz = nz * 0.25 + nx * 0.8 * this.strafe;
     }
 
+    // 绕开场地实体障碍物
+    for (const ob of ARENA_OBSTACLES) {
+      const ox = p.pos.x - ob.x;
+      const oz = p.pos.z - ob.z;
+      const od = Math.hypot(ox, oz) || 1;
+      const safe = ob.r + ch.radius + 1.1;
+      if (od < safe) {
+        const push = (safe - od) / safe;
+        mx += (ox / od) * push * 1.4 - (oz / od) * push * 0.8 * this.strafe;
+        mz += (oz / od) * push * 1.4 + (ox / od) * push * 0.8 * this.strafe;
+      }
+    }
+
     // 别把自己送出擂台
     const r = Math.hypot(p.pos.x, p.pos.z);
-    if (r > ARENA_R * 0.72) {
-      const pull = 1.2;
+    if (r > ARENA_R * 0.78) {
+      const pull = 1.25;
       mx += (-p.pos.x / r) * pull;
       mz += (-p.pos.z / r) * pull;
-      const l = Math.hypot(mx, mz) || 1;
-      mx /= l;
-      mz /= l;
+    }
+    const ml = Math.hypot(mx, mz);
+    if (ml > 1) {
+      mx /= ml;
+      mz /= ml;
     }
 
     const input: InputFrame = { ...blank, mx, mz, dash };

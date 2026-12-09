@@ -238,7 +238,16 @@ export type SimEvent =
   | { id: number; t: 'block'; src: string; dst: string; x: number; y: number; z: number }
   | { id: number; t: 'guardbreak'; src: string; dst: string; x: number; y: number; z: number }
   | { id: number; t: 'link'; src: string; skill: string }
-  | { id: number; t: 'counter'; src: string };
+  | { id: number; t: 'counter'; src: string }
+  | { id: number; t: 'pad'; src: string; x: number; z: number }
+  | { id: number; t: 'boost'; src: string; x: number; z: number };
+
+export interface BoostSnapshot {
+  id: string;
+  x: number;
+  z: number;
+  active: boolean;
+}
 
 export interface Snapshot {
   tick: number;
@@ -248,6 +257,7 @@ export interface Snapshot {
   players: PlayerSnapshot[];
   projs: ProjectileSnapshot[];
   zones: ZoneSnapshot[];
+  boosts?: BoostSnapshot[];
   events: SimEvent[];
   winner: string | null;
   arenaR: number;
