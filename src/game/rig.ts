@@ -1,4 +1,6 @@
 import * as THREE from 'three';
+import { combatBiped, combatQuad, sampleCombatMotion } from './choreography.js';
+import type { CombatMotion } from './choreography.js';
 import type { ActionKind, CharId } from '../shared/types.js';
 import { poseHumanRig } from './humanRig.js';
 import type { HumanBones } from './humanRig.js';
@@ -183,6 +185,9 @@ export interface LimbAnimInput {
   skill: string;
   alive: boolean;
   isSub?: boolean;
+  stridePhase?: number;
+  strideSpeed?: number;
+  motion?: CombatMotion | null;
 }
 
 const clamp01 = (v: number) => Math.max(0, Math.min(1, v));
@@ -211,6 +216,24 @@ export function updateRigBones(b: RigBones, a: LimbAnimInput) {
 
   if (!a.alive) {
     b.head.rotation.x = 0.35;
+    return;
+  }
+
+  const motion = a.motion === undefined ? sampleCombatMotion(a) : a.motion;
+  if (motion) {
+    if (b.kind === 'quad') {
+      const cue = combatQuad(motion, !!a.isSub);
+      b.torso.rotation.set(...cue.spine);
+      b.head.rotation.set(...cue.head);
+      if (b.legFL) b.legFL.rotation.x = cue.paws[0];
+      if (b.legFR) b.legFR.rotation.x = cue.paws[1];
+      if (b.legBL) b.legBL.rotation.x = cue.paws[2];
+      if (b.legBR) b.legBR.rotation.x = cue.paws[3];
+    } else {
+      const cue = combatBiped(motion);
+      b.torso.rotation.set(...cue.spine);
+      b.head.rotation.set(...cue.head);
+    }
     return;
   }
 
@@ -245,30 +268,6 @@ export function updateRigBones(b: RigBones, a: LimbAnimInput) {
         legBR.rotation.x = bR * amp;
         torso.rotation.x = Math.sin(t * freq) * 0.14;
         head.rotation.x = -torso.rotation.x * 0.6;
-        break;
-      }
-      case 'attack':
-      case 'skill1':
-      case 'skill2':
-      case 'skill3': {
-        const hit = Math.sin(prog * Math.PI);
-        // 双前爪向前猛抓扑咬 + 后腿蹬地
-        legFL.rotation.x = -1.25 * hit;
-        legFR.rotation.x = -0.95 * hit;
-        legBL.rotation.x = 0.65 * hit;
-        legBR.rotation.x = 0.65 * hit;
-        head.rotation.x = 0.35 * hit;
-        head.rotation.y = Math.sin(prog * Math.PI * 2) * 0.35;
-        tail.rotation.y = Math.sin(t * 24) * 0.75;
-        break;
-      }
-      case 'ult': {
-        const s = Math.sin(t * 22);
-        legFL.rotation.x = s * 0.9;
-        legFR.rotation.x = -s * 0.9;
-        legBL.rotation.x = -s * 0.9;
-        legBR.rotation.x = s * 0.9;
-        head.rotation.y = s * 0.4;
         break;
       }
       case 'hit': {
@@ -310,20 +309,6 @@ export function updateRigBones(b: RigBones, a: LimbAnimInput) {
     case 'dash':
       torso.rotation.x = a.action === 'dash' ? -0.18 : 0.12;
       head.rotation.y = Math.sin(t * 8) * 0.18;
-      break;
-    case 'attack':
-    case 'skill1':
-    case 'skill2':
-    case 'skill3': {
-      const hit = Math.sin(prog * Math.PI);
-      torso.rotation.x = 0.35 * hit;
-      torso.rotation.y = Math.sin(prog * Math.PI * 2) * 0.35;
-      head.rotation.x = 0.25 * hit;
-      break;
-    }
-    case 'ult':
-      torso.rotation.x = -0.25;
-      head.rotation.y = Math.sin(t * 20) * 0.35;
       break;
     case 'hit': {
       const k = 1 - prog;

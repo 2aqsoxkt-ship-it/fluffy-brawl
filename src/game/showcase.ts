@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { assets, glowSprite, toonGradient } from './assets.js';
+import { assets, disposeModelInstance, glowSprite, toonGradient } from './assets.js';
 import type { ModelKey } from './assets.js';
 import { updateRigBones } from './rig.js';
 import type { RigBones } from './rig.js';
@@ -28,6 +28,7 @@ export class Showcase {
   private dragYaw = 0;
   private t = 0;
   private charId: CharId = 'duo';
+  private modelCount = assets.models.size;
   private light: THREE.PointLight;
 
   constructor() {
@@ -110,6 +111,7 @@ export class Showcase {
     keys.forEach((k) => {
       const m = assets.instance(k, { color: ch.color, tint: 0.12, outline });
       m.scale.setScalar(scale);
+      m.visible = assets.info(k) !== null;
       g.add(m);
     });
     g.userData.charId = charId;
@@ -145,13 +147,19 @@ export class Showcase {
     dog.position.x = -apart / 2;
   }
 
-  rebuild() {
+  refreshAssets() {
+    if (this.modelCount === assets.models.size) return;
+    this.modelCount = assets.models.size;
     this.buildTrio();
     this.buildSolo(this.charId);
     this.setMode(this.mode);
   }
 
   private buildTrio() {
+    for (const node of [...this.trio.children]) {
+      if ((node as THREE.Sprite).isSprite) (node as THREE.Sprite).material.dispose();
+      else for (const model of [...node.children]) disposeModelInstance(model as THREE.Group);
+    }
     this.trio.clear();
     const layout: { id: CharId; x: number; z: number; yaw: number }[] = [
       // 三人站成一列"合照"：视觉间距大致相等（duo 是宽组合，所以中心更靠外），
@@ -176,6 +184,9 @@ export class Showcase {
 
   private buildSolo(charId: CharId) {
     this.charId = charId;
+    for (const character of this.solo.children) {
+      for (const model of [...character.children]) disposeModelInstance(model as THREE.Group);
+    }
     this.solo.clear();
     const g = this.makeChar(charId, true, 2.05);
     const ch = getChar(charId);
@@ -189,7 +200,7 @@ export class Showcase {
   }
 
   setChar(charId: CharId) {
-    if (charId === this.charId && this.mode === 'select') return;
+    if (charId === this.charId) return;
     this.buildSolo(charId);
     this.dragYaw = 0;
     this.targetYaw = 0;

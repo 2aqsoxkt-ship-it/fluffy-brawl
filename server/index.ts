@@ -1,4 +1,5 @@
 import { createServer } from 'node:http';
+import { createRequire } from 'node:module';
 import { readFile, stat } from 'node:fs/promises';
 import { extname, join, normalize, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -10,13 +11,21 @@ import { Room, manager, send } from './rooms.js';
 import type { Member } from './rooms.js';
 import type { ClientMsg } from '../src/shared/protocol.js';
 import type { CharId } from '../src/shared/types.js';
+import { getStage, isStageId } from '../src/shared/stages.js';
+import { parseMatchRules } from '../src/shared/rules.js';
+import { normalizeSkillLoadout } from '../src/shared/loadouts.js';
+import { isSkillUpgradeSlot } from '../src/shared/upgrades.js';
 
 const PORT = Number(process.env.PORT || 8787);
+const HOST = process.env.HOST || '0.0.0.0';
 const isBot = (m: Member) => m.bot;
 
 const here = fileURLToPath(import.meta.url);
 const ROOT = resolve(here, '../../..');
 const DIST = join(ROOT, 'dist');
+const { version } = createRequire(import.meta.url)(join(ROOT, 'package.json')) as { version: string };
+const sha = process.env.RENDER_GIT_COMMIT ?? '';
+const releaseCommit = /^[a-f0-9]{40}$/i.test(sha) ? sha : null;
 
 const MIME: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
@@ -43,8 +52,8 @@ const http = createServer(async (req, res) => {
     return;
   }
   if (url.pathname === '/version') {
-    res.writeHead(200, { 'content-type': 'application/json' });
-    res.end(JSON.stringify({ name: 'fluffy-brawl', version: '1.0.0' }));
+    res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' });
+    res.end(JSON.stringify({ name: 'fluffy-brawl', version, commit: releaseCommit }));
     return;
   }
   let p = url.pathname === '/' ? '/index.html' : url.pathname;
@@ -89,7 +98,7 @@ const http = createServer(async (req, res) => {
   }
 });
 
-const wss = new WebSocketServer({ server: http, path: '/ws' });
+const wss = new WebSocketServer({ server: http, path: '/ws', maxPayload: 16 * 1024 });
 
 interface SocketCtx {
   member: Member | null;
@@ -106,8 +115,16 @@ function bind(m: Member, ws: WebSocket) {
   m.lastSeen = Date.now();
   if (m.botTemp) {
     m.botTemp = null;
-    m.latest = null;
   }
+}
+
+function selectLoadout(member: Member, charId: unknown, loadout: unknown, retainCurrent = false) {
+  const nextChar = charId === 'duo' || charId === 'office' || charId === 'girl' ? charId : member.charId;
+  member.loadout = normalizeSkillLoadout(
+    retainCurrent && nextChar === member.charId && loadout === undefined ? member.loadout : loadout,
+    nextChar,
+  );
+  member.charId = nextChar;
 }
 
 function leaveRoom(ctx: SocketCtx) {
@@ -127,22 +144,27 @@ wss.on('connection', (ws: WebSocket) => {
   const ctx: SocketCtx = { member: null, token: null, name: '玩家', charId: 'girl' };
   ctxOf.set(ws, ctx);
 
-  ws.on('message', (raw) => {
-    let msg: ClientMsg;
+  ws.on('error', () => { /* 连接错误交给 close 分支回收。 */ });
+  ws.on('message', (raw, isBinary) => {
+    if (isBinary) return;
+    let incoming: unknown;
     try {
-      msg = JSON.parse(String(raw));
+      incoming = JSON.parse(String(raw));
     } catch {
       return;
     }
+    if (!incoming || typeof incoming !== 'object' || !('t' in incoming) || typeof incoming.t !== 'string') return;
+    const msg = incoming as ClientMsg;
     const member = ctx.member;
+    if (member && member.ws !== ws) return;
     const room = member ? manager.roomOf(member) : null;
     if (member) member.lastSeen = Date.now();
 
     switch (msg.t) {
       case 'hello': {
-        ctx.token = msg.token;
-        ctx.name = (msg.name || '玩家').slice(0, 12);
-        let token = msg.token;
+        if (member) return;
+        ctx.name = typeof msg.name === 'string' ? msg.name.trim().slice(0, 12) || '玩家' : '玩家';
+        let token = typeof msg.token === 'string' && manager.tokens.has(msg.token) ? msg.token : null;
         let restored: Member | null = null;
         let restoredRoom: Room | null = null;
         if (token) {
@@ -171,7 +193,6 @@ wss.on('connection', (ws: WebSocket) => {
             bot: false,
             ws,
             connected: true,
-            latest: null,
             botTemp: null,
             lastSeen: Date.now(),
           };
@@ -180,6 +201,7 @@ wss.on('connection', (ws: WebSocket) => {
         ctx.token = token;
         manager.tokens.set(token, { id: restored.id, name: restored.name, room: restoredRoom?.code ?? null });
         if (restoredRoom) {
+          restoredRoom.resetMemberInput(restored.id);
           restored.ws = ws;
           restored.connected = true;
           bind(restored, ws);
@@ -189,16 +211,9 @@ wss.on('connection', (ws: WebSocket) => {
           st.selfId = restored.id;
           st.invite = `/index.html?room=${restoredRoom.code}`;
           send(ws, { t: 'room', room: st });
-          if (restoredRoom.match) {
-            send(ws, {
-              t: 'matchStart',
-              start: {
-                seed: restoredRoom.seed,
-                startAt: Date.now(),
-                players: restoredRoom.briefs(),
-                arenaR: restoredRoom.match.arenaR,
-              },
-            });
+          const start = restoredRoom.matchStart();
+          if (start) {
+            send(ws, { t: 'matchStart', start });
             if (restoredRoom.lastSnapshot) {
               send(ws, { t: 'snap', snap: restoredRoom.lastSnapshot, serverTime: Date.now() });
             }
@@ -217,7 +232,7 @@ wss.on('connection', (ws: WebSocket) => {
           room = manager.create(max, true);
         }
         if (member.ws === null) bind(member, ws);
-        member.charId = msg.charId;
+        selectLoadout(member, msg.charId, msg.loadout);
         member.ready = true;
         member.name = ctx.name;
         for (const r of manager.rooms.values()) {
@@ -233,12 +248,17 @@ wss.on('connection', (ws: WebSocket) => {
 
       case 'create': {
         if (!member) return;
+        const rules = msg.rules === undefined ? undefined : parseMatchRules(msg.rules);
+        if (rules === null) {
+          send(ws, { t: 'error', code: 'INVALID_RULES', msg: '不支持这组对局规则，请重新选择' });
+          return;
+        }
         leaveRoom(ctx);
         bind(member, ws);
-        const room = manager.create(msg.maxPlayers === 3 ? 3 : 2, false);
+        const room = manager.create(msg.maxPlayers === 3 ? 3 : 2, false, getStage(msg.stageId).id, rules);
         if (!room.members.includes(member)) room.members.push(member);
         room.hostId = member.id;
-        member.charId = msg.charId;
+        selectLoadout(member, msg.charId, msg.loadout);
         member.ready = false;
         member.name = ctx.name;
         room.phase = 'select';
@@ -249,9 +269,13 @@ wss.on('connection', (ws: WebSocket) => {
 
       case 'join': {
         if (!member) return;
-        const target = manager.rooms.get(msg.code.replace(/\D/g, '').slice(0, 4));
+        const target = typeof msg.code === 'string' && /^\d{4}$/.test(msg.code) ? manager.rooms.get(msg.code) : undefined;
         if (!target) {
           send(ws, { t: 'error', code: 'NO_ROOM', msg: '房间不存在或已解散' });
+          return;
+        }
+        if (target.members.includes(member)) {
+          target.sendState();
           return;
         }
         if (target.phase === 'playing' || target.phase === 'result') {
@@ -267,7 +291,7 @@ wss.on('connection', (ws: WebSocket) => {
         const botIdx = target.members.findIndex((m) => m.bot);
         if (botIdx >= 0) target.members.splice(botIdx, 1);
         if (!target.members.includes(member)) target.members.push(member);
-        member.charId = msg.charId;
+        selectLoadout(member, msg.charId, msg.loadout);
         member.ready = false;
         member.name = ctx.name;
         manager.tokens.set(member.token, { id: member.id, name: member.name, room: target.code });
@@ -282,14 +306,29 @@ wss.on('connection', (ws: WebSocket) => {
       }
 
       case 'pick': {
-        if (!member) return;
-        member.charId = msg.charId;
+        if (!member || member.ws !== ws) return;
+        if (room && room.phase !== 'select') {
+          send(ws, { t: 'error', code: 'LOADOUT_LOCKED', msg: '开局后不能更换角色与招式' });
+          return;
+        }
+        selectLoadout(member, msg.charId, msg.loadout, true);
         room?.sendState();
         break;
       }
 
+      case 'setLoadout': {
+        if (!member || !room || member.ws !== ws) return;
+        if (room.phase !== 'select') {
+          send(ws, { t: 'error', code: 'LOADOUT_LOCKED', msg: '开局后不能更换招式' });
+          return;
+        }
+        member.loadout = normalizeSkillLoadout(msg.loadout, member.charId);
+        room.sendState();
+        break;
+      }
+
       case 'setSize': {
-        if (!member || !room) return;
+        if (!member || !room || (msg.maxPlayers !== 2 && msg.maxPlayers !== 3)) return;
         if (room.hostId !== member.id) {
           send(ws, { t: 'error', code: 'NOT_HOST', msg: '只有房主可以切换人数' });
           return;
@@ -299,8 +338,38 @@ wss.on('connection', (ws: WebSocket) => {
         break;
       }
 
+      case 'setStage': {
+        if (!member || !room) return;
+        if (room.hostId !== member.id) {
+          send(ws, { t: 'error', code: 'NOT_HOST', msg: '只有房主可以切换地图' });
+        } else if (room.phase !== 'select' || !isStageId(msg.stageId)) {
+          send(ws, { t: 'error', code: 'STAGE_LOCKED', msg: '只有准备阶段可以选择地图' });
+        } else {
+          room.stageId = msg.stageId;
+          room.sendState();
+        }
+        break;
+      }
+
+      case 'setRules': {
+        if (!member || !room || member.ws !== ws) return;
+        if (room.hostId !== member.id) {
+          send(ws, { t: 'error', code: 'NOT_HOST', msg: '只有房主可以调整对局规则' });
+          return;
+        }
+        const rules = parseMatchRules(msg.rules);
+        if (!rules) {
+          send(ws, { t: 'error', code: 'INVALID_RULES', msg: '不支持这组对局规则，请重新选择' });
+          return;
+        }
+        if (!room.setRules(rules)) {
+          send(ws, { t: 'error', code: 'RULES_LOCKED', msg: '只有好友房准备阶段可以调整对局规则' });
+        }
+        break;
+      }
+
       case 'ready': {
-        if (!member) return;
+        if (!member || typeof msg.ready !== 'boolean') return;
         member.ready = msg.ready;
         if (room) room.sendState();
         break;
@@ -325,21 +394,34 @@ wss.on('connection', (ws: WebSocket) => {
       }
 
       case 'rematch': {
-        if (!member || !room) return;
+        if (!member || !room || room.phase !== 'result') return;
         room.resetToSelect();
-        member.ready = false;
-        room.sendState();
+        break;
+      }
+
+      case 'upgradeSkill': {
+        if (!member || !room || member.bot || member.ws !== ws || !isSkillUpgradeSlot(msg.slot)) return;
+        if (room.phase !== 'playing' || room.match?.phase !== 'fight') {
+          send(ws, { t: 'error', code: 'UPGRADE_LOCKED', msg: '只能在战斗中升级招式' });
+          return;
+        }
+        if (!room.upgradeSkill(member.id, msg.slot)) {
+          send(ws, { t: 'error', code: 'UPGRADE_UNAVAILABLE', msg: '没有可用升级芯片，或招式已升满' });
+        }
         break;
       }
 
       case 'input': {
-        if (!member || isBot(member)) return;
+        if (!room || !member || isBot(member) || member.ws !== ws) return;
         const f = msg.frame;
-        if (!f) return;
-        member.latest = {
+        if (!f || !Number.isSafeInteger(f.seq) || f.seq < 0) return;
+        const axis = (v: unknown) => Math.max(-1, Math.min(1, Number(v) || 0));
+        room.receiveInput(member.id, {
           seq: f.seq,
-          mx: Math.max(-1, Math.min(1, Number(f.mx) || 0)),
-          mz: Math.max(-1, Math.min(1, Number(f.mz) || 0)),
+          mx: axis(f.mx),
+          mz: axis(f.mz),
+          actionMx: typeof f.actionMx === 'number' ? axis(f.actionMx) : undefined,
+          actionMz: typeof f.actionMz === 'number' ? axis(f.actionMz) : undefined,
           dash: !!f.dash,
           attack: !!f.attack,
           s1: !!f.s1,
@@ -352,19 +434,19 @@ wss.on('connection', (ws: WebSocket) => {
           charge: !!f.charge,
           aimX: typeof f.aimX === 'number' ? f.aimX : null,
           aimZ: typeof f.aimZ === 'number' ? f.aimZ : null,
-        };
+        });
         break;
       }
 
       case 'ping': {
-        send(ws, { t: 'pong', ts: msg.ts, serverTime: Date.now() });
+        if (typeof msg.ts === 'number' && Number.isFinite(msg.ts)) send(ws, { t: 'pong', ts: msg.ts, serverTime: Date.now() });
         break;
       }
     }
   });
 
   ws.on('close', () => {
-    if (ctx.member) {
+    if (ctx.member?.ws === ws) {
       const room = manager.roomOf(ctx.member);
       ctx.member.ws = null;
       ctx.member.connected = false;
@@ -441,7 +523,7 @@ setInterval(() => {
   }
 }, 5000);
 
-http.listen(PORT, '0.0.0.0', () => {
+http.listen(PORT, HOST, () => {
   console.log(`🐾 Fluffy Brawl server  http://0.0.0.0:${PORT}  (ws://0.0.0.0:${PORT}/ws)`);
 });
 

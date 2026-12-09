@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import type { LimbAnimInput } from './rig.js';
+import { combatBiped, sampleCombatMotion } from './choreography.js';
 
 /**
  * Mixamo 标准人形骨架（22 骨，命名与层级同 mixamorig:*）的姿态驱动。
@@ -91,7 +92,7 @@ function hipsOffset(b: HumanBones, dy: number) {
   b.hips.position.copy(b.hips.userData.restP as THREE.Vector3).add(_v);
 }
 
-type Rot = [number, number, number];
+type Rot = readonly [number, number, number];
 
 /**
  * 按模型空间欧拉角旋转骨骼。
@@ -114,12 +115,12 @@ function apply(b: THREE.Bone | undefined, r: Rot | undefined) {
 }
 
 /** 把「手臂方向」翻译成肩+肘的可读参数：swing 前后、out 外展、bend 屈肘 */
-function armPose(b: HumanBones, side: 'L' | 'R', swing: number, out: number, bend: number) {
+function armPose(b: HumanBones, side: 'L' | 'R', swing: number, out: number, bend: number, yaw = 0) {
   const sign = side === 'L' ? 1 : -1;
   const upper = side === 'L' ? b.upperArmL : b.upperArmR;
   const fore = side === 'L' ? b.foreArmL : b.foreArmR;
   const hand = side === 'L' ? b.handL : b.handR;
-  apply(upper, [swing, 0, out * sign]);
+  apply(upper, [swing, yaw * sign, out * sign]);
   apply(fore, [bend, 0, 0]);
   apply(hand, [bend * 0.12, 0, 0]);
 }
@@ -176,6 +177,21 @@ export function humanBonesFromSkeleton(skeleton: THREE.Skeleton): HumanBones {
 export function poseHumanRig(b: HumanBones, a: LimbAnimInput) {
   resetAll(b);
 
+  const motion = a.motion === undefined ? sampleCombatMotion(a) : a.motion;
+  if (motion) {
+    const cue = combatBiped(motion);
+    apply(b.spine, cue.spine);
+    apply(b.spine1, [cue.spine[0] * .32, cue.spine[1] * .36, cue.spine[2] * .32]);
+    apply(b.head, cue.head);
+    armPose(b, 'L', ...cue.left);
+    armPose(b, 'R', ...cue.right);
+    if (a.charId !== 'office') {
+      legPose(b, 'L', ...cue.legL);
+      legPose(b, 'R', ...cue.legR);
+    }
+    return;
+  }
+
   const t = a.time + (a.isSub ? 1.4 : 0);
   const prog = a.actDur > 0 ? clamp01(a.actT / a.actDur) : 0;
   const breathe = Math.sin(t * 3.1) * 0.5 + 0.5;
@@ -215,10 +231,11 @@ export function poseHumanRig(b: HumanBones, a: LimbAnimInput) {
     case 'dash': {
       const dash = a.action === 'dash';
       const freq = dash ? 15 : 11.5;
-      const amp = dash ? 0.95 : 0.72;
-      const ph = t * freq;
+      const traction = a.strideSpeed === undefined ? 1 : clamp01(a.strideSpeed / (dash ? 8.5 : 6.2));
+      const amp = (dash ? 0.95 : 0.72) * traction;
+      const ph = a.stridePhase ?? t * freq;
       const sw = Math.sin(ph);
-      hipsOffset(b, + Math.abs(Math.cos(ph)) * 0.035 - 0.03);
+      hipsOffset(b, Math.abs(Math.cos(ph)) * 0.028 * traction - 0.025);
       apply(b.spine, [dash ? 0.34 : 0.2, -sw * 0.1, 0]);
       apply(b.spine1, [dash ? 0.18 : 0.1, -sw * 0.06, 0]);
       apply(b.spine2, [0.05, -sw * 0.04, 0]);
@@ -229,116 +246,6 @@ export function poseHumanRig(b: HumanBones, a: LimbAnimInput) {
       // 摆臂：与同侧腿反相，肘保持固定屈曲
       armPose(b, 'L', -sw * amp * 1.15 - 0.1, 0.08, -1.35 - Math.max(0, sw) * 0.35);
       armPose(b, 'R', sw * amp * 1.15 - 0.1, 0.08, -1.35 - Math.max(0, -sw) * 0.35);
-      break;
-    }
-    case 'attack': {
-      const hit = ease(Math.sin(prog * Math.PI));
-      const combo = ((Math.max(1, a.comboIndex || 1) - 1) % 4) + 1;
-      if (combo === 1) {
-        // 右直拳：转髋转肩 → 伸肘 → 收臂
-        const wind = ease(Math.sin(Math.min(1, prog * 1.6) * Math.PI * 0.5)) * (1 - hit);
-        hipsOffset(b, - 0.02);
-        apply(b.spine, [0.08, -0.3 * hit + 0.16 * wind, 0]);
-        apply(b.spine1, [0.04, -0.22 * hit, 0]);
-        apply(b.spine2, [0, -0.18 * hit, 0]);
-        apply(b.neck, [0, 0.12 * hit, 0]);
-        armPose(b, 'R', -1.5 * hit - 0.55 * wind, 0.06, -1.5 + 1.44 * hit);
-        armPose(b, 'L', 0.5 * hit - 0.5 * wind, 0.12, -1.35 + 0.3 * hit);
-        legPose(b, 'L', -0.16 - 0.2 * hit, 0.18 + 0.2 * hit, 0.07);
-        legPose(b, 'R', 0.14 + 0.24 * hit, 0.12, 0.1);
-      } else if (combo === 2) {
-        // 左摆拳：重心下沉、手臂横扫、腰转反向
-        const sweep = ease(Math.sin(Math.min(1, prog * 1.4) * Math.PI * 0.5)) * (1 - hit * 0.6);
-        hipsOffset(b, - 0.05 * hit);
-        apply(b.spine, [0.12, 0.42 * hit - 0.2 * sweep, 0]);
-        apply(b.spine1, [0.05, 0.3 * hit, 0]);
-        apply(b.spine2, [0, 0.2 * hit, 0]);
-        apply(b.head, [0, -0.14 * hit, 0]);
-        armPose(b, 'L', -1.35 * hit + 0.55 * sweep, 0.75 * hit + 0.1, -1.5 + 1.1 * hit);
-        armPose(b, 'R', 0.35 * hit - 0.55 * sweep, 0.18, -1.2 + 0.15 * hit);
-        legPose(b, 'L', -0.3 * hit, 0.2, 0.08);
-        legPose(b, 'R', 0.3 * hit, 0.16, 0.12);
-      } else if (combo === 3) {
-        // 回旋高踢：支撑腿微屈、踢腿直膝上摆、上身反向倾斜
-        hipsOffset(b, + 0.04 * hit);
-        apply(b.spine, [-0.2 * hit, -0.3 * hit, 0.14 * hit]);
-        apply(b.spine1, [-0.1 * hit, -0.18 * hit, 0.08 * hit]);
-        apply(b.neck, [0.16 * hit, 0.1 * hit, 0]);
-        apply(b.head, [0.1 * hit, 0.16 * hit, 0]);
-        legPose(b, 'R', -1.35 * hit, 0.12 + 0.25 * (1 - hit), -0.35 * hit);
-        legPose(b, 'L', 0.16 * hit, 0.2 + 0.3 * (1 - hit), 0.06);
-        armPose(b, 'L', -0.4 * hit, 0.9 * hit, -1.1 - 0.4 * hit);
-        armPose(b, 'R', -0.2 * hit, 0.85 * hit, -1.0 - 0.4 * hit);
-      } else {
-        // 跃起双手重砸：先下蹲蓄力再双臂上举下砸
-        const up = ease(clamp01(prog * 2.4));
-        const down = ease(clamp01((prog - 0.42) / 0.58));
-        hipsOffset(b, - 0.06 + 0.16 * up - 0.14 * down);
-        apply(b.spine, [0.1 - 0.5 * up + 0.7 * down, 0, 0]);
-        apply(b.spine1, [0.05 - 0.24 * up + 0.34 * down, 0, 0]);
-        apply(b.spine2, [-0.16 * up + 0.2 * down, 0, 0]);
-        apply(b.neck, [0.2 * up - 0.3 * down, 0, 0]);
-        armPose(b, 'L', -0.35 - 2.3 * up + 2.9 * down, 0.16, -1.3 + 0.9 * up - 1.2 * down);
-        armPose(b, 'R', -0.35 - 2.3 * up + 2.9 * down, 0.16, -1.3 + 0.9 * up - 1.2 * down);
-        legPose(b, 'L', -0.35 * up + 0.5 * down, 0.5 + 0.6 * up, 0.12);
-        legPose(b, 'R', -0.25 * up + 0.35 * down, 0.4 + 0.9 * up, 0.16);
-      }
-      break;
-    }
-    case 'skill1': {
-      if (a.skill === 'girl_s1') {
-        // 滑铲踢：单腿前伸直膝、另一腿屈膝收在身下、上身压低
-        const k = ease(Math.sin(prog * Math.PI));
-        hipsOffset(b, - 0.34 * k);
-        apply(b.spine, [0.45 * k, 0, 0]);
-        apply(b.spine1, [0.2 * k, 0, 0]);
-        apply(b.neck, [-0.3 * k, 0, 0]);
-        apply(b.head, [-0.2 * k, 0, 0]);
-        legPose(b, 'R', -1.15 * k - 0.15, 0.05 + 0.1 * (1 - k), -0.1 * k);
-        legPose(b, 'L', 0.5 * k, 1.75 * k, 0.2);
-        armPose(b, 'L', 0.5 * k, 0.85 * k, -0.9 * k);
-        armPose(b, 'R', -0.6 * k, 0.4 * k, -1.6 * k);
-      } else {
-        // 抡包重甩：双手提起挎包横扫
-        const wind = ease(clamp01(prog * 2.2));
-        const hit = ease(clamp01((prog - 0.35) / 0.65));
-        apply(b.spine, [0.1, -0.45 * wind + 0.75 * hit, 0]);
-        apply(b.spine1, [0.05, -0.25 * wind + 0.4 * hit, 0]);
-        apply(b.spine2, [0, -0.15 * wind + 0.2 * hit, 0]);
-        apply(b.head, [0, -0.2 * wind + 0.3 * hit, 0]);
-        armPose(b, 'L', -1.1 * wind - 0.5 * hit, 0.5, -1.1 + 0.3 * wind);
-        armPose(b, 'R', -0.8 * wind - 1.2 * hit, 0.35, -1.2 + 0.4 * hit);
-        legPose(b, 'L', -0.2 * hit, 0.18, 0.08);
-        legPose(b, 'R', 0.22 * hit, 0.3, 0.12);
-      }
-      break;
-    }
-    case 'skill2':
-    case 'skill3': {
-      // 连续侧闪 + 反手挑
-      const hit = ease(Math.sin(prog * Math.PI));
-      apply(b.spine, [0.06, 0.3 * hit, -0.2 * hit]);
-      apply(b.spine1, [0.03, 0.2 * hit, -0.12 * hit]);
-      apply(b.neck, [0, -0.1 * hit, 0.1 * hit]);
-      armPose(b, 'L', -1.2 * hit, 0.3 * hit, -1.4 + 0.9 * hit);
-      armPose(b, 'R', -1.1 * hit, 0.4 * hit, -1.5 + 1.2 * hit);
-      legPose(b, 'L', -0.3 * hit, 0.24, 0.1);
-      legPose(b, 'R', 0.3 * hit, 0.4 * hit, 0.14);
-      break;
-    }
-    case 'ult': {
-      const spin = t * 15;
-      const pump = Math.sin(t * 20) * 0.5 + 0.5;
-      hipsOffset(b, + 0.05 + pump * 0.05);
-      apply(b.spine, [-0.24 - pump * 0.1, Math.sin(spin) * 0.3, 0]);
-      apply(b.spine1, [-0.14, Math.sin(spin) * 0.2, 0]);
-      apply(b.spine2, [-0.08, Math.sin(spin) * 0.15, 0]);
-      apply(b.neck, [0.3, 0, 0]);
-      apply(b.head, [0.24, Math.sin(t * 6) * 0.2, 0]);
-      armPose(b, 'L', -2.5 + pump * 0.35, 0.35, -0.25 - pump * 0.3);
-      armPose(b, 'R', -2.5 - pump * 0.35, 0.35, -0.25 - pump * 0.3);
-      legPose(b, 'L', -0.4 - pump * 0.35, 0.3 + pump * 0.5, 0.1);
-      legPose(b, 'R', 0.3, 0.55 + pump * 0.3, 0.14);
       break;
     }
     case 'hit': {

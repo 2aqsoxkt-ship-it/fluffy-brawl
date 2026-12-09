@@ -1,9 +1,16 @@
 import type { CharId, InputFrame, MatchStartMsg, PlayerBrief, RoomStateMsg, Snapshot } from '../shared/types.js';
 import type { NetEvents, ServerMsg, SessionLike } from '../shared/protocol.js';
 import { BotBrain } from '../shared/bot.js';
-import { createMatch, setPlayerInput, stepMatch } from '../shared/sim.js';
+import { createMatch, setPlayerInput, stepMatch, upgradePlayerSkill } from '../shared/sim.js';
 import type { MatchState } from '../shared/sim.js';
 import { getChar } from '../shared/characters.js';
+import { DEFAULT_STAGE } from '../shared/stages.js';
+import type { StageId } from '../shared/stages.js';
+import { normalizeMatchRules } from '../shared/rules.js';
+import type { MatchRules } from '../shared/rules.js';
+import { normalizeSkillLoadout } from '../shared/loadouts.js';
+import type { SkillLoadout } from '../shared/loadouts.js';
+import type { SkillUpgradeSlot } from '../shared/upgrades.js';
 
 type Handler<K extends keyof NetEvents> = (payload: NetEvents[K]) => void;
 
@@ -28,7 +35,7 @@ const NAME_KEY = 'fb_name';
 function pickName(): string {
   const saved = localStorage.getItem(NAME_KEY);
   if (saved) return saved;
-  const names = ['摸鱼选手', '天台常客', '毛球收集者', '夜宵战士', '拆家小队长'];
+  const names = ['摸鱼选手', '码头常客', '毛球收集者', '夜宵战士', '拆家小队长'];
   const n = names[Math.floor(Math.random() * names.length)] + Math.floor(Math.random() * 90 + 10);
   localStorage.setItem(NAME_KEY, n);
   return n;
@@ -154,24 +161,38 @@ export class NetSession extends Emitter implements SessionLike {
     if (this.ws && this.ws.readyState === 1) {
       this.ws.send(JSON.stringify({ t: 'input', frame }));
     } else {
-      this.queue = frame;
+      // A reconnect may take seconds. Never cast a stale action afterwards.
+      this.queue = { ...frame, attack: false, charge: false, s1: false, s2: false, s3: false,
+        dodge: false, ult: false, swap: false, aimX: null, aimZ: null, actionMx: undefined, actionMz: undefined };
     }
   }
 
-  quickMatch(n: 2 | 3, charId: CharId) {
-    this.raw({ t: 'quick', maxPlayers: n, charId });
+  quickMatch(n: 2 | 3, charId: CharId, _stageId?: StageId, loadout?: SkillLoadout) {
+    this.raw({ t: 'quick', maxPlayers: n, charId, loadout });
   }
-  createRoom(n: 2 | 3, charId: CharId) {
-    this.raw({ t: 'create', maxPlayers: n, charId });
+  createRoom(n: 2 | 3, charId: CharId, stageId?: StageId, rules?: MatchRules, loadout?: SkillLoadout) {
+    this.raw({ t: 'create', maxPlayers: n, charId, stageId, rules, loadout });
   }
-  joinRoom(code: string, charId: CharId) {
-    this.raw({ t: 'join', code, charId });
+  joinRoom(code: string, charId: CharId, loadout?: SkillLoadout) {
+    this.raw({ t: 'join', code, charId, loadout });
   }
-  pickChar(charId: CharId) {
-    this.raw({ t: 'pick', charId });
+  pickChar(charId: CharId, loadout?: SkillLoadout) {
+    this.raw({ t: 'pick', charId, loadout });
+  }
+  setLoadout(loadout: SkillLoadout) {
+    this.raw({ t: 'setLoadout', loadout });
+  }
+  upgradeSkill(slot: SkillUpgradeSlot) {
+    this.raw({ t: 'upgradeSkill', slot });
   }
   setSize(n: 2 | 3) {
     this.raw({ t: 'setSize', maxPlayers: n });
+  }
+  setStage(stageId: StageId) {
+    this.raw({ t: 'setStage', stageId });
+  }
+  setRules(rules: MatchRules) {
+    this.raw({ t: 'setRules', rules });
   }
   ready(ready: boolean) {
     this.raw({ t: 'ready', ready });
@@ -198,7 +219,11 @@ export class NetSession extends Emitter implements SessionLike {
 }
 
 /** 单机练习：浏览器内跑同一套 30Hz 权威模拟 + AI */
+export type PracticeBotMode = 'active' | 'stationary';
+
 export class LocalSession extends Emitter implements SessionLike {
+  private stageId: StageId = DEFAULT_STAGE.id;
+  private playerCount: 2 | 3 = 2;
   id = 'local';
   name = pickName();
   latency = 0;
@@ -212,8 +237,14 @@ export class LocalSession extends Emitter implements SessionLike {
   private startAt = 0;
   charId: CharId = 'girl';
 
-  constructor() {
+  private rules: MatchRules;
+  private loadout?: SkillLoadout;
+  private pendingLoadout?: SkillLoadout;
+
+  constructor(private readonly practiceBotMode: PracticeBotMode = 'active', rules?: MatchRules, loadout?: SkillLoadout) {
     super();
+    this.rules = normalizeMatchRules(rules);
+    this.pendingLoadout = loadout;
   }
 
   sendInput(frame: InputFrame) {
@@ -221,24 +252,42 @@ export class LocalSession extends Emitter implements SessionLike {
     setPlayerInput(this.match, 'local', frame);
   }
 
-  quickMatch(n: 2 | 3, charId: CharId) {
-    this.startLocal(n, charId);
+  quickMatch(n: 2 | 3, charId: CharId, stageId?: StageId, loadout?: SkillLoadout) {
+    this.startLocal(n, charId, stageId, loadout);
   }
-  createRoom(n: 2 | 3, charId: CharId) {
-    this.startLocal(n, charId);
+  createRoom(n: 2 | 3, charId: CharId, stageId?: StageId, rules?: MatchRules, loadout?: SkillLoadout) {
+    if (rules !== undefined && !this.match) this.setRules(rules);
+    this.startLocal(n, charId, stageId, loadout);
   }
-  joinRoom(_code: string, charId: CharId) {
-    this.startLocal(2, charId);
+  joinRoom(_code: string, charId: CharId, loadout?: SkillLoadout) {
+    this.startLocal(2, charId, undefined, loadout);
   }
-  pickChar(c: CharId) {
+  pickChar(c: CharId, loadout?: SkillLoadout) {
+    if (this.match) return;
+    this.loadout = normalizeSkillLoadout(loadout ?? this.pendingLoadout ?? (c === this.charId ? this.loadout : undefined), c);
+    this.pendingLoadout = undefined;
     this.charId = c;
   }
+  setLoadout(loadout: SkillLoadout) {
+    if (!this.match) this.pendingLoadout = loadout;
+  }
+  upgradeSkill(slot: SkillUpgradeSlot) {
+    if (this.match?.phase !== 'fight') {
+      this.emit('error', { code: 'UPGRADE_LOCKED', msg: '只能在战斗中升级招式' });
+    } else if (!upgradePlayerSkill(this.match, this.id, slot)) {
+      this.emit('error', { code: 'UPGRADE_UNAVAILABLE', msg: '没有可用升级芯片，或招式已升满' });
+    }
+  }
   setSize() {}
+  setStage(stageId: StageId) { this.stageId = stageId; }
+  setRules(rules: MatchRules) {
+    if (!this.match) this.rules = normalizeMatchRules(rules);
+  }
   ready() {}
   addBot() {}
   startMatch() {}
   rematch() {
-    this.startLocal(this.match?.players.length === 3 ? 3 : 2, this.charId);
+    this.startLocal(this.playerCount, this.charId, this.stageId);
   }
   leave() {
     this.stop();
@@ -251,35 +300,47 @@ export class LocalSession extends Emitter implements SessionLike {
     this.match = null;
   }
 
-  startLocal(n: 2 | 3, charId: CharId) {
+  startLocal(n: 2 | 3, charId: CharId, stageId: StageId = this.stageId, loadout?: SkillLoadout) {
     this.stop();
-    this.charId = charId;
+    this.playerCount = n;
+    this.pickChar(charId, loadout);
+    this.stageId = stageId;
     const bots: CharId[] = ['duo', 'office', 'girl', 'duo', 'office'];
     const roster: PlayerBrief[] = [
-      { id: 'local', name: this.name, charId, bot: false, ready: true, online: true },
+      { id: 'local', name: this.name, charId, loadout: this.loadout, bot: false, ready: true, online: true },
     ];
     const used = new Set<CharId>([charId]);
     for (let i = 1; i < n; i += 1) {
       const other = bots.find((c) => !used.has(c)) ?? 'girl';
       used.add(other);
-      roster.push({ id: `bot${i}`, name: `${getChar(other).name}·AI`, charId: other, bot: true, ready: true, online: true });
+      const label = this.practiceBotMode === 'stationary' ? '站桩' : 'AI';
+      roster.push({ id: `bot${i}`, name: `${getChar(other).name}·${label}`, charId: other, bot: true, ready: true, online: true });
     }
     this.match = createMatch(
-      roster.map((p) => ({ id: p.id, charId: p.charId!, name: p.name, bot: !!p.bot })),
+      roster.map((p) => ({ id: p.id, charId: p.charId!, name: p.name, bot: !!p.bot, loadout: p.loadout })),
       Math.floor(Math.random() * 1e9),
+      stageId,
+      this.rules,
     );
     this.brains.clear();
-    for (const p of roster) if (p.bot) this.brains.set(p.id, new BotBrain(p.id, 0.62));
+    // 站桩人机不提交操作，受击、击退和重生仍走原有模拟。
+    if (this.practiceBotMode === 'active') {
+      for (const p of roster) if (p.bot) this.brains.set(p.id, new BotBrain(p.id, 0.62));
+    }
     this.seq = 0;
     const start: MatchStartMsg = {
       seed: this.match.seed,
+      stageId,
       startAt: Date.now(),
       players: roster,
       arenaR: this.match.arenaR,
+      rules: normalizeMatchRules(this.rules),
     };
     this.emit('matchStart', start);
     this.emit('room', {
       code: 'SOLO',
+      rules: normalizeMatchRules(this.rules),
+      stageId,
       maxPlayers: n,
       phase: 'playing',
       hostId: 'local',

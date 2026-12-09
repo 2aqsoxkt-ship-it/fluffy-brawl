@@ -3,21 +3,27 @@ import type { WebSocket } from 'ws';
 import { CHARS, getChar } from '../src/shared/characters.js';
 import { BOT_NAMES, MAX_PLAYERS } from '../src/shared/constants.js';
 import { BotBrain } from '../src/shared/bot.js';
-import type { CharId, InputFrame, PlayerBrief, PlayerSnapshot, RoomPhase, RoomStateMsg, Snapshot } from '../src/shared/types.js';
-import { createMatch, getPlayer, setPlayerInput, stepMatch } from '../src/shared/sim.js';
+import type { CharId, InputFrame, MatchStartMsg, PlayerBrief, PlayerSnapshot, RoomPhase, RoomStateMsg, Snapshot } from '../src/shared/types.js';
+import { createMatch, getPlayer, setPlayerInput, stepMatch, upgradePlayerSkill } from '../src/shared/sim.js';
 import type { MatchState } from '../src/shared/sim.js';
 import type { ClientMsg, PlayerResult, ServerMsg } from '../src/shared/protocol.js';
+import { DEFAULT_STAGE } from '../src/shared/stages.js';
+import type { StageId } from '../src/shared/stages.js';
+import { normalizeMatchRules } from '../src/shared/rules.js';
+import type { MatchRules } from '../src/shared/rules.js';
+import type { SkillLoadout } from '../src/shared/loadouts.js';
+import type { SkillUpgradeSlot } from '../src/shared/upgrades.js';
 
 export interface Member {
   id: string;
   token: string;
   name: string;
   charId: CharId;
+  loadout?: SkillLoadout;
   ready: boolean;
   bot: boolean;
   ws: WebSocket | null;
   connected: boolean;
-  latest: InputFrame | null;
   botTemp: BotBrain | null;
   lastSeen: number;
 }
@@ -30,11 +36,14 @@ const pickChar = (): CharId => CHARS[Math.floor(Math.random() * CHARS.length)].i
 export class Room {
   code: string;
   maxPlayers: number;
+  stageId: StageId;
   hostId = '';
   phase: RoomPhase = 'select';
   members: Member[] = [];
   match: MatchState | null = null;
   seed = 0;
+  private matchStartedAt = 0;
+  private rules: MatchRules;
   isPublic = false;
   createdAt = Date.now();
   emptySince: number | null = null;
@@ -42,9 +51,11 @@ export class Room {
   lastSnapshot: Snapshot | null = null;
   private tickCount = 0;
 
-  constructor(code: string, maxPlayers: number) {
+  constructor(code: string, maxPlayers: number, stageId: StageId = DEFAULT_STAGE.id, rules?: MatchRules) {
     this.code = code;
     this.maxPlayers = maxPlayers;
+    this.stageId = stageId;
+    this.rules = normalizeMatchRules(rules);
   }
 
   get humanCount() {
@@ -58,6 +69,7 @@ export class Room {
   addHuman(token: string, name: string, charId: CharId, ws: WebSocket): Member {
     const existing = this.members.find((m) => !m.bot && m.token === token);
     if (existing) {
+      this.resetMemberInput(existing.id);
       existing.ws = ws;
       existing.connected = true;
       existing.lastSeen = Date.now();
@@ -72,7 +84,6 @@ export class Room {
       bot: false,
       ws,
       connected: true,
-      latest: null,
       botTemp: null,
       lastSeen: Date.now(),
     };
@@ -94,7 +105,6 @@ export class Room {
       bot: true,
       ws: null,
       connected: true,
-      latest: null,
       botTemp: null,
       lastSeen: Date.now(),
     };
@@ -113,6 +123,7 @@ export class Room {
       id: m.id,
       name: m.name,
       charId: m.charId,
+      loadout: m.loadout,
       bot: m.bot,
       ready: m.ready,
       online: m.bot ? true : m.connected,
@@ -122,6 +133,8 @@ export class Room {
   state(): RoomStateMsg {
     return {
       code: this.code,
+      stageId: this.stageId,
+      rules: normalizeMatchRules(this.match?.rules ?? (this.isPublic ? undefined : this.rules)),
       maxPlayers: this.maxPlayers,
       phase: this.phase,
       hostId: this.hostId,
@@ -149,18 +162,25 @@ export class Room {
     return this.phase === 'select' && this.humanCount > 0 && this.members.every((m) => m.ready || m.bot);
   }
 
+  setRules(rules: MatchRules): boolean {
+    if (this.isPublic || this.phase !== 'select') return false;
+    this.rules = normalizeMatchRules(rules);
+    this.sendState();
+    return true;
+  }
+
   startMatch() {
     this.match = null;
     this.seed = Math.floor(Math.random() * 1e9);
     this.phase = 'countdown';
     this.tickCount = 0;
     this.fillBots();
-    const setup = this.members.map((m) => ({ id: m.id, charId: m.charId, name: m.name, bot: m.bot }));
-    const m = createMatch(setup, this.seed);
+    const setup = this.members.map((m) => ({ id: m.id, charId: m.charId, name: m.name, bot: m.bot, loadout: m.loadout }));
+    const m = createMatch(setup, this.seed, this.stageId, this.isPublic ? undefined : this.rules);
     this.match = m;
+    this.matchStartedAt = Date.now();
     this.lastSnapshot = null;
     for (const mem of this.members) {
-      mem.latest = null;
       mem.botTemp = null;
       if (mem.bot || !mem.connected) {
         mem.botTemp = new BotBrain(mem.id, mem.bot ? 0.72 : 0.7);
@@ -168,7 +188,7 @@ export class Room {
       if (mem.ws) {
         send(mem.ws, {
           t: 'matchStart',
-          start: { seed: this.seed, startAt: Date.now(), players: this.briefs(), arenaR: m.arenaR },
+          start: this.matchStart()!,
         });
       }
     }
@@ -176,29 +196,29 @@ export class Room {
     this.sendState();
   }
 
+  matchStart(): MatchStartMsg | null {
+    const match = this.match;
+    return match ? { seed: this.seed, stageId: match.stage.id, startAt: this.matchStartedAt,
+      players: this.briefs(), arenaR: match.arenaR, rules: normalizeMatchRules(match.rules) } : null;
+  }
+
+  receiveInput(id: string, frame: InputFrame) {
+    if (this.phase === 'playing' && this.match) setPlayerInput(this.match, id, frame);
+  }
+
+  upgradeSkill(id: string, slot: SkillUpgradeSlot): boolean {
+    return this.phase === 'playing' && !!this.match && upgradePlayerSkill(this.match, id, slot);
+  }
+
+  resetMemberInput(id: string) {
+    if (this.match) setPlayerInput(this.match, id, null);
+  }
+
   tick() {
     if (this.phase !== 'playing' || !this.match) return;
     const m = this.match;
     for (const mem of this.members) {
-      const human = !mem.bot && mem.connected && mem.ws;
-      if (human) {
-        setPlayerInput(m, mem.id, mem.latest);
-        if (mem.latest) {
-          mem.latest = {
-            ...mem.latest,
-            attack: false,
-            s1: false,
-            s2: false,
-            s3: false,
-            dodge: false,
-            ult: false,
-            swap: false,
-            charge: false,
-            aimX: null,
-            aimZ: null,
-          };
-        }
-      } else {
+      if (mem.bot || !mem.connected || !mem.ws) {
         if (!mem.botTemp) mem.botTemp = new BotBrain(mem.id, mem.bot ? 0.72 : 0.7);
         setPlayerInput(m, mem.id, mem.botTemp.update(m));
       }
@@ -239,7 +259,6 @@ export class Room {
     this.lastSnapshot = null;
     for (const mem of this.members) {
       mem.ready = mem.bot;
-      mem.latest = null;
       mem.botTemp = null;
     }
     this.members = this.members.filter((m) => !m.bot);
@@ -266,6 +285,7 @@ export class Room {
   }
 
   detach(member: Member) {
+    this.resetMemberInput(member.id);
     member.connected = false;
     member.ws = null;
     member.lastSeen = Date.now();
@@ -305,8 +325,8 @@ export class RoomManager {
     return null;
   }
 
-  create(maxPlayers: number, pub = false): Room {
-    const room = new Room(this.newCode(), maxPlayers);
+  create(maxPlayers: number, pub = false, stageId: StageId = DEFAULT_STAGE.id, rules?: MatchRules): Room {
+    const room = new Room(this.newCode(), maxPlayers, stageId, pub ? undefined : rules);
     room.isPublic = pub;
     this.rooms.set(room.code, room);
     return room;

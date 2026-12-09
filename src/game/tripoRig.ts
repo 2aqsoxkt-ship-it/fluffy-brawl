@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import type { LimbAnimInput } from './rig.js';
+import { combatBiped, combatQuad, sampleCombatMotion } from './choreography.js';
 
 export interface TripoBipedBones {
   kind: 'biped';
@@ -157,6 +158,43 @@ export function poseTripoRig(rig: TripoRig, a: LimbAnimInput) {
   const t = a.time + (a.isSub ? 1.4 : 0);
   const prog = a.actDur > 0 ? clamp01(a.actT / a.actDur) : 0;
 
+  const motion = a.motion === undefined ? sampleCombatMotion(a) : a.motion;
+  if (motion) {
+    if (rig.kind === 'quad') {
+      const cue = combatQuad(motion, !!a.isSub);
+      applyModelRot(rig.spine0, ...cue.spine);
+      applyModelRot(rig.spine1, cue.spine[0] * .38, cue.spine[1] * .6, cue.spine[2] * .38);
+      applyModelRot(rig.head0, ...cue.head);
+      const [fl, fr, bl, br] = cue.paws;
+      applyModelRot(rig.fl0, fl, 0, Math.max(0, -fl) * .12);
+      applyModelRot(rig.fr0, fr, 0, -Math.max(0, -fr) * .12);
+      applyModelRot(rig.fl1, Math.max(0, -fl) * .34, 0, 0);
+      applyModelRot(rig.fr1, Math.max(0, -fr) * .34, 0, 0);
+      applyModelRot(rig.bl0, bl, 0, 0);
+      applyModelRot(rig.br0, br, 0, 0);
+      applyModelRot(rig.bl1, Math.max(0, bl) * .41, 0, 0);
+      applyModelRot(rig.br1, Math.max(0, br) * .41, 0, 0);
+    } else {
+      const cue = combatBiped(motion);
+      applyModelRot(rig.spine1, ...cue.spine);
+      applyModelRot(rig.spine2, cue.spine[0] * .32, cue.spine[1] * .36, cue.spine[2] * .32);
+      applyModelRot(rig.head, ...cue.head);
+      applyModelRot(rig.armL, cue.left[0], cue.left[3], cue.left[1]);
+      applyModelRot(rig.armR, cue.right[0], -cue.right[3], -cue.right[1]);
+      applyModelRot(rig.foreArmL, cue.left[2], 0, 0);
+      applyModelRot(rig.foreArmR, cue.right[2], 0, 0);
+      if (a.charId !== 'office') {
+        applyModelRot(rig.thighL, cue.legL[0], 0, cue.legL[2]);
+        applyModelRot(rig.thighR, cue.legR[0], 0, -cue.legR[2]);
+        applyModelRot(rig.calfL, cue.legL[1], 0, 0);
+        applyModelRot(rig.calfR, cue.legR[1], 0, 0);
+        applyModelRot(rig.footL, -.42 * cue.legL[0] - .35 * cue.legL[1], 0, 0);
+        applyModelRot(rig.footR, -.42 * cue.legR[0] - .35 * cue.legR[1], 0, 0);
+      }
+    }
+    return;
+  }
+
   if (rig.kind === 'quad') {
     const tailSpeed = a.action === 'run' || a.action === 'dash' ? 16 : 7.5;
     applyModelRot(rig.spine0, 0.08, Math.sin(t * tailSpeed) * 0.32, 0);
@@ -177,32 +215,22 @@ export function poseTripoRig(rig: TripoRig, a: LimbAnimInput) {
       case 'run':
       case 'dash': {
         const freq = a.action === 'dash' ? 16 : 12;
-        const amp = a.action === 'dash' ? 0.72 : 0.54;
-        const fL = Math.sin(t * freq);
-        const fR = Math.sin(t * freq + 0.6);
-        const bL = Math.sin(t * freq + Math.PI);
-        const bR = Math.sin(t * freq + Math.PI + 0.6);
+        const grip = a.strideSpeed === undefined ? 1 : clamp01(a.strideSpeed / 5.2);
+        const amp = (a.action === 'dash' ? .78 : .56) * grip;
+        const ph = (a.stridePhase ?? t * freq) + (a.isSub ? 1.08 : 0);
+        const fL = Math.sin(ph);
+        const fR = Math.sin(ph + Math.PI);
+        const bL = Math.sin(ph + Math.PI - .22);
+        const bR = Math.sin(ph - .22);
         applyModelRot(rig.fl0, fL * amp, 0, 0);
-        applyModelRot(rig.fl1, Math.max(0, -fL) * 0.55, 0, 0);
+        applyModelRot(rig.fl1, Math.max(0, -fL) * 0.55 * grip, 0, 0);
         applyModelRot(rig.fr0, fR * amp, 0, 0);
-        applyModelRot(rig.fr1, Math.max(0, -fR) * 0.55, 0, 0);
+        applyModelRot(rig.fr1, Math.max(0, -fR) * 0.55 * grip, 0, 0);
         applyModelRot(rig.bl0, bL * amp, 0, 0);
-        applyModelRot(rig.bl1, Math.max(0, bL) * 0.5, 0, 0);
+        applyModelRot(rig.bl1, Math.max(0, bL) * 0.5 * grip, 0, 0);
         applyModelRot(rig.br0, bR * amp, 0, 0);
-        applyModelRot(rig.br1, Math.max(0, bR) * 0.5, 0, 0);
-        applyModelRot(rig.head0, -0.1 + Math.sin(t * freq) * 0.12, 0, 0);
-        break;
-      }
-      case 'attack':
-      case 'skill1':
-      case 'skill2':
-      case 'skill3': {
-        const hit = Math.sin(prog * Math.PI);
-        applyModelRot(rig.fl0, -1.05 * hit, 0, 0.18 * hit);
-        applyModelRot(rig.fr0, -0.82 * hit, 0, -0.18 * hit);
-        applyModelRot(rig.bl0, 0.55 * hit, 0, 0);
-        applyModelRot(rig.br0, 0.55 * hit, 0, 0);
-        applyModelRot(rig.head0, 0.28 * hit, Math.sin(prog * Math.PI * 2) * 0.25, 0);
+        applyModelRot(rig.br1, Math.max(0, bR) * 0.5 * grip, 0, 0);
+        applyModelRot(rig.head0, (-0.1 + Math.sin(ph) * 0.12) * grip, 0, 0);
         break;
       }
       case 'guard': {
@@ -227,15 +255,6 @@ export function poseTripoRig(rig: TripoRig, a: LimbAnimInput) {
         applyModelRot(rig.br0, 0.7 * hit, 0, 0);
         break;
       }
-      case 'ult': {
-        const s = Math.sin(t * 22);
-        applyModelRot(rig.fl0, s * 0.85, 0, 0);
-        applyModelRot(rig.fr0, -s * 0.85, 0, 0);
-        applyModelRot(rig.bl0, -s * 0.85, 0, 0);
-        applyModelRot(rig.br0, s * 0.85, 0, 0);
-        applyModelRot(rig.head0, 0, s * 0.35, 0);
-        break;
-      }
     }
     return;
   }
@@ -253,6 +272,15 @@ export function poseTripoRig(rig: TripoRig, a: LimbAnimInput) {
     case 'idle':
     case 'respawn': {
       const s = Math.sin(t * 3.2);
+      if (a.charId === 'office') {
+        applyModelRot(rig.spine1, -.025 + .035 * s, .07 * s, 0);
+        applyModelRot(rig.head, .08 + s * .045, .14 * Math.sin(t * 1.6), 0);
+        applyModelRot(rig.armL, -.14, 0, -.21);
+        applyModelRot(rig.armR, -.18, 0, .23);
+        applyModelRot(rig.foreArmL, -.30, 0, 0);
+        applyModelRot(rig.foreArmR, -.35, 0, 0);
+        break;
+      }
       applyModelRot(rig.spine1, 0.05 + s * 0.03, 0, 0);
       applyModelRot(rig.head, -0.04 + s * 0.04, Math.sin(t * 1.6) * 0.14, 0);
       // 模型默认已是自然 A-Pose，只需轻微收拢并屈肘做格斗架势，避免穿插躯干
@@ -267,70 +295,28 @@ export function poseTripoRig(rig: TripoRig, a: LimbAnimInput) {
     case 'run':
     case 'dash': {
       const freq = a.action === 'dash' ? 15 : 11.5;
-      const amp = a.action === 'dash' ? 0.78 : 0.58;
-      const s = Math.sin(t * freq);
-      applyModelRot(rig.spine1, a.action === 'dash' ? 0.22 : 0.12, -s * 0.14, 0);
+      const traction = a.strideSpeed === undefined ? 1 : clamp01(a.strideSpeed / (a.action === 'dash' ? 8.5 : 6.2));
+      const amp = (a.action === 'dash' ? 0.78 : 0.58) * traction;
+      const s = Math.sin(a.stridePhase ?? t * freq);
+      if (a.charId === 'office') {
+        applyModelRot(rig.spine1, .085 * traction, .06 * s * traction, -.03 * s * traction);
+        applyModelRot(rig.head, -.075 * traction, -.09 * s * traction, 0);
+        applyModelRot(rig.armL, -.20, 0, -.24);
+        applyModelRot(rig.armR, -.26, 0, .22);
+        applyModelRot(rig.foreArmL, -.38, 0, 0);
+        applyModelRot(rig.foreArmR, -.43, 0, 0);
+        break;
+      }
+      applyModelRot(rig.spine1, (a.action === 'dash' ? 0.22 : 0.12) * traction, -s * 0.14 * traction, 0);
       applyModelRot(rig.head, -0.12, 0, 0);
       applyModelRot(rig.thighL, s * amp, 0, 0);
-      applyModelRot(rig.calfL, Math.max(0, -s) * 0.68, 0, 0);
+      applyModelRot(rig.calfL, Math.max(0, -s) * 0.68 * traction, 0, 0);
       applyModelRot(rig.thighR, -s * amp, 0, 0);
-      applyModelRot(rig.calfR, Math.max(0, s) * 0.68, 0, 0);
+      applyModelRot(rig.calfR, Math.max(0, s) * 0.68 * traction, 0, 0);
       applyModelRot(rig.armL, -s * amp * 0.85, 0, -0.28);
       applyModelRot(rig.foreArmL, -0.55, 0, 0);
       applyModelRot(rig.armR, s * amp * 0.85, 0, 0.28);
       applyModelRot(rig.foreArmR, -0.55, 0, 0);
-      break;
-    }
-    case 'attack': {
-      const combo = ((Math.max(1, a.comboIndex || 1) - 1) % 4) + 1;
-      const hit = Math.sin(prog * Math.PI);
-      if (combo === 1) {
-        applyModelRot(rig.spine1, 0.12 * hit, 0.38 * hit, 0);
-        applyModelRot(rig.armR, -1.25 * hit, 0, 0.18);
-        applyModelRot(rig.foreArmR, -0.2, 0, 0);
-        applyModelRot(rig.armL, 0.38 * hit, 0, -0.28);
-        applyModelRot(rig.thighL, -0.26 * hit, 0, 0);
-        applyModelRot(rig.thighR, 0.32 * hit, 0, 0);
-      } else if (combo === 2) {
-        applyModelRot(rig.spine1, 0.14 * hit, -0.4 * hit, 0);
-        applyModelRot(rig.armL, -1.25 * hit, 0, -0.18);
-        applyModelRot(rig.foreArmL, -0.2, 0, 0);
-        applyModelRot(rig.armR, 0.35 * hit, 0, 0.28);
-        applyModelRot(rig.thighR, -0.28 * hit, 0, 0);
-        applyModelRot(rig.thighL, 0.28 * hit, 0, 0);
-      } else if (combo === 3) {
-        applyModelRot(rig.spine1, -0.14 * hit, 0.32 * hit, 0);
-        applyModelRot(rig.thighR, -1.12 * hit, 0, 0.2 * hit);
-        applyModelRot(rig.calfR, 0.15 * hit, 0, 0);
-        applyModelRot(rig.armL, -0.18, 0, -0.12);
-        applyModelRot(rig.armR, -0.18, 0, 0.12);
-      } else {
-        applyModelRot(rig.spine1, 0.28 * hit, 0, 0);
-        applyModelRot(rig.armL, -1.45 * hit, 0, -0.15);
-        applyModelRot(rig.armR, -1.45 * hit, 0, 0.15);
-        applyModelRot(rig.thighL, 0.32 * hit, 0, 0);
-        applyModelRot(rig.thighR, -0.4 * hit, 0, 0);
-      }
-      break;
-    }
-    case 'skill1':
-    case 'skill2':
-    case 'skill3': {
-      const hit = Math.sin(prog * Math.PI);
-      if (a.skill === 'girl_s1') {
-        applyModelRot(rig.thighR, -1.1 * hit, 0, 0);
-        applyModelRot(rig.thighL, 0.65 * hit, 0, 0);
-        applyModelRot(rig.armL, 0.3, 0, -0.4);
-        applyModelRot(rig.armR, 0.3, 0, 0.4);
-      } else if (a.skill === 'girl_s3') {
-        applyModelRot(rig.thighR, -1.3 * hit, 0, 0);
-        applyModelRot(rig.armL, -1.2 * hit, 0, -0.5);
-        applyModelRot(rig.armR, -1.2 * hit, 0, 0.5);
-      } else {
-        applyModelRot(rig.spine1, 0.22 * hit, 0.48 * hit, 0);
-        applyModelRot(rig.armL, -1.2 * hit, 0, -0.35);
-        applyModelRot(rig.armR, -1.2 * hit, 0, 0.35);
-      }
       break;
     }
     case 'guard': {
@@ -340,10 +326,12 @@ export function poseTripoRig(rig: TripoRig, a: LimbAnimInput) {
       applyModelRot(rig.foreArmL, -1.1, 0, 0);
       applyModelRot(rig.armR, -0.95, -0.45, 0.6);
       applyModelRot(rig.foreArmR, -1.1, 0, 0);
-      applyModelRot(rig.thighL, -0.25, 0, 0);
-      applyModelRot(rig.calfL, 0.45, 0, 0);
-      applyModelRot(rig.thighR, -0.25, 0, 0);
-      applyModelRot(rig.calfR, 0.45, 0, 0);
+      if (a.charId !== 'office') {
+        applyModelRot(rig.thighL, -0.25, 0, 0);
+        applyModelRot(rig.calfL, 0.45, 0, 0);
+        applyModelRot(rig.thighR, -0.25, 0, 0);
+        applyModelRot(rig.calfR, 0.45, 0, 0);
+      }
       break;
     }
     case 'stun':
@@ -362,14 +350,6 @@ export function poseTripoRig(rig: TripoRig, a: LimbAnimInput) {
       applyModelRot(rig.thighR, 0.55 * hit, 0, 0);
       applyModelRot(rig.armL, -0.6 * hit, 0, -0.9);
       applyModelRot(rig.armR, -0.6 * hit, 0, 0.9);
-      break;
-    }
-    case 'ult': {
-      const s = Math.sin(t * 24);
-      applyModelRot(rig.armL, -1.25 + s * 0.5, 0, -0.4);
-      applyModelRot(rig.armR, -1.25 - s * 0.5, 0, 0.4);
-      applyModelRot(rig.thighL, s * 0.8, 0, 0);
-      applyModelRot(rig.thighR, -s * 0.8, 0, 0);
       break;
     }
   }

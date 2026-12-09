@@ -1,0 +1,453 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { stripTypeScriptTypes } from 'node:module';
+import { test } from 'node:test';
+import vm from 'node:vm';
+import * as THREE from 'three';
+import { clone as cloneSkinned } from 'three/addons/utils/SkeletonUtils.js';
+import { normalizeMatchRules } from '../src/shared/rules.ts';
+import * as stages from '../src/shared/stages.ts';
+async function loadTs(file, globals = {}, modules = {}) {
+  const source = stripTypeScriptTypes(readFileSync(new URL(file, import.meta.url), 'utf8'), { mode: 'transform' });
+  const context = vm.createContext(globals);
+  const mod = new vm.SourceTextModule(source, {
+    context,
+    identifier: file,
+    initializeImportMeta: (meta) => { meta.env = { BASE_URL: '/' }; },
+  });
+  await mod.link((id) => {
+    const values = modules[id];
+    assert.ok(values, `unexpected import: ${id}`);
+    return new vm.SyntheticModule(Object.keys(values), function expose() {
+      for (const [name, value] of Object.entries(values)) this.setExport(name, value);
+    }, { context });
+  });
+  await mod.evaluate();
+  return mod.namespace;
+}
+
+async function mockAssets() {
+  const attempts = [];
+  const timers = new Map();
+  let timer = 0;
+  class Loader {
+    constructor(manager) { this.manager = manager; }
+    load(url, success, progress, error) {
+      attempts.push({ url, success, progress, error, timer, manager: this.manager });
+    }
+  }
+  const { Assets, disposeModelInstance } = await loadTs('../src/game/assets.ts', {
+    window: { setTimeout: (fn) => { timers.set(++timer, fn); return timer; } },
+    clearTimeout: (id) => timers.delete(id),
+  }, {
+    three: THREE,
+    'three/addons/loaders/GLTFLoader.js': { GLTFLoader: Loader },
+    'three/addons/utils/SkeletonUtils.js': { clone: cloneSkinned },
+    './rig.js': { buildAutoRig: () => {} },
+    './humanRig.js': { humanBonesFromSkeleton: () => {} },
+    './tripoRig.js': { buildTripoRig: () => {} },
+  });
+  return { assets: new Assets(), disposeModelInstance, attempts, timers };
+}
+
+test('overdrag remains saturated and short button presses retain their own direction and aim', async () => {
+  const { TouchInput, stickVector } = await loadTs('../src/game/input.ts', {}, {
+    three: THREE,
+    '../shared/characters.js': { getChar: () => null },
+    '../shared/loadouts.js': { DEFAULT_SKILL_LOADOUT: ['base', 'base', 'base'], resolveLoadout: () => null },
+    '../shared/constants.js': { DODGE_MAX_CHARGES: 2, DODGE_RECHARGE_SEC: 1 },
+    '../shared/stages.js': stages,
+  });
+  for (const span of [56, 70, 112, 168]) {
+    const drag = stickVector(span, 0);
+    assert.equal(drag.dash, true);
+    assert.ok(Math.abs(drag.x - 1) < 1e-9);
+  }
+  assert.ok(stickVector(8, 0).x < stickVector(32, 0).x);
+  assert.equal(stickVector(0, 0).x, 0);
+  const input = Object.create(TouchInput.prototype);
+  Object.assign(input, { enabled: true, pending: [], keys: new Set(), dirX: 1, dirZ: 0, mag: 1, dash: false });
+  input.fire('dodge');
+  input.dirX = 0; input.dirZ = -1;
+  input.fire('s2', new THREE.Vector3(7, 0, 4));
+  const first = input.buildFrame(1), second = input.buildFrame(2), third = input.buildFrame(3);
+  assert.equal(first.dodge, true);
+  assert.deepEqual([first.mx, first.mz, first.actionMx, first.actionMz], [0, -1, 1, 0]);
+  assert.deepEqual([second.s2, second.actionMx, second.actionMz, second.aimX, second.aimZ], [true, 0, -1, 7, 4]);
+  assert.equal(third.dodge || third.s2 || input.hasPendingPress, false);
+});
+
+test('displayed action timeline keeps skill identity and gait advances only when travelling', async () => {
+  const { sameAction, continueActionTime, sampleAction, advanceStride, turnStep, strikePose } = await loadTs('../src/game/motion.ts');
+  const action = { action: 'skill1', skill: 'girl_s1', actionSeq: 12, actT: 4, actDur: 14 };
+  const ack = { ...action, actT: 2 };
+  assert.equal(continueActionTime(action, ack), 4);
+  assert.equal(continueActionTime(action, { ...ack, actionSeq: 13 }), 2);
+  assert.equal(sampleAction(action, { ...action, actT: 5 }, 0.75).actT, 4.75);
+  assert.equal(sameAction(action, { ...ack, skill: '' }), false);
+  const starts = advanceStride({ phase: 0, speed: 0 }, 0.07, 1 / 60, true, false);
+  assert.ok(starts.phase > 0 && starts.speed > 0);
+  const wall = advanceStride(starts, 0, 1 / 60, true, false);
+  assert.equal(wall.phase, starts.phase);
+  assert.ok(wall.speed < starts.speed);
+  assert.equal(advanceStride(wall, 3, 1 / 60, true, false).phase, wall.phase);
+  assert.ok(turnStep(Math.PI - 0.1, -Math.PI + 0.15, 1 / 60) > Math.PI - 0.1);
+  assert.equal(strikePose(2, 7, 2, 2).load, 1);
+  assert.equal(strikePose(3, 7, 2, 2).strike, 1);
+  assert.equal(strikePose(7, 7, 2, 2).strike, 0);
+});
+
+async function loadChoreography() {
+  const chars = await loadTs('../src/shared/characters.ts');
+  const loadouts = await loadTs('../src/shared/loadouts.ts', {}, { './characters.js': chars });
+  const choreography = await loadTs('../src/game/choreography.ts', {}, {
+    '../shared/characters.js': chars,
+    '../shared/loadouts.js': loadouts,
+  });
+  return { chars, choreography };
+}
+
+test('all 27 authored clips follow active timing and return without a pose jump', async () => {
+  const { chars, choreography } = await loadChoreography();
+  const { computePose } = await loadTs('../src/game/anim.ts', {}, { './choreography.js': choreography });
+  for (const ch of chars.CHARS) {
+    const moves = [
+      ...ch.combo.map((_, i) => ['attack', 'combo' + (i + 1), i + 1]),
+      ['attack', 'charge', 4],
+      ...ch.skills.map((s, i) => ['skill' + (i + 1), s.id, 1]),
+      ['ult', ch.ult.id, 1],
+    ];
+    const signatures = new Set();
+    for (const [action, skill, comboIndex] of moves) {
+      const base = { charId: ch.id, action, skill, comboIndex, time: 0, actT: 0, actDur: 0, alive: true };
+      const timing = choreography.combatMotionTiming(base);
+      base.actDur = timing.windup + timing.active + timing.recovery;
+      const center = (time) => computePose({ ...base, actT: time });
+      const atContact = timing.windup + Math.min(.68, timing.active * .43);
+      const reading = center(atContact);
+      signatures.add(JSON.stringify([reading.x, reading.y, reading.z, reading.rotX, reading.rotY, reading.rotZ]));
+      for (const pivot of [.71 * timing.windup, atContact, timing.windup + .86 * timing.active]) {
+        const before = center(pivot - .000001), after = center(pivot + .000001);
+        assert.ok(Math.hypot(after.x-before.x, after.y-before.y, after.z-before.z) < .0001, skill);
+        assert.ok(Math.hypot(after.rotX-before.rotX, after.rotY-before.rotY, after.rotZ-before.rotZ) < .0001, skill);
+      }
+      const end = center(base.actDur);
+      assert.ok(Math.abs(end.x) + Math.abs(end.y) + Math.abs(end.z) < .0001, skill);
+      assert.ok(Math.abs(Math.sin(end.rotY)) < .0001, skill);
+      if (ch.id === 'office') assert.ok(Math.max(reading.y, center(atContact + 1).y) < .07, skill);
+      if (action.startsWith('skill') && timing.windup > 2) {
+        const linked = choreography.combatMotionTiming({ ...base, actDur: base.actDur - 1 });
+        assert.equal(linked.windup, timing.windup - 1);
+      }
+    }
+    assert.equal(signatures.size, moves.length, ch.id);
+  }
+});
+
+test('alternate abilities retain their family motion and use the equipped timing instead of base timing', async () => {
+  const { choreography } = await loadChoreography();
+  const a = { charId: 'girl', action: 'skill1', skill: 'girl_s1', comboIndex: 1, actT: 0, actDur: 0, alive: true };
+  const base = choreography.combatMotionTiming(a);
+  const variant = { ...a, loadout: ['alt', 'base', 'base'] };
+  const alt = choreography.combatMotionTiming(variant);
+  assert.equal(alt.slot, base.slot);
+  assert.ok(alt.active < base.active && alt.recovery < base.recovery);
+  const frame = choreography.sampleCombatMotion({ ...variant, actT: alt.windup + .61, actDur: alt.windup + alt.active + alt.recovery });
+  const pose = choreography.combatBiped(frame);
+  assert.ok(pose.legR[0] < -.80 && pose.legL[1] > 1.10, 'variant must still be a low slide with one leg folded');
+});
+
+test('the shipped Qinglan rig follows the gait clock and animates punch and slide-kick limbs', async () => {
+  const { choreography } = await loadChoreography();
+  const { buildTripoRig, poseTripoRig } = await loadTs('../src/game/tripoRig.ts', {}, {
+    three: THREE, './choreography.js': choreography,
+  });
+  const asset = readFileSync(new URL('../public/assets/models/rigged_street_girl.glb', import.meta.url));
+  const gltf = JSON.parse(asset.subarray(20, 20 + asset.readUInt32LE(12)));
+  const nodes = gltf.nodes.map(node => {
+    const o = new THREE.Bone();
+    o.name = node.name || '';
+    if (node.translation) o.position.fromArray(node.translation);
+    if (node.rotation) o.quaternion.fromArray(node.rotation);
+    if (node.scale) o.scale.fromArray(node.scale);
+    return o;
+  });
+  gltf.nodes.forEach((node, i) => { for (const child of node.children ?? []) nodes[i].add(nodes[child]); });
+  const wrapper = new THREE.Group();
+  for (const i of gltf.scenes[0].nodes) wrapper.add(nodes[i]);
+  const rig = buildTripoRig(new THREE.Skeleton(gltf.skins[0].joints.map(i => nodes[i])), wrapper);
+  assert.equal(rig.kind, 'biped');
+  for (const bone of [rig.thighL, rig.calfL, rig.armR, rig.foreArmR, rig.thighR]) assert.ok(bone);
+  const run = { action: 'run', charId: 'girl', alive: true, skill: '', comboIndex: 1, actT: 0, actDur: 0,
+    time: 1, stridePhase: Math.PI / 2, strideSpeed: 6.2 };
+  const angle = (a, b) => a.clone().normalize().angleTo(b.clone().normalize());
+  poseTripoRig(rig, run);
+  const leg = rig.thighL.quaternion.clone();
+  poseTripoRig(rig, { ...run, time: 34 });
+  assert.ok(angle(leg, rig.thighL.quaternion) < 1e-6);
+  poseTripoRig(rig, { ...run, stridePhase: Math.PI * 1.5 });
+  assert.ok(angle(leg, rig.thighL.quaternion) > 0.8);
+  const punch = { ...run, action: 'attack', skill: 'combo1' };
+  const punchTiming = choreography.combatMotionTiming(punch);
+  punch.actDur = punchTiming.windup + punchTiming.active + punchTiming.recovery;
+  poseTripoRig(rig, { ...punch, actT: punchTiming.windup * .71 });
+  const arm = rig.armR.quaternion.clone();
+  poseTripoRig(rig, { ...punch, actT: punchTiming.windup + .66 });
+  assert.ok(angle(arm, rig.armR.quaternion) > 1.0);
+  const kick = { ...run, action: 'skill1', skill: 'girl_s1' };
+  const kickTiming = choreography.combatMotionTiming(kick);
+  kick.actDur = kickTiming.windup + kickTiming.active + kickTiming.recovery;
+  poseTripoRig(rig, { ...kick, actT: kickTiming.windup + .66 });
+  const thigh = rig.thighR.quaternion.clone();
+  poseTripoRig(rig, { ...kick, actT: kick.actDur });
+  assert.ok(angle(thigh, rig.thighR.quaternion) > .98);
+});
+
+function model(name) {
+  const scene = new THREE.Group();
+  scene.name = name;
+  scene.add(new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1)));
+  return { scene };
+}
+
+test('timed-out GLB cannot replace the retry or move progress backwards', async () => {
+  const { assets, attempts, timers } = await mockAssets();
+  const samples = [];
+  const loaded = assets.loadAll((p) => samples.push(p));
+  assert.equal(attempts.length, 4);
+  const [old, ...otherModels] = attempts;
+  for (const other of otherModels) other.success(model(other.url));
+
+  old.progress({ loaded: 80, total: 100 });
+  const signal = old.manager?.abortController.signal;
+  timers.get(old.timer)();
+  const retry = attempts.at(-1);
+  assert.match(retry.url, /\?r=1$/);
+  retry.progress({ loaded: 5, total: 100 });
+  retry.success(model('retry'));
+  await loaded;
+
+  const afterRetry = samples.length;
+  old.progress({ loaded: 90, total: 100 });
+  old.success(model('stale'));
+  assert.equal(assets.info('cat').object.children[0].name, 'retry');
+  assert.equal(samples.length, afterRetry);
+  assert.ok(samples.every((p, i) => i === 0 || p >= samples[i - 1]));
+  assert.equal(samples.at(-1), 1);
+  assert.equal(assets.loaded, 4);
+  assert.equal(signal?.aborted, true);
+});
+
+test('repeated GLB failures finish without inserting a model', async () => {
+  const { assets, attempts, timers } = await mockAssets();
+  const loaded = assets.loadAll();
+  const [first, ...otherModels] = attempts;
+  for (const other of otherModels) other.success(model(other.url));
+  first.error();
+  attempts.at(-1).error();
+  attempts.at(-1).error();
+  await loaded;
+  assert.equal(attempts.length, 6);
+  assert.equal(timers.size, 0);
+  assert.equal(assets.info('cat'), null);
+  assert.equal(assets.loaded, 4);
+});
+
+test('room URL keeps the reachable host and strips debug options', async () => {
+  const { roomInviteUrl } = await loadTs('../src/net/invite.ts', { URL });
+  assert.equal(roomInviteUrl('https://game.example/demo/index.html?debug&auto=demo#x', '1234'), 'https://game.example/demo/?room=1234');
+  assert.equal(roomInviteUrl('http://192.168.1.5:5174/', '0123'), 'http://192.168.1.5:5174/?room=0123');
+  assert.equal(roomInviteUrl('https://game.example/', '12345'), null);
+  for (const origin of ['http://localhost:5173/', 'http://127.0.0.1:5173/', 'http://[::1]:5173/', 'http://0.0.0.0:5173/']) {
+    assert.equal(roomInviteUrl(origin, '1234'), null);
+  }
+});
+
+test('copy produces a manual fallback when clipboard is absent or denied', async () => {
+  const { copyRoomInvite } = await loadTs('../src/net/invite.ts', { URL });
+  const url = 'https://game.example/?room=1234';
+  assert.equal(await copyRoomInvite(url), 'manual');
+  assert.equal(await copyRoomInvite(url, { writeText: async () => { throw new Error('denied'); } }), 'manual');
+  let copied;
+  assert.equal(await copyRoomInvite(url, { writeText: async (text) => { copied = text; } }), 'copied');
+  assert.equal(copied, url);
+  assert.equal(await copyRoomInvite(null, { writeText: async () => assert.fail('must not copy') }), 'local-only');
+});
+
+async function mockLocalPractice(step = () => ({ phase: 'fight' })) {
+  const botFrames = [];
+  let now = 0;
+  let queued;
+  class BotBrain {
+    constructor(id) { this.id = id; }
+    update() { return { requestedBy: this.id }; }
+  }
+  const { LocalSession } = await loadTs('../src/net/session.ts', {
+    localStorage: { getItem: () => '练习测试' },
+    performance: { now: () => now },
+    requestAnimationFrame: (frame) => { queued = frame; return 1; },
+    cancelAnimationFrame: () => { queued = undefined; },
+  }, {
+    '../shared/bot.js': { BotBrain },
+    '../shared/characters.js': { getChar: (name) => ({ name }) },
+    '../shared/sim.js': {
+      createMatch: (players, _seed, _stage, rules) => ({ players, rules, seed: 1, arenaR: 12 }),
+      setPlayerInput: (_match, id, frame) => botFrames.push({ id, frame }),
+      stepMatch: step,
+      upgradePlayerSkill: () => false,
+    },
+    '../shared/stages.js': { DEFAULT_STAGE: { id: 'harbor' } },
+    '../shared/rules.js': { normalizeMatchRules },
+    '../shared/loadouts.js': { normalizeSkillLoadout: (raw) => raw ?? ['base', 'base', 'base'] },
+  });
+  const nextFrame = () => { now += 34; assert.ok(queued); queued(); };
+  return { LocalSession, botFrames, nextFrame };
+}
+
+test('stationary practice opponent still spawns but never sends AI input, including rematches', async () => {
+  const { LocalSession, botFrames, nextFrame } = await mockLocalPractice();
+  const local = new LocalSession('stationary');
+  const rosters = [];
+  local.on('matchStart', ({ players }) => rosters.push(players));
+  local.quickMatch(2, 'duo', 'rail');
+  nextFrame();
+  local.rematch();
+  nextFrame();
+  local.dispose();
+  assert.equal(rosters.length, 2);
+  assert.equal(rosters.every((r) => r.length === 2 && r[1].bot), true);
+  assert.equal(botFrames.length, 0);
+});
+
+test('default local opponent still sends normal AI input', async () => {
+  const { LocalSession, botFrames, nextFrame } = await mockLocalPractice();
+  const local = new LocalSession();
+  local.quickMatch(2, 'duo', 'forge');
+  nextFrame();
+  local.dispose();
+  assert.equal(botFrames[0]?.id, 'bot1');
+});
+
+test('an ended offline three-player match replays with the same map, fighter, loadout and match rules', async () => {
+  const { LocalSession, nextFrame } = await mockLocalPractice(() => ({ phase: 'ended' }));
+  const rules = { healthMultiplier: 1.5, lives: 3, durationSec: 60 };
+  const loadout = ['alt', 'base', 'alt'];
+  const local = new LocalSession('active', rules, loadout);
+  const starts = [];
+  local.on('matchStart', (start) => starts.push(start));
+  local.quickMatch(3, 'girl', 'forge');
+  assert.deepEqual(local.match.rules, rules);
+  assert.deepEqual(local.match.players[0].loadout, loadout);
+  local.setRules({ healthMultiplier: 2, lives: 5, durationSec: 30 });
+  local.setLoadout(['base', 'alt', 'base']);
+  assert.deepEqual(local.match.rules, rules, 'match rules are fixed once the game starts');
+  nextFrame();
+  assert.equal(local.match, null);
+  local.rematch();
+  assert.deepEqual(starts.map(s => [s.players.length, s.players[0].charId, s.stageId, s.rules, s.players[0].loadout]), [
+    [3, 'girl', 'forge', rules, loadout], [3, 'girl', 'forge', rules, loadout],
+  ]);
+  assert.deepEqual(local.match.rules, rules);
+  assert.deepEqual(local.match.players[0].loadout, loadout);
+  local.dispose();
+});
+
+test('drag aiming hits the actual crest and valley even outside the old height bracket', async () => {
+  const { TouchInput } = await loadTs('../src/game/input.ts', {}, {
+    three: THREE,
+    '../shared/characters.js': { getChar: () => null },
+    '../shared/loadouts.js': { DEFAULT_SKILL_LOADOUT: ['base', 'base', 'base'], resolveLoadout: () => null },
+    '../shared/constants.js': { DODGE_MAX_CHARGES: 2, DODGE_RECHARGE_SEC: 1 },
+    '../shared/stages.js': stages,
+  });
+  const stage = stages.STAGES.canyon;
+  for (const [x, z] of [[0, -8], [0, 0]]) {
+    const y = stages.groundHeight(stage, x, z);
+    const camera = new THREE.PerspectiveCamera(40, 16 / 9, .1, 220);
+    camera.position.set(x + (z === 0 ? .25 : 2), z === 0 ? 3.6 : 9, z + (z === 0 ? .4 : 1.4));
+    camera.lookAt(x, y, z);
+    const input = Object.assign(Object.create(TouchInput.prototype), { camera, stage, aimRay: new THREE.Raycaster() });
+    const hit = input.screenToGround(400, 225, 800, 450);
+    assert.ok(hit);
+    assert.ok(Math.hypot(hit.x - x, hit.z - z) < 1e-6, JSON.stringify({ x, z, y, hit }));
+    assert.ok(Math.abs(hit.y - (y + 0.06)) < 1e-8);
+    assert.ok(z === 0 ? y < -1 : y > 2.8);
+  }
+});
+
+test('stage aim first intersection agrees with the rendered triangles in all maps', () => {
+  for (const stage of Object.values(stages.STAGES)) {
+    const mesh = stages.terrainTriangles(stage).map(face => face.map(v => new THREE.Vector3(v.x, v.y, v.z)));
+    for (const [x, z] of [[0, 0], [0, -8], [0, 9], [-12, 1], [5, -5], [8, 2], [-6, -9], [13, 7], [-20, 0]]) {
+      const origin = new THREE.Vector3(3.7, 8.4, 16);
+      const direction = new THREE.Vector3(x, stages.groundHeight(stage, x, z), z).sub(origin).normalize();
+      const ray = new THREE.Ray(origin, direction), scratch = new THREE.Vector3();
+      let best = Infinity;
+      for (const face of mesh) {
+        if (ray.intersectTriangle(face[0], face[1], face[2], false, scratch)) best = Math.min(best, scratch.distanceTo(origin));
+      }
+      const result = stages.stageGroundRay(stage, origin, direction, 240);
+      if (best === Infinity) assert.equal(result, null);
+      else {
+        assert.ok(result, stage.id + ': ' + [x, z]);
+        assert.ok(Math.abs(origin.distanceTo(result) - best) < 1e-6, stage.id + ': ' + [x, z]);
+      }
+    }
+  }
+});
+
+test('releasing held controls drops queued skills, cancels hold timers and frees only owned pointers', async () => {
+  const cancelled = [];
+  const { TouchInput } = await loadTs('../src/game/input.ts', { clearTimeout: id => cancelled.push(id) }, {
+    three: THREE,
+    '../shared/characters.js': { getChar: () => null },
+    '../shared/loadouts.js': { DEFAULT_SKILL_LOADOUT: ['base', 'base', 'base'], resolveLoadout: () => null },
+    '../shared/constants.js': { DODGE_MAX_CHARGES: 2, DODGE_RECHARGE_SEC: 1 },
+    '../shared/stages.js': stages,
+  });
+  const grabbed = [];
+  const cls = () => ({ remove() {} });
+  const captor = owned => ({
+    hasPointerCapture: id => id === owned,
+    releasePointerCapture: id => grabbed.push(id),
+    classList: cls(),
+  });
+  const input = Object.assign(Object.create(TouchInput.prototype), {
+    enabled: true, pending: [{ kind: 's1' }], keys: new Set(['w', 'h']),
+    stick: { classList: cls() }, knob: { style: {} }, reticle: { classList: cls() },
+    dirX: 1, dirZ: 0, mag: 1, dash: true, guardHeld: true, atkCharged: true,
+    holdAttack: 31, dodgeTimer: 32, dodgeGuardActive: true, aim: { kind: 's1', id: 6 },
+    stickId: 4, stickZone: captor(4), activePointers: new Map([['attack', 5], ['s1', 6]]),
+    buttons: new Map([['attack', captor(5)], ['s1', captor(999)]]),
+  });
+  input.clearHeldControls();
+  assert.deepEqual(grabbed, [4, 5]);
+  assert.deepEqual(cancelled, [31, 32]);
+  assert.equal(input.activePointers.size, 0);
+  assert.equal(input.enabled, true);
+  const frame = input.buildFrame(1);
+  assert.deepEqual([frame.mx, frame.mz, frame.dash, frame.guard, frame.s1, frame.charge], [0, 0, false, false, false, false]);
+});
+
+test('disposing a standby or live character instance leaves the imported mesh shared by other views', async () => {
+  const { assets, disposeModelInstance, attempts } = await mockAssets();
+  const ready = assets.loadAll();
+  const gltf = model('shared');
+  for (const a of attempts) a.success(a.url.includes('white_cat') ? gltf : model(a.url));
+  await ready;
+  const a = assets.instance('cat'), b = assets.instance('cat');
+  const geometry = gltf.scene.children[0].geometry;
+  let sharedDisposed = 0, materialDisposed = 0;
+  geometry.addEventListener('dispose', () => sharedDisposed++);
+  a.userData.materials[0].addEventListener('dispose', () => materialDisposed++);
+  disposeModelInstance(a);
+  assert.equal(sharedDisposed, 0);
+  assert.equal(materialDisposed, 1);
+  assert.ok(b.userData.materials.length);
+  assets.models.delete('cat');
+  const fallback = assets.instance('cat');
+  let released = 0;
+  fallback.children[0].geometry.addEventListener('dispose', () => released++);
+  disposeModelInstance(fallback);
+  assert.equal(released, 1);
+});

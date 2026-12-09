@@ -1,22 +1,41 @@
 import * as THREE from 'three';
 import type { InputFrame, PlayerSnapshot, Snapshot } from '../shared/types.js';
 import { getChar } from '../shared/characters.js';
+import { DEFAULT_SKILL_LOADOUT, resolveLoadout } from '../shared/loadouts.js';
+import type { SkillLoadout } from '../shared/loadouts.js';
+import type { SkillUpgradeSlot } from '../shared/upgrades.js';
 
 import { DODGE_MAX_CHARGES, DODGE_RECHARGE_SEC } from '../shared/constants.js';
+import { DEFAULT_STAGE, groundHeight, stageEdgeContact, stageGroundRay } from '../shared/stages.js';
+import type { StageDefinition } from '../shared/stages.js';
+import type { ActionInput } from '../shared/input-stream.js';
 
 export type ActionKind = 'attack' | 's1' | 's2' | 's3' | 'dodge' | 'ult' | 'swap';
 
-interface Pending {
-  attack: boolean;
-  charge: boolean;
-  s1: boolean;
-  s2: boolean;
-  s3: boolean;
-  dodge: boolean;
-  ult: boolean;
-  swap: boolean;
+const SKILL_CONTROLS = [
+  { kind: 's1', slot: 'skill1', index: 0 },
+  { kind: 's2', slot: 'skill2', index: 1 },
+  { kind: 's3', slot: 'skill3', index: 2 },
+  { kind: 'ult', slot: 'ult', index: 3 },
+] as const;
+type SkillControlKind = typeof SKILL_CONTROLS[number]['kind'];
+
+interface PendingPress {
+  kind: ActionInput;
+  mx: number;
+  mz: number;
   aimX: number | null;
   aimZ: number | null;
+}
+
+const STICK_RADIUS = 56;
+
+export function stickVector(dx: number, dy: number) {
+  const radius = Math.hypot(dx, dy);
+  const mag = Math.min(1, radius / STICK_RADIUS);
+  if (mag < 0.08) return { x: 0, z: 0, mag: 0, dash: false };
+  const gain = Math.min(1, mag / 0.35) / radius;
+  return { x: dx * gain, z: dy * gain, mag, dash: mag > 0.84 };
 }
 
 export class TouchInput {
@@ -25,9 +44,11 @@ export class TouchInput {
   dirZ = 0;
   mag = 0;
   dash = false;
-  pending: Pending = { attack: false, charge: false, s1: false, s2: false, s3: false, dodge: false, ult: false, swap: false, aimX: null, aimZ: null };
+  private pending: PendingPress[] = [];
+  private aimRay = new THREE.Raycaster();
   guardHeld = false;
   camera: THREE.Camera | null = null;
+  stage: StageDefinition = DEFAULT_STAGE;
   private root: HTMLDivElement;
   private stickZone: HTMLDivElement;
   private stick: HTMLDivElement;
@@ -37,6 +58,13 @@ export class TouchInput {
   private stickId: number | null = null;
   private stickOrigin = { x: 0, y: 0 };
   private buttons = new Map<ActionKind, HTMLButtonElement>();
+  private activePointers = new Map<ActionKind, number>();
+  private skillMeta = new Map<SkillControlKind, HTMLElement>();
+  private upgradeButtons = new Map<SkillControlKind, HTMLButtonElement>();
+  private affordable = new Map<ActionInput, boolean>();
+  private onUpgrade?: (slot: SkillUpgradeSlot) => void;
+  private skillKit?: ReturnType<typeof resolveLoadout>;
+  private skillKitKey = '';
   private cdMaps = new Map<ActionKind, HTMLDivElement>();
   private cdTexts = new Map<ActionKind, HTMLSpanElement>();
   private holdAttack: number | null = null;
@@ -52,6 +80,12 @@ export class TouchInput {
   private keyHandler: (e: KeyboardEvent) => void;
   private keyUpHandler: (e: KeyboardEvent) => void;
   private releaseStickHandler: (e: PointerEvent) => void;
+  private onFocusLost?: () => void;
+  private blurHandler = () => {
+    this.clearHeldControls();
+    this.onFocusLost?.();
+  };
+  private visibilityHandler = () => { if (document.hidden) this.blurHandler(); };
   private onGesture: () => void;
 
   constructor(host: HTMLElement, onGesture: () => void) {
@@ -91,6 +125,28 @@ export class TouchInput {
       this.cdTexts.set(kind, el.querySelector('.cdt') as HTMLSpanElement);
       this.bindButton(el, kind);
     }
+    for (const { kind, slot } of SKILL_CONTROLS) {
+      const cast = this.buttons.get(kind)!;
+      const meta = document.createElement('span');
+      meta.className = 'skill-meta';
+      meta.setAttribute('aria-hidden', 'true');
+      cast.append(meta);
+      this.skillMeta.set(kind, meta);
+      const upgrade = document.createElement('button');
+      upgrade.type = 'button';
+      upgrade.className = 'skill-upgrade upgrade-' + kind;
+      upgrade.dataset.upgrade = slot;
+      upgrade.hidden = true;
+      upgrade.textContent = '＋';
+      upgrade.addEventListener('pointerdown', e => e.stopPropagation());
+      upgrade.addEventListener('pointerup', e => e.stopPropagation());
+      upgrade.addEventListener('click', e => {
+        e.stopPropagation();
+        if (this.enabled && !upgrade.hidden && !upgrade.disabled) this.onUpgrade?.(slot);
+      });
+      this.pad.append(upgrade);
+      this.upgradeButtons.set(kind, upgrade);
+    }
 
     this.bindStick();
     this.keyHandler = (e) => this.onKey(e, true);
@@ -103,11 +159,22 @@ export class TouchInput {
     };
     window.addEventListener('pointerup', this.releaseStickHandler);
     window.addEventListener('pointercancel', this.releaseStickHandler);
+    window.addEventListener('blur', this.blurHandler);
+    document.addEventListener('visibilitychange', this.visibilityHandler);
   }
 
-  setChar(charId: 'duo' | 'office' | 'girl') {
+  setUpgradeHandler(handler: (slot: SkillUpgradeSlot) => void) { this.onUpgrade = handler; }
+  setFocusLostHandler(handler: () => void) { this.onFocusLost = handler; }
+
+  private kitKey(charId: typeof this.charId, value?: SkillLoadout) {
+    return charId + ':' + (value ?? DEFAULT_SKILL_LOADOUT).join(',');
+  }
+
+  setChar(charId: 'duo' | 'office' | 'girl', loadout?: SkillLoadout) {
     this.charId = charId;
     const ch = getChar(charId);
+    this.skillKit = resolveLoadout(charId, loadout);
+    this.skillKitKey = this.kitKey(charId, loadout);
     const slots: [ActionKind, number][] = [
       ['s1', 0],
       ['s2', 1],
@@ -115,10 +182,10 @@ export class TouchInput {
     ];
     for (const [k, idx] of slots) {
       const btn = this.buttons.get(k);
-      const s = ch.skills[idx];
+      const s = this.skillKit.skills[idx];
       if (!btn || !s) continue;
       btn.querySelector('.ico')!.textContent = s.icon;
-      btn.querySelector('.label')!.textContent = s.name.slice(0, 5);
+      btn.querySelector('.label')!.textContent = s.name.slice(0, 6);
       const tag = btn.querySelector('.tag') as HTMLElement | null;
       if (tag) {
         tag.textContent = s.tags[0] || '';
@@ -168,10 +235,13 @@ export class TouchInput {
     };
     zone.addEventListener('pointerup', end);
     zone.addEventListener('pointercancel', end);
+    zone.addEventListener('lostpointercapture', end);
   }
 
   private resetStick() {
+    const id = this.stickId;
     this.stickId = null;
+    if (id !== null && this.stickZone.hasPointerCapture(id)) this.stickZone.releasePointerCapture(id);
     this.dirX = 0;
     this.dirZ = 0;
     this.mag = 0;
@@ -181,38 +251,28 @@ export class TouchInput {
   }
 
   private moveStick(px: number, py: number) {
-    const max = 56;
+    const max = STICK_RADIUS;
     let dx = px - this.stickOrigin.x;
     let dy = py - this.stickOrigin.y;
+    const input = stickVector(dx, dy);
     const len = Math.hypot(dx, dy);
     if (len > max) {
       dx = (dx / len) * max;
       dy = (dy / len) * max;
     }
     this.knob.style.transform = `translate(calc(-50% + ${dx}px), calc(-50% + ${dy}px))`;
-    const rawMag = Math.min(1, len / max);
-    if (rawMag < 0.08) {
-      this.dirX = 0;
-      this.dirZ = 0;
-      this.mag = 0;
-      this.dash = false;
-      this.stick.classList.remove('dash');
-      return;
-    }
-    // 响应曲线加速：轻推过 30% 即可达到满额常规移速，极速跟手；推过 84% 触发冲刺
-    const norm = len > 0.001 ? 1 / len : 0;
-    const gain = Math.min(1, rawMag / 0.35);
-    this.dirX = dx * norm * gain;
-    this.dirZ = dy * norm * gain;
-    this.mag = rawMag;
-    this.dash = rawMag > 0.84;
+    this.dirX = input.x;
+    this.dirZ = input.z;
+    this.mag = input.mag;
+    this.dash = input.dash;
     this.stick.classList.toggle('dash', this.dash);
   }
 
   private bindButton(el: HTMLButtonElement, kind: ActionKind) {
     const aimable = kind === 's1' || kind === 's2' || kind === 's3';
     el.addEventListener('pointerdown', (e) => {
-      if (!this.enabled) return;
+      if (!this.enabled || this.activePointers.has(kind) || (aimable && this.aim)) return;
+      this.activePointers.set(kind, e.pointerId);
       e.preventDefault();
       this.onGesture();
       el.classList.add('press');
@@ -220,7 +280,7 @@ export class TouchInput {
       if (kind === 'attack') {
         this.atkDownAt = performance.now();
         this.atkCharged = false;
-        this.pending.attack = true;
+        this.fire('attack');
         this.stopHoldAttack();
         this.holdAttack = window.setTimeout(() => {
           this.atkCharged = true;
@@ -252,11 +312,13 @@ export class TouchInput {
       if (this.aim.moved) this.updateAim(e.clientX, e.clientY);
     });
     const up = (e: PointerEvent) => {
+      if (this.activePointers.get(kind) !== e.pointerId) return;
+      this.activePointers.delete(kind);
       el.classList.remove('press', 'charged', 'guarding');
       if (kind === 'attack') {
         this.stopHoldAttack();
         if (this.atkCharged || performance.now() - this.atkDownAt >= 340) {
-          this.pending.charge = true;
+          this.fire('charge');
         }
         this.atkCharged = false;
       }
@@ -276,15 +338,13 @@ export class TouchInput {
         const p = this.aim.moved ? this.aim.point : null;
         this.aim = null;
         this.reticle.classList.remove('show');
-        if (p) {
-          this.pending.aimX = p.x;
-          this.pending.aimZ = p.z;
-        }
-        this.fire(kind);
+        this.fire(kind, p);
       }
     };
     el.addEventListener('pointerup', up);
-    el.addEventListener('pointercancel', () => {
+    const cancel = (e: PointerEvent) => {
+      if (this.activePointers.get(kind) !== e.pointerId) return;
+      this.activePointers.delete(kind);
       el.classList.remove('press', 'charged', 'guarding');
       if (kind === 'dodge') {
         if (this.dodgeTimer) clearTimeout(this.dodgeTimer);
@@ -296,8 +356,10 @@ export class TouchInput {
         this.aim = null;
         this.reticle.classList.remove('show');
       }
-      this.stopHoldAttack();
-    });
+      if (kind === 'attack') this.stopHoldAttack();
+    };
+    el.addEventListener('pointercancel', cancel);
+    el.addEventListener('lostpointercapture', cancel);
   }
 
   private stopHoldAttack() {
@@ -307,15 +369,14 @@ export class TouchInput {
     }
   }
 
-  private fire(kind: ActionKind) {
-    if (kind === 'attack') this.pending.attack = true;
-    else if (kind === 's1') this.pending.s1 = true;
-    else if (kind === 's2') this.pending.s2 = true;
-    else if (kind === 's3') this.pending.s3 = true;
-    else if (kind === 'dodge') this.pending.dodge = true;
-    else if (kind === 'ult') this.pending.ult = true;
-    else if (kind === 'swap') this.pending.swap = true;
+  private fire(kind: ActionInput, aim?: THREE.Vector3 | null) {
+    if (this.affordable?.get(kind) === false) return;
+    if (!this.enabled || this.pending.length >= 12) return;
+    const mv = this.moveVector();
+    this.pending.push({ kind, mx: mv.x, mz: mv.z, aimX: aim?.x ?? null, aimZ: aim?.z ?? null });
   }
+
+  get hasPendingPress() { return this.pending.length > 0; }
 
   private updateAim(cx: number, cy: number) {
     if (!this.camera) return;
@@ -331,11 +392,20 @@ export class TouchInput {
   screenToGround(cx: number, cy: number, w = window.innerWidth, h = window.innerHeight): THREE.Vector3 | null {
     if (!this.camera) return null;
     const ndc = new THREE.Vector2((cx / w) * 2 - 1, -(cy / h) * 2 + 1);
-    const ray = new THREE.Raycaster();
-    ray.setFromCamera(ndc, this.camera);
-    const plane = new THREE.Plane(new THREE.Vector3(0, 1, 0), -0.06);
-    const hit = new THREE.Vector3();
-    return ray.ray.intersectPlane(plane, hit) ? hit : null;
+    this.camera.updateMatrixWorld();
+    this.aimRay.setFromCamera(ndc, this.camera);
+    const ray = this.aimRay.ray;
+    if (ray.direction.y >= -0.01) return null;
+    const ground = stageGroundRay(this.stage, ray.origin, ray.direction, 240);
+    // 拖出擂台时仍然允许瞄到边缘；擂台内始终取射线遇到的第一块地面。
+    const t = -ray.origin.y / ray.direction.y;
+    if (!ground && (t < 0 || t > 240)) return null;
+    const hit = ground ? new THREE.Vector3(ground.x, ground.y, ground.z) : ray.at(t, new THREE.Vector3());
+    const edge = stageEdgeContact(this.stage, hit.x, hit.z, 0);
+    if (!ground && !edge) return null;
+    if (edge) { hit.x = edge.x; hit.z = edge.z; }
+    hit.y = groundHeight(this.stage, hit.x, hit.z) + 0.06;
+    return hit;
   }
 
   private onKey(e: KeyboardEvent, down: boolean) {
@@ -344,15 +414,15 @@ export class TouchInput {
     if (down) this.keys.add(k);
     else this.keys.delete(k);
     if (['arrowup', 'arrowdown', 'arrowleft', 'arrowright', ' '].includes(k)) e.preventDefault();
-    if (!down) return;
-    if (k === 'j') this.pending.attack = true;
-    if (k === 'o') this.pending.charge = true;
-    if (k === 'k') this.pending.s1 = true;
-    if (k === 'l') this.pending.s2 = true;
-    if (k === 'i') this.pending.s3 = true;
-    if (k === ' ') this.pending.dodge = true;
-    if (k === 'u') this.pending.ult = true;
-    if (k === 'e') this.pending.swap = true;
+    if (!down || e.repeat) return;
+    if (k === 'j') this.fire('attack');
+    if (k === 'o') this.fire('charge');
+    if (k === 'k') this.fire('s1');
+    if (k === 'l') this.fire('s2');
+    if (k === 'i') this.fire('s3');
+    if (k === ' ') this.fire('dodge');
+    if (k === 'u') this.fire('ult');
+    if (k === 'e') this.fire('swap');
     this.onGesture();
   }
 
@@ -382,44 +452,31 @@ export class TouchInput {
     const mz = mv.z;
     const mag = mv.mag;
     const dash = mv.dash;
-    const p = this.pending;
+    const p = this.pending.shift();
     const f: InputFrame = {
       seq,
       mx: mag > 0.08 ? mx : 0,
       mz: mag > 0.08 ? mz : 0,
       dash,
-      attack: p.attack,
-      charge: p.charge,
-      s1: p.s1,
-      s2: p.s2,
-      s3: p.s3,
-      dodge: p.dodge,
-      ult: p.ult,
-      swap: p.swap,
+      attack: false, s1: false, s2: false, s3: false, dodge: false, ult: false, swap: false, charge: false,
       guard: this.guardHeld || this.keys.has('h'),
-      aimX: p.aimX,
-      aimZ: p.aimZ,
+      aimX: p?.aimX ?? null,
+      aimZ: p?.aimZ ?? null,
+      actionMx: p?.mx,
+      actionMz: p?.mz,
     };
-    p.attack = false;
-    p.charge = false;
-    p.s1 = false;
-    p.s2 = false;
-    p.s3 = false;
-    p.dodge = false;
-    p.ult = false;
-    p.swap = false;
-    p.aimX = null;
-    p.aimZ = null;
+    if (p) f[p.kind] = true;
     return f;
   }
 
   update(snap: Snapshot, localId: string) {
     const me: PlayerSnapshot | undefined = snap.players.find((p) => p.id === localId);
     if (!me) return;
-    const ch = getChar(me.charId);
-    this.setCd('s1', me.cd1, ch.skills[0].cd);
-    this.setCd('s2', me.cd2, ch.skills[1].cd);
-    this.setCd('s3', me.cd3, ch.skills[2].cd);
+    if (!this.skillKit || this.skillKitKey !== this.kitKey(me.charId, me.loadout)) this.setChar(me.charId, me.loadout);
+    const kit = this.skillKit!;
+    this.setCd('s1', me.cd1, kit.skills[0].cd);
+    this.setCd('s2', me.cd2, kit.skills[1].cd);
+    this.setCd('s3', me.cd3, kit.skills[2].cd);
     this.setCd('dodge', me.dodgeCharges === 0 ? me.cdDodge : 0, DODGE_RECHARGE_SEC);
     if (this.dodgeDotsEl) {
       const dots = this.dodgeDotsEl.querySelectorAll('i');
@@ -427,11 +484,33 @@ export class TouchInput {
     }
     const linkOn = me.link > 0.05;
     const counterOn = me.counter > 0.05;
-    this.buttons.get('s1')?.classList.toggle('link-ready', linkOn && me.cd1 <= 0.05);
-    this.buttons.get('s2')?.classList.toggle('link-ready', linkOn && me.cd2 <= 0.05);
-    this.buttons.get('s3')?.classList.toggle('link-ready', linkOn && me.cd3 <= 0.05);
+    const fighting = snap.phase === 'fight' && me.alive;
+    const cooldowns = [me.cd1, me.cd2, me.cd3] as const;
+    for (const { kind, index } of SKILL_CONTROLS) {
+      const definition = index === 3 ? kit.ult : kit.skills[index];
+      const cost = index === 3 ? me.ultStaminaCost ?? definition.staminaCost
+        : me.skillCosts?.[index] ?? definition.staminaCost;
+      const enough = (me.stamina ?? 100) >= cost;
+      const level = me.skillLevels?.[index] ?? 1;
+      const meta = this.skillMeta.get(kind)!;
+      const text = '体 ' + cost + (level === 2 ? ' · Lv2' : '');
+      if (meta.textContent !== text) meta.textContent = text;
+      const button = this.buttons.get(kind)!;
+      const label = definition.name + '，体力 ' + cost + (level === 2 ? '，已强化' : '') + (enough ? '' : '，体力不足');
+      if (button.getAttribute('aria-label') !== label) button.setAttribute('aria-label', label);
+      this.affordable.set(kind, enough);
+      button.classList.toggle('skill-no-stamina', !enough);
+      button.classList.toggle('skill-level-two', level === 2);
+      button.setAttribute('aria-disabled', String(!enough));
+      if (index !== 3) button.classList.toggle('link-ready', fighting && enough && linkOn && cooldowns[index] <= 0.05);
+      const upgrade = this.upgradeButtons.get(kind)!;
+      upgrade.hidden = !fighting || !this.onUpgrade || level !== 1 || (me.upgradeTokens ?? 0) <= 0;
+      upgrade.disabled = !this.enabled;
+      const title = '强化' + definition.name;
+      if (upgrade.getAttribute('aria-label') !== title) upgrade.setAttribute('aria-label', title);
+    }
     const ultBtn = this.buttons.get('ult')!;
-    ultBtn.classList.toggle('ready', me.energy >= 100);
+    ultBtn.classList.toggle('ready', fighting && me.energy >= 100 && this.affordable.get('ult') !== false);
     ultBtn.style.setProperty('--ep', `${Math.min(100, me.energy)}%`);
     const atk = this.buttons.get('attack')!;
     atk.classList.toggle('combo', me.combo > 0 && me.action === 'attack');
@@ -454,20 +533,35 @@ export class TouchInput {
   setEnabled(v: boolean) {
     this.enabled = v;
     this.root.classList.toggle('disabled', !v);
-    if (!v) {
-      this.stopHoldAttack();
-      this.resetStick();
-      this.aim = null;
-      this.reticle.classList.remove('show');
+    for (const upgrade of this.upgradeButtons?.values() ?? []) upgrade.disabled = !v;
+    if (!v) this.clearHeldControls();
+  }
+
+  private clearHeldControls() {
+    this.stopHoldAttack();
+    if (this.dodgeTimer !== null) { clearTimeout(this.dodgeTimer); this.dodgeTimer = null; }
+    this.atkCharged = this.guardHeld = this.dodgeGuardActive = false;
+    this.pending.length = 0;
+    this.keys.clear();
+    this.resetStick();
+    this.aim = null;
+    this.reticle.classList.remove('show');
+    for (const [kind, id] of this.activePointers) {
+      const button = this.buttons.get(kind)!;
+      this.activePointers.delete(kind);
+      if (button.hasPointerCapture(id)) button.releasePointerCapture(id);
+      button.classList.remove('press', 'charged', 'guarding');
     }
   }
 
   destroy() {
-    this.stopHoldAttack();
+    this.setEnabled(false);
     window.removeEventListener('keydown', this.keyHandler);
     window.removeEventListener('keyup', this.keyUpHandler);
     window.removeEventListener('pointerup', this.releaseStickHandler);
     window.removeEventListener('pointercancel', this.releaseStickHandler);
+    window.removeEventListener('blur', this.blurHandler);
+    document.removeEventListener('visibilitychange', this.visibilityHandler);
     this.root.remove();
     void this.pad;
     void this.onGesture;

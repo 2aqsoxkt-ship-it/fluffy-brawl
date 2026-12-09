@@ -8,32 +8,36 @@ import { TouchInput } from './input.js';
 import type { ActionKind as InputAction } from './input.js';
 import { Hud } from '../ui/hud.js';
 import { Sfx } from './sfx.js';
-import { assets, glowSprite } from './assets.js';
+import { assets, disposeModelInstance, glowSprite } from './assets.js';
 import { getChar } from '../shared/characters.js';
-import { moveSpeedFactor } from '../shared/sim.js';
+import { resolveLoadout } from '../shared/loadouts.js';
+import { dashSpeedMultiplier, moveSpeedFactor } from '../shared/sim.js';
 import type { InputFrame, MatchStartMsg, PlayerBrief, PlayerSnapshot, SimEvent, Snapshot } from '../shared/types.js';
 import type { SessionLike } from '../shared/protocol.js';
+import { clampStageMove, DEFAULT_STAGE, groundHeight, stageEdgeContact } from '../shared/stages.js';
+import type { StageDefinition } from '../shared/stages.js';
+import { continueActionTime, sameAction, sampleAction } from './motion.js';
+import type { ActionTime } from './motion.js';
 
 const INTERP_ONLINE = 0.07;
 const INTERP_LOCAL = 0.034;
 const TICK = 1 / 30;
 const shortAngle = (a: number) => Math.atan2(Math.sin(a), Math.cos(a));
+const ticks = (seconds: number) => Math.max(1, Math.round(seconds * 30));
 
 export interface BattleCallbacks {
   onEnd: (winner: string | null, snap: Snapshot) => void;
   onToast: (msg: string) => void;
   onExit: () => void;
-  getSound: () => boolean;
+  onSettings: (trigger: HTMLElement) => void;
   getHaptics: () => boolean;
-  onToggleSound: () => void;
-  onToggleHaptics: () => void;
-  haptics: boolean;
+  getCameraEffects: () => boolean;
 }
 
 export class Battle {
   scene = new THREE.Scene();
   camera: THREE.PerspectiveCamera;
-  arena = new Arena();
+  readonly arena: Arena;
   fx = new Fx();
   views = new Map<string, FighterView>();
   hud: Hud;
@@ -53,11 +57,14 @@ export class Battle {
   private slowmo = 0;
   private shake = 0;
   private fovKick = 0;
-  private override: { action: ViewSnap['action']; t: number; dur: number; skill: string; comboIndex: number } | null = null;
-  private chain = 1;
-  private chainT = 0;
-  private projViews = new Map<number, THREE.Object3D>();
+  private override: (ActionTime & { comboIndex: number; startsAt: number; face: number | null }) | null = null;
+  private localAction: ActionTime | null = null;
+  private projViews = new Map<number, THREE.Group>();
   private zoneViews = new Map<number, THREE.Mesh<THREE.CircleGeometry, THREE.MeshBasicMaterial>>();
+  private lobWarnings = new Map<string, {
+    x: number; z: number; born: number; until: number; proj: number | null;
+    marker: ReturnType<Fx['groundWarning']>;
+  }>();
   private ended = false;
   private time = 0;
   private countShown = -1;
@@ -77,6 +84,7 @@ export class Battle {
     sfx: Sfx,
     cb: BattleCallbacks,
     input: TouchInput,
+    public readonly stage: StageDefinition = DEFAULT_STAGE,
   ) {
     this.localId = localId;
     this.roster = roster;
@@ -84,13 +92,17 @@ export class Battle {
     this.sfx = sfx;
     this.cb = cb;
     this.input = input;
+    this.input.stage = stage;
+    this.input.setFocusLostHandler(() => this.sendReleasedInput());
+    this.input.setUpgradeHandler((slot) => this.session.upgradeSkill?.(slot));
+    this.arena = new Arena(stage);
 
-    this.scene.fog = new THREE.Fog(0x080b1a, 26, 78);
+    this.scene.fog = this.arena.fog;
     this.camera = new THREE.PerspectiveCamera(40, 16 / 9, 0.1, 220);
     this.camera.position.set(0, 8, 14);
     this.camCtl = new BattleCamera(this.camera);
 
-    const key = new THREE.DirectionalLight(0xfff2e0, 2.1);
+    const key = new THREE.DirectionalLight(this.arena.lighting.key, 2.1);
     key.position.set(7, 16, 9);
     key.castShadow = true;
     key.shadow.mapSize.set(1024, 1024);
@@ -104,12 +116,12 @@ export class Battle {
     key.shadow.normalBias = 0.03;
     this.scene.add(key, key.target);
 
-    const hemi = new THREE.HemisphereLight(0x9fd8ff, 0x1b1230, 1.15);
-    const fill = new THREE.DirectionalLight(0x6fd8ff, 0.55);
+    const hemi = new THREE.HemisphereLight(this.arena.lighting.sky, this.arena.lighting.ground, 1.15);
+    const fill = new THREE.DirectionalLight(this.arena.lighting.fill, 0.55);
     fill.position.set(-9, 6, -7);
-    const rimA = new THREE.PointLight(0xff2e97, 14, 22, 2);
+    const rimA = new THREE.PointLight(this.arena.lighting.rimA, 14, 22, 2);
     rimA.position.set(-8, 3.4, -6);
-    const rimB = new THREE.PointLight(0x2de2e6, 14, 22, 2);
+    const rimB = new THREE.PointLight(this.arena.lighting.rimB, 14, 22, 2);
     rimB.position.set(8, 3.4, 6);
     this.scene.add(hemi, fill, rimA, rimB);
     this.lights = { key, rimA, rimB };
@@ -119,10 +131,7 @@ export class Battle {
 
     this.hud = new Hud(hudHost, fxHost, {
       onExit: cb.onExit,
-      getSound: cb.getSound,
-      getHaptics: cb.getHaptics,
-      onToggleSound: cb.onToggleSound,
-      onToggleHaptics: cb.onToggleHaptics,
+      onSettings: cb.onSettings,
     });
     this.hud.setRoster(roster, localId);
 
@@ -138,14 +147,14 @@ export class Battle {
       this.scene.add(v.root);
     }
     const me = this.roster.find((p) => p.id === this.localId);
-    if (me?.charId) this.input.setChar(me.charId);
+    if (me?.charId) this.input.setChar(me.charId, me.loadout);
   }
 
   previewView(charId: 'duo' | 'office' | 'girl') {
     const me = this.roster.find((p) => p.id === this.localId);
     if (!me) return;
     const old = this.views.get(this.localId);
-    old?.root.removeFromParent();
+    old?.dispose();
     const v = new FighterView(this.localId, charId, true);
     this.views.set(this.localId, v);
     this.scene.add(v.root);
@@ -159,6 +168,18 @@ export class Battle {
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
   }
+
+  suspendInputForSettings() {
+    this.input.setEnabled(false);
+    this.sendReleasedInput();
+  }
+
+  private sendReleasedInput() {
+    // 切出游戏时渲染帧可能暂停，仍立即让本机和房间服收到松手。
+    this.session.sendInput(this.input.buildFrame(++this.seq));
+  }
+
+  get hasEnded(): boolean { return this.ended; }
 
   onMatchStart(start: MatchStartMsg) {
     if (start.players.length) {
@@ -197,6 +218,7 @@ export class Battle {
 
   private consumeEvents(events: SimEvent[]) {
     const v3 = new THREE.Vector3();
+    const ground = (x: number, z: number) => groundHeight(this.stage, x, z);
     for (const e of events) {
       switch (e.t) {
         case 'hit': {
@@ -207,7 +229,7 @@ export class Battle {
           dst?.hitFlash(1);
           v3.set(e.x, e.y, e.z);
           this.fx.hitSpark(v3, new THREE.Color(color).getHex(), e.heavy);
-          this.fx.slash(new THREE.Vector3(e.x, 0.2, e.z), Math.atan2(e.kbx, e.kbz), new THREE.Color(color).getHex(), e.heavy ? 1.9 : 1.4, 0.22);
+          this.fx.slash(new THREE.Vector3(e.x, ground(e.x, e.z) + 0.2, e.z), Math.atan2(e.kbx, e.kbz), new THREE.Color(color).getHex(), e.heavy ? 1.9 : 1.4, 0.22);
           this.hud.float(v3, String(e.dmg), e.heavy ? 'crit' : 'dmg');
           this.sfx.hit(e.heavy);
           const localIsDst = e.dst === this.localId;
@@ -231,12 +253,12 @@ export class Battle {
           const view = this.views.get(e.src);
           const st = this.latest?.players.find((p) => p.id === e.src);
           if (st) {
-            v3.set(st.x, 0.5, st.z);
+            v3.set(st.x, st.y + 0.5, st.z);
             this.fx.auraBurst(v3, 0xff4d6d, 2.2);
             if (e.ringout) {
               this.arena.breakFence(Math.atan2(st.x, st.z));
               this.fallViews.set(e.src, 0);
-              this.hud.banner('RING OUT!', '被击落天台', 1.2);
+              this.hud.banner('RING OUT!', '被击落擂台', 1.2);
             } else {
               this.hud.banner('K.O.', '', 1.0);
             }
@@ -250,15 +272,18 @@ export class Battle {
           if (!st) break;
           const ch = getChar(st.charId);
           const color = ch.color;
-          const sk = ch.skills.find((x) => x.id === e.skill);
+          const sk = resolveLoadout(st.charId, st.loadout).skills.find((x) => x.id === e.skill);
           this.sfx.cast();
-          v3.set(st.x, 0.1, st.z);
+          v3.set(st.x, ground(st.x, st.z) + 0.1, st.z);
           this.fx.ringShock(v3, 1.4, new THREE.Color(color).getHex(), 0.3);
           if (sk) {
             this.hud.float(new THREE.Vector3(st.x, st.y + ch.height + 0.55, st.z), `${sk.icon} ${sk.name}`, 'info');
           }
           if (st.charId === 'office' && e.skill === 'office_s2') {
-            this.fx.glow(new THREE.Vector3(e.aimX, 0.4, e.aimZ), 0xffb066, 2.4, 0.3);
+            this.fx.glow(new THREE.Vector3(e.aimX, ground(e.aimX, e.aimZ) + 0.4, e.aimZ), 0xffb066, 2.4, 0.3);
+          }
+          if (e.skill === 'office_s3' && e.warningSec && e.warningRadius) {
+            this.placeLobWarning(e.src, e.aimX, e.aimZ, e.warningRadius, performance.now() / 1000, e.warningSec);
           }
           if (e.skill === 'girl_s2' || e.skill === 'duo_s1' || e.skill === 'girl_s3' || e.skill === 'duo_s3') {
             this.shake = Math.max(this.shake, 0.18);
@@ -299,17 +324,19 @@ export class Battle {
           break;
         }
         case 'pad': {
-          v3.set(e.x, 0.2, e.z);
+          const floor = ground(e.x, e.z);
+          v3.set(e.x, floor + 0.2, e.z);
           this.fx.ringShock(v3, 1.8, 0x6cf5ff, 0.35);
-          this.hud.float(new THREE.Vector3(e.x, 1.4, e.z), '弹射起飞!', 'info');
+          this.hud.float(new THREE.Vector3(e.x, floor + 1.4, e.z), '弹射起飞!', 'info');
           this.sfx.cast();
           if (e.src === this.localId) this.vibrate(18);
           break;
         }
         case 'boost': {
-          v3.set(e.x, 0.8, e.z);
+          const floor = ground(e.x, e.z);
+          v3.set(e.x, floor + 0.8, e.z);
           this.fx.auraBurst(v3, 0xffd166, 2.0);
-          this.hud.float(new THREE.Vector3(e.x, 1.6, e.z), '+22 HP · +25 能量', 'crit');
+          this.hud.float(new THREE.Vector3(e.x, floor + 1.6, e.z), '+22 HP · +35 护盾', 'crit');
           this.sfx.ready();
           if (e.src === this.localId) this.vibrate(22);
           break;
@@ -318,11 +345,11 @@ export class Battle {
           const st = this.latest?.players.find((p) => p.id === e.src);
           if (!st) break;
           const ch = getChar(st.charId);
-          this.hud.cinematic(ch.ult.name, ch.color2, 1.6);
+          this.hud.cinematic(resolveLoadout(st.charId, st.loadout).ult.name, ch.color2, 1.6);
           this.hud.flash(0.5);
           this.sfx.ult();
           this.camCtl.cinematic(e.src, 1.5);
-          v3.set(st.x, 0.4, st.z);
+          v3.set(st.x, ground(st.x, st.z) + 0.4, st.z);
           this.fx.auraBurst(v3, new THREE.Color(ch.color2).getHex(), 3);
           this.vibrate([0, 40, 30, 80]);
           break;
@@ -341,12 +368,12 @@ export class Battle {
         }
         case 'bounce': {
           this.arena.flashFence(Math.atan2(e.x, e.z));
-          this.fx.glow(new THREE.Vector3(e.x, 0.4, e.z), 0x7bfaff, 1.4, 0.25);
+          this.fx.glow(new THREE.Vector3(e.x, ground(e.x, e.z) + 0.4, e.z), 0x7bfaff, 1.4, 0.25);
           break;
         }
         case 'fence': {
           this.arena.breakFence(e.angle);
-          this.fx.ringShock(new THREE.Vector3(e.x, 0.4, e.z), 1.2, 0xffffff, 0.3);
+          this.fx.ringShock(new THREE.Vector3(e.x, ground(e.x, e.z) + 0.4, e.z), 1.2, 0xffffff, 0.3);
           this.shake = Math.max(this.shake, 0.4);
           break;
         }
@@ -354,7 +381,7 @@ export class Battle {
           const color = e.kind === 'coffee' ? 0xc98a4b : 0xffd166;
           v3.set(e.x, e.y, e.z);
           this.fx.hitSpark(v3, color, true);
-          this.fx.ringShock(new THREE.Vector3(e.x, 0.06, e.z), e.r, color, 0.45);
+          this.fx.ringShock(new THREE.Vector3(e.x, ground(e.x, e.z) + 0.06, e.z), e.r, color, 0.45);
           this.hud.flash(0.2);
           this.sfx.hit(true);
           break;
@@ -362,15 +389,16 @@ export class Battle {
         case 'swap': {
           const st = this.latest?.players.find((p) => p.id === e.src);
           if (st) {
-            this.fx.glow(new THREE.Vector3(st.x, 0.6, st.z), 0xffd166, 1.8, 0.3);
-            this.fx.ringShock(new THREE.Vector3(st.x, 0.06, st.z), 1, 0xffd166, 0.3);
+            const floor = ground(st.x, st.z);
+            this.fx.glow(new THREE.Vector3(st.x, floor + 0.6, st.z), 0xffd166, 1.8, 0.3);
+            this.fx.ringShock(new THREE.Vector3(st.x, floor + 0.06, st.z), 1, 0xffd166, 0.3);
           }
           break;
         }
         case 'respawn': {
           const st = this.latest?.players.find((p) => p.id === e.src);
           if (st) {
-            this.fx.ringShock(new THREE.Vector3(st.x, 0.08, st.z), 1.2, 0x6cf5ff, 0.4);
+            this.fx.ringShock(new THREE.Vector3(st.x, ground(st.x, st.z) + 0.08, st.z), 1.2, 0x6cf5ff, 0.4);
             this.fallViews.delete(e.src);
           }
           break;
@@ -395,23 +423,21 @@ export class Battle {
     const dt = Math.min(0.05, dtRaw);
     this.hitstop = Math.max(0, this.hitstop - dt);
     this.slowmo = Math.max(0, this.slowmo - dt);
-    this.chainT = Math.max(0, this.chainT - dt);
-    if (this.chainT <= 0) this.chain = 1;
 
     const scale = this.hitstop > 0 ? 0 : this.slowmo > 0 ? 0.35 : 1;
     const sdt = dt * scale;
 
     // 网络输入 30Hz
     this.inputAcc += dt;
-    let guard = 0;
-    while (this.inputAcc >= TICK && guard < 3) {
-      this.inputAcc -= TICK;
-      guard += 1;
-      const frame = this.input.buildFrame(++this.seq);
-      if (this.input.enabled) {
+    if (this.input.enabled) {
+      const periodic = this.inputAcc >= TICK;
+      if (periodic) this.inputAcc %= TICK;
+      // Dispatch button presses on the next display frame, even between held-input ticks.
+      if (periodic || this.input.hasPendingPress) do {
+        const frame = this.input.buildFrame(++this.seq);
         this.predictAction(frame);
         this.session.sendInput(frame);
-      }
+      } while (this.input.hasPendingPress);
     }
 
     const snap = this.latest;
@@ -420,8 +446,10 @@ export class Battle {
     this.updatePrediction(dt);
     this.updateViews(sdt, now);
     this.updateProjectiles(sdt, now);
+    this.updateLobWarnings(snap, now);
     this.updateZones(dt);
     this.arena.setBoosts(snap.boosts);
+    this.arena.setUpgradePickups(snap.upgradePickups);
     this.arena.update(sdt, now);
     this.fx.update(sdt);
 
@@ -430,7 +458,7 @@ export class Battle {
       if (v) {
         const k = t + dt;
         this.fallViews.set(id, k);
-        v.root.position.y = -k * k * 26;
+        v.root.position.y = groundHeight(this.stage, v.root.position.x, v.root.position.z) - k * k * 26;
         v.root.rotation.x += dt * 4;
         if (k > 1.2) {
           v.root.visible = false;
@@ -439,6 +467,13 @@ export class Battle {
       }
     }
 
+    if (!this.cb.getCameraEffects()) {
+      this.shake = this.fovKick = 0;
+      if (this.camera.fov !== 40) {
+        this.camera.fov = 40;
+        this.camera.updateProjectionMatrix();
+      }
+    }
     this.updateCamera(dt, snap);
     this.updateHudCountdown(snap);
 
@@ -480,71 +515,82 @@ export class Battle {
 
   private predictAction(f: InputFrame) {
     const me = this.getLocalPlayer();
-    if (!me || !me.alive) return;
+    if (!me?.alive || this.latest?.phase !== 'fight' || me.hitstun > 0 || me.action === 'stun' || this.override) return;
     const ch = getChar(me.charId);
     const canAct = me.hitstun <= 0 && (me.action === 'idle' || me.action === 'run' || me.action === 'dash');
-    const chainOk = me.action === 'attack' && this.override === null;
-    if (!canAct && !chainOk) return;
+    const canAirChase = f.attack && me.airChaseReady && me.action === 'skill3';
+    const canDodge = f.dodge && me.dodgeCharges > 0 && me.canDodgeCancel !== false
+      && me.action !== 'dodge' && me.action !== 'ult';
+    if (!canAct && !canDodge && !canAirChase && !(me.action === 'attack' && me.link > 0 && (f.s1 || f.s2 || f.s3 || f.ult))) return;
+    const kit = f.s1 || f.s2 || f.s3 || f.ult ? resolveLoadout(me.charId, me.loadout) : ch;
+    const stamina = me.stamina ?? 100;
     let act: ViewSnap['action'] | null = null;
     let skill = '';
     let dur = 0;
     let comboIndex = 1;
-    if (f.ult && me.energy >= 100) {
+    if (f.ult && me.energy >= 100 && stamina >= (me.ultStaminaCost ?? kit.ult.staminaCost)) {
       act = 'ult';
-      dur = ch.ult.dur;
-      skill = ch.ult.id;
-    } else if (f.dodge && me.dodgeCharges > 0) {
+      dur = Math.max(20, ticks(kit.ult.dur) - 8) + 18;
+      skill = kit.ult.id;
+    } else if (canDodge) {
       act = 'dodge';
-      dur = 0.28;
-    } else if (f.s1 && me.cd1 <= 0.02) {
+      dur = ticks(0.28);
+    } else if (f.s1 && me.cd1 <= 0.02 && stamina >= (me.skillCosts?.[0] ?? kit.skills[0].staminaCost)) {
       act = 'skill1';
-      skill = ch.skills[0].id;
-      const s = ch.skills[0];
-      dur = s.windup + s.active + s.recovery;
-    } else if (f.s2 && me.cd2 <= 0.02) {
+      skill = kit.skills[0].id;
+      const s = kit.skills[0];
+      dur = Math.max(2, Math.round(ticks(s.windup) * (me.link > 0 ? 0.65 : 1))) + ticks(s.active) + ticks(s.recovery);
+    } else if (f.s2 && me.cd2 <= 0.02 && stamina >= (me.skillCosts?.[1] ?? kit.skills[1].staminaCost)) {
       act = 'skill2';
-      skill = ch.skills[1].id;
-      const s = ch.skills[1];
-      dur = s.windup + s.active + s.recovery;
-    } else if (f.s3 && me.cd3 <= 0.02) {
+      skill = kit.skills[1].id;
+      const s = kit.skills[1];
+      dur = Math.max(2, Math.round(ticks(s.windup) * (me.link > 0 ? 0.65 : 1))) + ticks(s.active) + ticks(s.recovery);
+    } else if (f.s3 && me.cd3 <= 0.02 && stamina >= (me.skillCosts?.[2] ?? kit.skills[2].staminaCost)) {
       act = 'skill3';
-      skill = ch.skills[2].id;
-      const s = ch.skills[2];
-      dur = s.windup + s.active + s.recovery;
+      skill = kit.skills[2].id;
+      const s = kit.skills[2];
+      dur = Math.max(2, Math.round(ticks(s.windup) * (me.link > 0 ? 0.65 : 1))) + ticks(s.active) + ticks(s.recovery);
     } else if (f.charge) {
       act = 'attack';
       comboIndex = 4;
       const step = ch.charge;
-      dur = step.windup + step.active + step.recovery;
+      dur = ticks(step.windup) + ticks(step.active) + ticks(step.recovery);
       skill = 'charge';
-    } else if (f.attack) {
+    } else if (f.attack && (canAct || canAirChase)) {
       act = 'attack';
-      comboIndex = this.chain;
-      const step = ch.combo[Math.min(this.chain - 1, ch.combo.length - 1)];
-      dur = step.windup + step.active + step.recovery;
+      comboIndex = canAirChase ? 1 : Math.min(ch.combo.length, me.nextCombo ?? 1);
+      const step = ch.combo[comboIndex - 1];
+      dur = ticks(step.windup) + ticks(step.active) + ticks(step.recovery);
       skill = 'combo' + comboIndex;
-      this.chain = this.chain >= ch.combo.length ? 1 : this.chain + 1;
-      this.chainT = dur + 0.45;
     }
     if (!act) return;
-    this.override = { action: act, t: 0, dur, skill, comboIndex };
+    let mx = f.actionMx ?? f.mx;
+    let mz = f.actionMz ?? f.mz;
+    if (f.aimX !== null && f.aimZ !== null) { mx = f.aimX - me.x; mz = f.aimZ - me.z; }
+    const face = Math.hypot(mx, mz) > 0.15 ? Math.atan2(mx, mz) : null;
+    this.override = { action: act, actionSeq: f.seq, actT: 0, actDur: dur, startsAt: this.time, skill, comboIndex, face };
   }
 
   private updatePrediction(dt: number) {
     const me = this.getLocalPlayer();
     if (!me) return;
     const ch = getChar(me.charId);
+    if (this.override && (sameAction(me, this.override) || !me.alive || me.hitstun > 0 || me.action === 'stun'
+        || this.time - this.override.startsAt >= Math.min(0.24, this.override.actDur / 30))) {
+      this.override = null;
+    }
     const activeAction = this.override ? this.override.action : me.action;
     const activeSkill = this.override ? this.override.skill : me.skill;
-    const factor = me.alive && me.hitstun <= 0 ? moveSpeedFactor(activeAction, activeSkill) : 0;
+    const factor = this.latest?.phase === 'fight' && me.alive && me.hitstun <= 0 && me.action !== 'stun' ? moveSpeedFactor(activeAction, activeSkill) : 0;
     const speedMul = 1 - (me.slow || 0);
     const isFree = activeAction === 'idle' || activeAction === 'run' || activeAction === 'dash';
     const vec = this.input.moveVector();
     const moving = vec.mag > 0.06;
+    const dash = vec.dash && (me.stamina ?? 100) > .75 && !me.sprintLocked;
 
     if (factor > 0 && moving) {
       let sp = ch.speed * speedMul * factor;
-      if (isFree && vec.dash) sp *= me.charId === 'office' ? 1.65 : 1.38;
+      if (isFree && dash) sp *= dashSpeedMultiplier(me.charId);
       this.pred.x += vec.x * sp * dt;
       this.pred.z += vec.z * sp * dt;
       if (isFree) {
@@ -566,14 +612,11 @@ export class Battle {
             : Math.min(1, dt * 7);
     this.pred.x += dx * k;
     this.pred.z += dz * k;
+    const legal = clampStageMove(this.stage, this.pred.x, this.pred.z, ch.radius);
+    this.pred.x = legal.x;
+    this.pred.z = legal.z;
     if (!moving || !isFree) {
-      this.pred.face += shortAngle(me.face - this.pred.face) * Math.min(1, dt * 12);
-    }
-
-    if (me.action === 'hit' || me.action === 'ko' || !me.alive) this.override = null;
-    if (this.override) {
-      this.override.t += dt;
-      if (this.override.t >= this.override.dur) this.override = null;
+      this.pred.face += shortAngle((this.override?.face ?? me.face) - this.pred.face) * Math.min(1, dt * 12);
     }
   }
 
@@ -586,52 +629,41 @@ export class Battle {
       const v = this.views.get(p.id);
       if (!v) continue;
       let base: ViewSnap;
-      // 单机模式直接按 30Hz 快照做平滑插值，消除客户端预测与本地权威互相拉扯的抖动
-      if (p.id === this.localId && this.pred.init && !isLocalMode) {
+      if (p.id === this.localId && this.pred.init) {
+        const elapsedTicks = Math.min(1, Math.max(0, (now - (this.buffer.at(-1)?.recv ?? now)) * 30));
+        const preview = this.override;
+        const mv = this.input.moveVector();
+        const free = p.action === 'idle' || p.action === 'run' || p.action === 'dash';
+        const moving = this.latest?.phase === 'fight' && mv.mag > 0.08 && p.alive;
+        const dash = mv.dash && (p.stamina ?? 100) > .75 && !p.sprintLocked;
+        const freeAction = moving ? (dash ? 'dash' : 'run') : 'idle';
+        const action: ActionTime = preview
+          ? { ...preview, actT: Math.max(0, (this.time - preview.startsAt) * 30) }
+          : { ...p, action: free ? freeAction : p.action, actT: p.actT + elapsedTicks };
+        action.actT = continueActionTime(this.localAction, action);
+        this.localAction = action;
         base = {
+          ...p, ...action,
           x: this.pred.x,
-          y: p.y,
+          y: groundHeight(this.stage, this.pred.x, this.pred.z) + Math.max(0, p.y - groundHeight(this.stage, p.x, p.z)),
           z: this.pred.z,
           face: this.pred.face,
-          action: p.action,
-          actT: p.actT,
-          actDur: p.actDur,
-          lead: p.lead,
-          hitstun: p.hitstun,
-          alive: p.alive,
-          invuln: p.invuln,
+          comboIndex: preview?.comboIndex ?? this.comboPoseIndex(p),
         };
       } else {
-        const s = this.sampleAt(renderTime, p.id);
-        base = s ?? {
-          x: p.x,
-          y: p.y,
-          z: p.z,
-          face: p.face,
-          action: p.action,
-          actT: p.actT,
-          actDur: p.actDur,
-          lead: p.lead,
-          hitstun: p.hitstun,
-          alive: p.alive,
-          invuln: p.invuln,
-        };
+        base = this.sampleAt(renderTime, p.id) ?? { ...p, comboIndex: this.comboPoseIndex(p) };
       }
-      // 单机或服务端已进入对应动作时，完全以真实模拟状态为单一数据源，避免动画与逻辑错位
-      const useOv = !isLocalMode && p.id === this.localId && this.override && p.action !== this.override.action && (p.action === 'idle' || p.action === 'run' || p.action === 'dash');
-      const ov = useOv && this.override
-        ? {
-            action: this.override.action,
-            actT: this.override.t * 30,
-            actDur: this.override.dur * 30,
-            skill: this.override.skill,
-            comboIndex: this.override.comboIndex,
-          }
-        : undefined;
-      v.comboIndex = ov?.comboIndex ?? (p.comboIndex || 1);
-      v.update(base, dt, now, ov);
-      if (this.fallViews.has(p.id)) v.root.position.y = -(this.fallViews.get(p.id)! ** 2) * 26;
+      base.groundY = groundHeight(this.stage, base.x, base.z);
+      if (base.alive) base.y = Math.max(base.y, base.groundY);
+      v.update(base, dt, now);
+      if (this.fallViews.has(p.id)) v.root.position.y = base.groundY - (this.fallViews.get(p.id)! ** 2) * 26;
     }
+  }
+
+  private comboPoseIndex(p: PlayerSnapshot): number {
+    if (p.skill === 'charge') return 4;
+    if (p.skill.startsWith('combo')) return Number(p.skill.slice(5)) || 1;
+    return p.comboIndex || 1;
   }
 
   private sampleAt(t: number, id: string): ViewSnap | null {
@@ -654,21 +686,24 @@ export class Battle {
     const k = Math.max(0, Math.min(1, (t - a.recv) / span));
     const q = pb ?? pa;
     const face = pa.face + shortAngle(q.face - pa.face) * k;
-    const use = k < 0.5 ? pa : q;
+    const use = sampleAction(pa, q, k);
     return {
       x: pa.x + (q.x - pa.x) * k,
       y: pa.y + (q.y - pa.y) * k,
       z: pa.z + (q.z - pa.z) * k,
       face,
       action: use.action,
-      actT: use.actT + (k < 0.5 ? (t - a.recv) : 0) * 30,
+      actT: use.actT,
+      actionSeq: use.actionSeq,
+      comboIndex: this.comboPoseIndex(use),
       actDur: use.actDur,
       lead: use.lead,
       hitstun: use.hitstun,
       alive: use.alive,
       invuln: use.invuln,
       skill: use.skill,
-    } as ViewSnap;
+      loadout: use.loadout,
+    };
   }
 
   private updateProjectiles(dt: number, now: number) {
@@ -687,6 +722,7 @@ export class Battle {
           g.add(s);
           const s2 = glowSprite(0xffe0b0, 0.6, 0.9);
           g.add(s2);
+          g.userData.materials = [s.material, s2.material];
           obj = g;
         }
         obj.scale.multiplyScalar(pr.kind === 'cat' || pr.kind === 'dog' ? 0.75 : 1);
@@ -700,8 +736,48 @@ export class Battle {
     }
     for (const [id, obj] of this.projViews) {
       if (!seen.has(id)) {
-        obj.removeFromParent();
+        disposeModelInstance(obj);
         this.projViews.delete(id);
+      }
+    }
+  }
+
+  private placeLobWarning(owner: string, x: number, z: number, r: number, born: number, seconds: number) {
+    this.lobWarnings.get(owner)?.marker.dispose();
+    const entry = {
+      x, z, born, until: born + seconds, proj: null as number | null,
+      marker: this.fx.groundWarning(x, z, r, owner === this.localId ? 0xffd492 : 0xff7751,
+        (px, pz) => groundHeight(this.stage, px, pz), (px, pz) => !stageEdgeContact(this.stage, px, pz, 0)),
+    };
+    entry.marker.update(0);
+    this.lobWarnings.set(owner, entry);
+    return entry;
+  }
+
+  private updateLobWarnings(snap: Snapshot, now: number) {
+    if (snap.phase === 'fight') {
+      for (const p of snap.projs) {
+        if (p.landingX === undefined || p.landingZ === undefined || !p.impactRadius) continue;
+        const recv = this.buffer.at(-1)?.recv ?? now;
+        const end = recv + Math.max(0, p.dur - p.t) * TICK;
+        let warn = this.lobWarnings.get(p.owner);
+        if (!warn || Math.hypot(warn.x - p.landingX, warn.z - p.landingZ) > .07) {
+          const born = warn?.born ?? recv - p.t * TICK;
+          warn = this.placeLobWarning(p.owner, p.landingX, p.landingZ, p.impactRadius, born, end - born);
+        }
+        warn.until = end;
+        warn.proj = p.id;
+      }
+    }
+    for (const [owner, warn] of this.lobWarnings) {
+      const resolved = warn.proj !== null && !snap.projs.some(p => p.id === warn.proj);
+      const cancelled = warn.proj === null && now > warn.born + .13
+        && !snap.players.some(p => p.id === owner && p.action === 'skill3' && p.skill === 'office_s3');
+      if (snap.phase !== 'fight' || resolved || cancelled || now >= warn.until + .055) {
+        warn.marker.dispose();
+        this.lobWarnings.delete(owner);
+      } else {
+        warn.marker.update((now - warn.born) / Math.max(.10, warn.until - warn.born));
       }
     }
   }
@@ -715,17 +791,22 @@ export class Battle {
       let m = this.zoneViews.get(z.id);
       if (!m) {
         const geo = new THREE.CircleGeometry(z.r, 40);
+        const y = groundHeight(this.stage, z.x, z.z);
+        const positions = geo.attributes.position;
+        for (let i = 0; i < positions.count; i += 1) {
+          positions.setZ(i, groundHeight(this.stage, z.x + positions.getX(i), z.z - positions.getY(i)) - y);
+        }
         const mat = new THREE.MeshBasicMaterial({ map: coffeeTexture(), color: 0xffffff, transparent: true, opacity: 0.34, depthWrite: false });
         m = new THREE.Mesh(geo, mat);
         m.rotation.x = -Math.PI / 2;
-        m.position.set(z.x, 0.05, z.z);
+        m.position.set(z.x, y + 0.05, z.z);
         this.scene.add(m);
         this.zoneViews.set(z.id, m);
-        this.fx.ringShock(new THREE.Vector3(z.x, 0.08, z.z), z.r * 0.5, 0xc98a4b, 0.5);
+        this.fx.ringShock(new THREE.Vector3(z.x, y + 0.08, z.z), z.r * 0.5, 0xc98a4b, 0.5);
       }
       const life = 1 - z.t / Math.max(1, z.dur);
       m.material.opacity = 0.24 + life * 0.14;
-      m.rotation.z += dt * 0.05;
+      void dt;
     }
     for (const [id, m] of this.zoneViews) {
       if (!seen.has(id)) {
@@ -740,36 +821,12 @@ export class Battle {
   private updateCamera(dt: number, snap: Snapshot) {
     const alive = snap.players.filter((p) => p.alive);
     const list = alive.length ? alive : snap.players;
-    let cx = 0;
-    let cz = 0;
-    for (const p of list) {
-      cx += p.x;
-      cz += p.z;
-    }
-    cx /= list.length;
-    cz /= list.length;
-    // 三人分散时纯质心取景会把自己甩到右下角、被技能盘压住 —— 往本地角色偏 28%
-    const self = list.find((p) => p.id === this.localId) ?? list[0];
-    cx = cx * 0.72 + self.x * 0.28;
-    cz = cz * 0.72 + self.z * 0.28;
-    let spread = 0;
-    for (let i = 0; i < list.length; i += 1) {
-      for (let j = i + 1; j < list.length; j += 1) {
-        spread = Math.max(spread, Math.hypot(list[i].x - list[j].x, list[i].z - list[j].z));
-      }
-    }
-    // 拉近一版：机位距离与俯角同时收，让手机上的角色更大、更有临场感。
-    // 技能盘已在此前收缩 10% 贴边，中下部腾出了空间，不必再靠后仰来避让。
-    const base = Math.min(15.2, Math.max(6.8, 6.2 + spread * 0.48));
-    // 兜底：按透视反解一个"所有人都不出画"的最小距离，适配 25 米大天台
-    const vHalf = Math.tan((this.camera.fov * Math.PI) / 360);
-    const hHalf = vHalf * Math.max(1.2, this.camera.aspect);
-    const fit = (spread * 0.72 + 2.2) / Math.max(0.5, hHalf);
-    const dist = Math.min(16.2, Math.max(base, fit));
-    const height = 2.8 + dist * 0.31 + Math.max(0, dist - 8.5) * 0.28;
-    const mx = cx * 0.92 + 0.42;
-    const mz = cz * 0.92;
-    this.camCtl.update(dt, { x: mx, z: mz, dist, height, look: 0.92 }, this.shake, this.latest);
+    this.camCtl.update(dt, list.map((p) => {
+      const ch = getChar(p.charId);
+      const local = p.id === this.localId;
+      const display = this.views.get(p.id)?.root.position ?? p;
+      return { x: display.x, y: Math.max(display.y, p.y), z: display.z, height: ch.height, radius: ch.radius, local };
+    }), this.shake, this.latest);
   }
 
   dispose() {
@@ -778,12 +835,9 @@ export class Battle {
       this.endTimer = null;
     }
     this.hud.destroy();
-    for (const [id, v] of this.views) {
-      v.root.removeFromParent();
-      void id;
-    }
+    for (const v of this.views.values()) v.dispose();
     this.views.clear();
-    for (const [, o] of this.projViews) o.removeFromParent();
+    for (const o of this.projViews.values()) disposeModelInstance(o);
     this.projViews.clear();
     for (const [, m] of this.zoneViews) {
       m.geometry.dispose();
@@ -791,7 +845,10 @@ export class Battle {
       m.removeFromParent();
     }
     this.zoneViews.clear();
+    for (const warn of this.lobWarnings.values()) warn.marker.dispose();
+    this.lobWarnings.clear();
     this.fx.clear();
+    this.arena.dispose();
     this.scene.clear();
   }
 

@@ -1,0 +1,101 @@
+.room-invite-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 12;
+  display: grid;
+  place-items: center;
+  padding: 12px;
+  overflow: auto;
+  background: rgba(3, 6, 15, .76);
+}
+
+.room-invite-card {
+  width: min(100%, 530px);
+  max-height: 100%;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  border-radius: 20px;
+  border: 1px solid rgba(111, 237, 250, .29);
+  background: linear-gradient(155deg, #192845, #0b1121 72%);
+  color: #eaf6ff;
+  padding: 14px 18px;
+  box-shadow: 0 14px 58px rgba(0, 0, 0, .6);
+}
+
+.ric-head, .ric-code, .ric-actions {
+  display: flex;
+  align-items: center;
+}
+
+.ric-head { justify-content: space-between; gap: 12px; }
+.ric-head h2 { margin: 2px 0 0; font-size: 22px; }
+.ric-head p { margin: 0; color: var(--cyan); font-size: 11px; letter-spacing: .09em; }
+.ric-code { gap: 10px; }
+.ric-code span, .ric-label { color: #bbd4eb; font-size: 12px; }
+.ric-code strong {
+  font: 700 29px/1 var(--mono);
+  color: #fff;
+  letter-spacing: .2em;
+}
+
+.ric-content {
+  display: flex;
+  align-items: flex-start;
+  gap: 14px;
+  margin-top: 9px;
+}
+
+.ric-main { flex: 1 1 190px; min-width: 0; }
+.ric-description, .ric-status { margin: 5px 0; font-size: 12px; line-height: 1.38; }
+.ric-description, .ric-scan figcaption { color: #b1c9dd; }
+.ric-status { color: var(--cyan); min-height: 1.38em; }
+.ric-label textarea {
+  box-sizing: border-box;
+  display: block;
+  width: 100%;
+  margin-top: 4px;
+  resize: none;
+  min-height: 70px;
+  max-height: 98px;
+  border: 1px solid rgba(175, 215, 253, .3);
+  border-radius: 9px;
+  background: rgba(5, 10, 22, .75);
+  color: #f1f8ff;
+  padding: 7px 9px;
+  font-family: inherit;
+  font-size: 13px;
+  line-height: 1.42;
+  overflow-wrap: anywhere;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.ric-scan { flex: 0 1 145px; min-width: 100px; max-width: 160px; margin: 0; text-align: center; }
+.ric-scan[hidden] { display: none; }
+.ric-scan canvas { display: block; width: 100%; height: auto; image-rendering: pixelated; border-radius: 5px; background: #fff; }
+.ric-scan figcaption { margin-top: 5px; font-size: 11px; line-height: 1.3; }
+
+.ric-actions { flex-wrap: wrap; gap: 6px; margin-top: 5px; }
+.room-invite-card button, .code-block .copy.room-invite-trigger {
+  min-height: 44px;
+  padding: 0 10px;
+  border-radius: 9px;
+  border: 1px solid rgba(108, 245, 255, .34);
+  background: rgba(108, 245, 255, .07);
+  color: #dcf9ff;
+  font-size: 13px;
+}
+.room-invite-card button:focus-visible, .room-invite-card textarea:focus-visible, .room-invite-trigger:focus-visible {
+  outline: 2px solid var(--cyan);
+  outline-offset: 2px;
+}
+.room-invite-card .ric-primary { background: #7bf6f5; border-color: transparent; color: #112534; font-weight: 700; }
+.room-invite-card .ric-close { min-width: 44px; font-size: 22px; }
+.room-invite-card button:disabled { opacity: .60; }
+
+@media (max-width: 420px) {
+  .room-invite-card { padding: 12px; }
+  .ric-content { gap: 8px; }
+  .ric-scan { flex-basis: 112px; }
+}

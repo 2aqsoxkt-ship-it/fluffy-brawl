@@ -1,12 +1,15 @@
 import * as THREE from 'three';
-import { assets, setMaterialFlash, glowSprite } from './assets.js';
-import type { ModelKey } from './assets.js';
+import { assets, disposeModelInstance, setMaterialFlash, glowSprite } from './assets.js';
+import type { ModelInfo, ModelKey } from './assets.js';
 import { computePose } from './anim.js';
 import type { AnimInput } from './anim.js';
 import { updateRigBones } from './rig.js';
 import type { RigBones } from './rig.js';
 import type { ActionKind, CharId } from '../shared/types.js';
 import { getChar } from '../shared/characters.js';
+import type { SkillLoadout } from '../shared/loadouts.js';
+import { advanceStride, transitionWeight, turnStep } from './motion.js';
+import { sampleCombatMotion } from './choreography.js';
 
 const MODEL_OF: Record<CharId, ModelKey[]> = {
   duo: ['cat', 'dog'],
@@ -17,11 +20,16 @@ const MODEL_OF: Record<CharId, ModelKey[]> = {
 export interface ViewSnap {
   x: number;
   y: number;
+  groundY?: number;
   z: number;
   face: number;
   action: ActionKind;
   actT: number;
   actDur: number;
+  actionSeq?: number;
+  skill: string;
+  loadout?: SkillLoadout;
+  comboIndex: number;
   lead: number;
   hitstun: number;
   alive: boolean;
@@ -31,10 +39,16 @@ export interface ViewSnap {
 export class FighterView {
   root = new THREE.Group();
   body = new THREE.Group();
-  comboIndex = 1;
+  private stride = { phase: 0, speed: 0 };
+  private motionState = '';
+  private transitionTime = 0;
+  private transitionDuration = 0;
+  private tween: { node: THREE.Object3D; pos: THREE.Vector3; rot: THREE.Quaternion; scale: THREE.Vector3 }[] = [];
   readonly id: string;
   readonly charId: CharId;
   private models: { group: THREE.Group; mats: THREE.Material[]; rigs: RigBones[] }[] = [];
+  private modelCount = -1;
+  private modelSources: (ModelInfo | null)[] = [];
   private ring: THREE.Mesh;
   private aura: THREE.Sprite;
   private shield: THREE.Sprite;
@@ -57,19 +71,7 @@ export class FighterView {
     this.root.scale.setScalar(scale);
     this.root.add(this.body);
 
-    MODEL_OF[charId].forEach((key, i) => {
-      const g = assets.instance(key, { color: ch.color, tint: local ? 0.12 : 0.06, outline: true });
-      if (charId === 'duo') {
-        g.position.set(i === 0 ? 0.22 : -0.58, 0, i === 0 ? 0.08 : -0.26);
-      }
-      this.body.add(g);
-      this.models.push({
-        group: g,
-        mats: (g.userData.materials as THREE.Material[]) || [],
-        rigs: (g.userData.rigs as RigBones[]) || [],
-      });
-    });
-
+    this.syncModels();
     const ringMat = new THREE.MeshBasicMaterial({
       color: local ? 0x6cf5ff : ch.color,
       transparent: true,
@@ -107,17 +109,67 @@ export class FighterView {
     }
   }
 
+  private syncModels() {
+    if (this.modelCount === assets.models.size) return;
+    this.modelCount = assets.models.size;
+    const keys = MODEL_OF[this.charId];
+    let changed = false;
+    keys.forEach((key, i) => {
+      const model = assets.info(key);
+      if (this.models[i] && this.modelSources[i] === model) return;
+      if (this.models[i]) disposeModelInstance(this.models[i].group);
+      const ch = getChar(this.charId);
+      const g = assets.instance(key, { color: ch.color, tint: this.isLocal ? 0.12 : 0.06, outline: true });
+      if (this.charId === 'duo') g.position.set(i === 0 ? 0.22 : -0.58, 0, i === 0 ? 0.08 : -0.26);
+      this.body.add(g);
+      this.modelSources[i] = model;
+      this.models[i] = { group: g, mats: g.userData.materials ?? [], rigs: g.userData.rigs ?? [] };
+      changed = true;
+    });
+    if (!changed) return;
+    const nodes = new Set<THREE.Object3D>([this.body]);
+    for (const m of this.models) {
+      nodes.add(m.group);
+      for (const r of m.rigs) {
+        for (const bone of r.hum?.all ?? r.tripo?.all ?? [r.torso, r.head]) nodes.add(bone);
+      }
+    }
+    this.tween = [...nodes].map(node => ({ node, pos: node.position.clone(), rot: node.quaternion.clone(), scale: node.scale.clone() }));
+    this.transitionDuration = 0;
+  }
+
+  dispose() {
+    this.root.removeFromParent();
+    for (const m of this.models) disposeModelInstance(m.group);
+    this.ring.geometry.dispose();
+    (this.ring.material as THREE.Material).dispose();
+    for (const sprite of [this.aura, this.blob, this.shield, this.tag]) sprite.material.dispose();
+    if (this.isLocal) this.tag.material.map?.dispose();
+  }
+
   hitFlash(strength = 1) {
     this.flash = Math.max(this.flash, strength);
   }
 
-  update(
-    snap: ViewSnap,
-    dt: number,
-    now: number,
-    override?: { action: ActionKind; actT: number; actDur: number; skill: string; comboIndex: number },
-  ) {
-    const act = override ?? snap;
+  update(snap: ViewSnap, dt: number, now: number) {
+    this.syncModels();
+    const act = snap;
+    const ground = snap.groundY ?? 0;
+    const locomotion = act.alive && (act.action === 'run' || act.action === 'dash');
+    const initialized = this.motionState !== '';
+    const key = act.action + ':' + act.skill + ':' + (act.actionSeq ?? '') + ':' + (this.charId === 'duo' ? snap.lead : 0);
+    if (this.motionState !== key) {
+      for (const p of this.tween) { p.pos.copy(p.node.position); p.rot.copy(p.node.quaternion); p.scale.copy(p.node.scale); }
+      this.transitionTime = 0;
+      this.transitionDuration = !initialized ? 0
+        : locomotion || act.action === 'idle' ? .105
+          : act.action === 'hit' || act.action === 'ko' ? .035
+            : act.action === 'attack' ? .045 : .06;
+      this.motionState = key;
+    } else this.transitionTime += dt;
+    const distance = initialized ? Math.hypot(snap.x - this.root.position.x, snap.z - this.root.position.z) : 0;
+    this.stride = advanceStride(this.stride, distance, dt, locomotion && snap.y - ground < .10, act.action === 'dash',
+      this.charId === 'duo' ? .7 : 1);
     const anim: AnimInput = {
       action: act.action,
       actT: act.actT,
@@ -125,14 +177,18 @@ export class FighterView {
       time: now,
       moving: act.action === 'run' || act.action === 'dash',
       dashing: act.action === 'dash',
-      airborne: snap.y > 0.05,
+      airborne: snap.y - (snap.groundY ?? 0) > 0.05,
       charId: this.charId,
       lead: snap.lead,
-      comboIndex: override ? override.comboIndex : snap.actT > 0 ? this.comboIndex : 1,
-      skill: 'skill' in act ? ((act as { skill?: string }).skill ?? '') : '',
+      comboIndex: snap.comboIndex,
+      skill: snap.skill,
+      loadout: snap.loadout,
+      stridePhase: this.stride.phase,
+      strideSpeed: this.stride.speed,
       alive: snap.alive,
       hitstun: snap.hitstun,
     };
+    anim.motion = sampleCombatMotion(anim);
     const pose = computePose(anim);
 
     this.body.position.set(pose.x, pose.y, pose.z);
@@ -140,6 +196,7 @@ export class FighterView {
     this.body.scale.set(pose.sx, pose.sy, pose.sz);
 
     const leadIdx = this.charId === 'duo' ? snap.lead : 0;
+    const visualLead = this.charId === 'duo' && anim.skill === 'duo_s2' ? 1 : leadIdx;
     if (this.charId === 'duo') {
       if (leadIdx !== this.lastLead) {
         this.swapPulse = 0.3;
@@ -147,7 +204,7 @@ export class FighterView {
       }
       this.led = leadIdx;
       this.models.forEach((m, i) => {
-        const isLead = i === leadIdx;
+        const isLead = i === visualLead;
         m.group.position.set(isLead ? 0.22 : pose.subX, isLead ? 0 : pose.subY, isLead ? 0.08 : pose.subZ);
         m.group.rotation.set(0, isLead ? 0 : pose.subRotY, 0);
         m.group.scale.setScalar(isLead ? 1 : pose.subScale);
@@ -157,7 +214,7 @@ export class FighterView {
 
     // 驱动真实骨骼（手脚关节摆动、四足奔跑、摇尾巴、头部点头、转椅滚轮自转）
     this.models.forEach((m, i) => {
-      const isSub = this.charId === 'duo' && i !== leadIdx;
+      const isSub = this.charId === 'duo' && i !== visualLead;
       for (const rig of m.rigs) {
         updateRigBones(rig, {
           action: anim.action,
@@ -169,9 +226,21 @@ export class FighterView {
           skill: anim.skill,
           alive: snap.alive,
           isSub,
+          stridePhase: anim.stridePhase,
+          strideSpeed: anim.strideSpeed,
+          motion: anim.motion,
         });
       }
     });
+
+    if (this.transitionTime < this.transitionDuration) {
+      const weight = transitionWeight(this.transitionTime, this.transitionDuration);
+      for (const p of this.tween) {
+        p.node.position.lerp(p.pos, 1 - weight);
+        p.node.quaternion.slerp(p.rot, 1 - weight);
+        p.node.scale.lerp(p.scale, 1 - weight);
+      }
+    }
 
     this.swapPulse = Math.max(0, this.swapPulse - dt);
     if (this.swapPulse > 0) {
@@ -188,7 +257,11 @@ export class FighterView {
     this.aura.scale.setScalar(ult ? 2.7 + Math.sin(now * 12) * 0.35 : 2.3);
 
     this.root.position.set(snap.x, snap.y, snap.z);
-    this.root.rotation.y = snap.face;
+    this.root.rotation.y = initialized && (locomotion || act.action === 'idle')
+      ? turnStep(this.root.rotation.y, snap.face, dt) : snap.face;
+    const groundOffset = (snap.groundY ?? 0) - snap.y;
+    this.ring.position.y = groundOffset + 0.04;
+    this.blob.position.y = groundOffset + 0.045;
 
     const visible = snap.alive || act.action === 'ko';
     this.root.visible = visible;

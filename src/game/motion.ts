@@ -1,0 +1,59 @@
+import type { ActionKind } from '../shared/types.js';
+
+const TAU = Math.PI * 2;
+const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
+
+export interface ActionTime {
+  action: ActionKind;
+  actionSeq?: number;
+  skill: string;
+  actT: number;
+  actDur: number;
+}
+
+export function sameAction(a: ActionTime, b: ActionTime) {
+  return a.action === b.action && a.skill === b.skill
+    && (a.actionSeq === undefined || b.actionSeq === undefined || a.actionSeq === b.actionSeq);
+}
+
+export function sampleAction<T extends ActionTime>(a: T, b: T, alpha: number): T {
+  if (alpha >= 1) return b;
+  if (alpha <= 0 || !sameAction(a, b) || b.actT <= a.actT) return a;
+  return { ...a, actT: a.actT + (b.actT - a.actT) * alpha };
+}
+
+// Preserve a displayed windup across acknowledgement; never replay it from frame zero.
+// If that clock was ahead of the server, hold briefly while the server catches up.
+export function continueActionTime(previous: ActionTime | null, target: ActionTime): number {
+  return clamp(previous && sameAction(previous, target) ? Math.max(previous.actT, target.actT) : target.actT,
+    0, Math.max(0, target.actDur));
+}
+
+export interface Stride { phase: number; speed: number }
+export function advanceStride(last: Stride, distance: number, dt: number, locomotion: boolean, dashing: boolean, strideScale = 1): Stride {
+  if (dt <= 0) return last;
+  const travel = locomotion && distance <= dt * 13 + 0.30 ? distance : 0;
+  return {
+    phase: travel > 0 ? (last.phase + TAU * travel / ((dashing ? 3.45 : 3.0) * strideScale)) % TAU : last.phase,
+    speed: last.speed + (clamp(travel / dt, 0, 10) - last.speed) * (1 - Math.exp(-dt * 15)),
+  };
+}
+
+export const turnStep = (current: number, target: number, dt: number) => {
+  const delta = Math.atan2(Math.sin(target - current), Math.cos(target - current));
+  return current + delta * (1 - Math.exp(-dt * 30));
+};
+
+export function transitionWeight(elapsed: number, duration: number) {
+  const t = clamp(elapsed / duration, 0, 1);
+  return t * t * (3 - 2 * t);
+}
+
+export function strikePose(ticks: number, totalTicks: number, windup: number, active: number) {
+  const end = windup + active;
+  const attack = transitionWeight(ticks - windup, 1);
+  return {
+    load: transitionWeight(ticks, windup) * (1 - attack),
+    strike: attack * (1 - transitionWeight(ticks - end, Math.max(1, totalTicks - end))),
+  };
+}

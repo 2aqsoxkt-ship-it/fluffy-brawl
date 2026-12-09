@@ -5,31 +5,9 @@
 export const TICK_RATE = 30;
 export const DT = 1 / TICK_RATE;
 
-/** 天台擂台半径（米）—— 25 米直径大天台，含掩体、跳板与补给点 */
-export const ARENA_R = 12.5;
 /** 击退冲量超过该值且贴近边缘时，破栏击落对手 */
 export const RINGOUT_KB = 13.5;
 export const MATCH_TIME = 90;
-
-/** 场地实体掩体障碍物（圆形碰撞，可绕柱拉扯/撞墙反弹） */
-export const ARENA_OBSTACLES = [
-  { id: 'cat_tree', label: '猫爬架塔', x: 5.2, z: -4.4, r: 1.25 },
-  { id: 'office_desk', label: '摸鱼工位岛', x: -5.4, z: -4.0, r: 1.35 },
-  { id: 'vending', label: '霓虹贩卖机', x: 0.2, z: 5.6, r: 1.15 },
-] as const;
-
-/** 场地弹簧跳板（踩上腾空起跳 + 冲刺加速，可打空中连招或极限逃生） */
-export const ARENA_PADS = [
-  { id: 'pad_n', x: 0, z: -7.6, r: 1.25 },
-  { id: 'pad_sw', x: -7.4, z: 4.2, r: 1.25 },
-  { id: 'pad_se', x: 7.4, z: 4.2, r: 1.25 },
-] as const;
-
-/** 场地补给点（定期刷新能量咖啡球：+22 HP & +25 大招能量） */
-export const ARENA_BOOSTS = [
-  { id: 'boost_w', x: -7.6, z: -0.6, r: 1.0 },
-  { id: 'boost_e', x: 7.6, z: -0.6, r: 1.0 },
-] as const;
 export const BOOST_RESPAWN_SEC = 14;
 export const LIVES = 2;
 export const GRAVITY = -26;
@@ -37,6 +15,15 @@ export const RESPAWN_DELAY = 2.2;
 export const RESPAWN_INVULN = 1.4;
 export const COUNTDOWN = 3;
 export const ULT_COST = 100;
+export const ULT_DAMAGE_GAIN = 0.40;
+export const ULT_ACTION_GAIN_CAP = 6;
+export const ULT_COUNTER_HIT_GAIN = 7;
+export const STAMINA_MAX = 100;
+export const STAMINA_SPRINT_PER_SEC = 22;
+export const STAMINA_MOVING_REGEN = 11;
+export const STAMINA_REST_REGEN = 26;
+export const STAMINA_REGEN_DELAY_SEC = 0.8;
+export const STAMINA_REARM = 30;
 
 /** 输入缓冲窗口：网络抖动时按下指令不会被吞掉 */
 export const INPUT_BUFFER_TICKS = 8;

@@ -400,6 +400,51 @@
   border-color: rgba(110, 235, 255, 0.42);
 }
 
+/* 独立强化按钮是施放键的兄弟节点，触点不会被施放键捕获。 */
+.skill-upgrade {
+  position: absolute;
+  z-index: 5;
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  display: grid;
+  place-items: center;
+  pointer-events: auto;
+  touch-action: manipulation;
+  border: 1px solid #e7df93;
+  border-radius: 12px;
+  color: #17231e;
+  background: linear-gradient(155deg, #f7fac3, #addeb5);
+  box-shadow: 0 2px 8px #081024ae;
+  font: 900 23px / 1 var(--font);
+}
+.skill-upgrade[hidden] { display: none; }
+.skill-upgrade:active:not(:disabled) { transform: scale(.90); }
+.skill-upgrade:focus-visible { outline: 2px solid #9af1ed; outline-offset: 2px; }
+.skill-upgrade:disabled { pointer-events: none; opacity: .42; }
+.upgrade-s1 { left: 54px; bottom: 25px; }
+.upgrade-s2 { left: 150px; bottom: 90px; }
+.upgrade-s3 { left: 181px; bottom: 174px; }
+.upgrade-ult { left: 0; bottom: 133px; }
+
+.pad :is(.btn-s1,.btn-s2,.btn-s3,.btn-ult) { padding-bottom: 10px; }
+.btn .skill-meta {
+  position: absolute;
+  bottom: 2px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 1px 4px;
+  pointer-events: none;
+  white-space: nowrap;
+  color: #b8eaff;
+  background: #101c31df;
+  border-radius: 5px;
+  font: 700 9px / 1.16 var(--font);
+}
+.btn.skill-level-two .skill-meta { color: #f1f5bd; background: #30362a; }
+.btn.skill-no-stamina { filter: saturate(.44); border-color: #9f7769; }
+.btn.skill-no-stamina .skill-meta { color: #ffd4b2; background: #342321; }
+
 .btn .tag {
   position: absolute;
   top: -7px;

@@ -81,16 +81,33 @@ async function main() {
   ok(!!A.id && !!A.token, '两名玩家拿到 id / token', `${A.id} / ${B.id}`);
 
   // 2. A 开 3 人房
-  A.send({ t: 'create', maxPlayers: 3, charId: 'duo' });
+  A.send({ t: 'create', maxPlayers: 3, charId: 'duo', stageId: 'rail' });
   await sleep(250);
   ok(A.room?.phase === 'select', 'A 创建房间成功', `房号 ${A.room?.code}`);
   const code = A.room.code;
+
+  B.send({ t: 'join', code: code + '99', charId: 'girl' });
+  await sleep(130);
+  ok(B.msgs.some(m => m.t === 'error' && m.code === 'NO_ROOM') && A.room?.players.length === 1,
+    'A longer room number is rejected instead of joining its four-digit prefix');
 
   // 3. B 按房号加入
   B.send({ t: 'join', code, charId: 'girl' });
   await sleep(250);
   ok(B.room?.players.length === 2, 'B 加入房间', `${B.room?.players.length} 人`);
   ok(A.room?.players.length === 2, 'A 收到成员更新');
+  const guestErrors = B.msgs.filter(m => m.t === 'error').length;
+  B.send({ t: 'join', code, charId: 'girl' });
+  await sleep(130);
+  ok(B.msgs.filter(m => m.t === 'error').length === guestErrors && A.room?.players.length === 2,
+    'Repeating a successful room join does not duplicate the guest or show room full');
+  ok(A.room?.stageId === 'rail' && B.room?.stageId === 'rail', '加入时两端收到相同的初始地图');
+  B.send({ t: 'setStage', stageId: 'forge' });
+  await sleep(180);
+  ok(B.msgs.some((m) => m.t === 'error' && m.code === 'NOT_HOST') && A.room?.stageId === 'rail', '访客不能修改房主地图');
+  A.send({ t: 'setStage', stageId: 'forge' });
+  await sleep(180);
+  ok(A.room?.stageId === 'forge' && B.room?.stageId === 'forge', '房主切换地图后双方收到更新');
 
   // 4. 补人机到满员
   A.send({ t: 'addBot' });
@@ -101,7 +118,7 @@ async function main() {
   A.send({ t: 'setSize', maxPlayers: 2 });
   await sleep(400);
   ok(A.room?.maxPlayers === 2 && A.room?.players.length === 2, '房主切到 1v1 自动移除人机', `${A.room?.maxPlayers} 人 / ${A.room?.players.length} 槽`);
-  ok(A.room?.players.every((p) => !p.bot || p.id !== B.id), '两名真人都在房里');
+  ok([A.id, B.id].every((id) => A.room?.players.some((p) => !p.bot && p.id === id)), '两名真人都在房里');
   // 切回三人，继续后面的流程
   A.send({ t: 'setSize', maxPlayers: 3 });
   await sleep(300);
@@ -120,6 +137,7 @@ async function main() {
   await sleep(250);
   ok(B2.id === B.id, '断线重连后 id 保持', B2.id);
   ok(B2.room?.players.some((p) => p.id === B.id), '重连回到原房间', B2.room?.code);
+  ok(B2.room?.stageId === 'forge', '重连仍同步房主选择的地图');
 
   A.send({ t: 'ready', ready: true });
   await sleep(120);
@@ -127,6 +145,10 @@ async function main() {
   await sleep(400);
   ok(A.started?.players.length === 3, '开局快照包含 3 名玩家');
   ok(B2.started?.players.length === 3, 'B 收到 matchStart');
+  ok(A.started?.stageId === 'forge' && B2.started?.stageId === 'forge', '开局双方锁定同一个非默认地图');
+  A.send({ t: 'setStage', stageId: 'rail' });
+  await sleep(160);
+  ok(A.msgs.some((m) => m.t === 'error' && m.code === 'STAGE_LOCKED'), '对局中拒绝切换地图');
 
   // 6. 快照流
   A.snaps.length = 0;
@@ -144,6 +166,16 @@ async function main() {
   for (let i = 0; i < 60 && A.snaps.at(-1)?.phase !== 'fight'; i += 1) await sleep(120);
   ok(A.snaps.at(-1)?.phase === 'fight', '开场倒计时结束进入对战', A.snaps.at(-1)?.phase);
   const before = B2.me();
+  // Consecutive packets in one turn must not overwrite the first tap.
+  const beforeCast = A.snaps.length;
+  A.input({ s2: true, aimX: 1, aimZ: 1 });
+  const castSeq = A.seq;
+  A.input({});
+  await sleep(200);
+  const afterCast = A.snaps.slice(beforeCast);
+  const casts = afterCast.flatMap(s => s.events).filter(e => e.t === 'cast' && e.src === A.id && e.skill === 'duo_s2');
+  ok(casts.length === 1 && afterCast.some(s => s.players.some(p => p.id === A.id && p.actionSeq === castSeq && p.skill === 'duo_s2')),
+    'Short skill survives back-to-back neutral packet with its original sequence');
   for (let i = 0; i < 30; i += 1) {
     B2.input({ mx: 1, mz: 0 });
     await sleep(33);
@@ -176,12 +208,20 @@ async function main() {
   ok(typeof snap?.timeLeft === 'number' && snap.timeLeft > 0 && snap.timeLeft <= 90, '倒计时正常', `${snap?.timeLeft?.toFixed(1)}s`);
 
   // 10. 离开房间
-  B2.send({ t: 'leave' });
+  B2.close();
+  const B3 = new Client('Reconnecting player');
+  B3.token = B2.token;
+  await B3.connect();
+  for (let i = 0; i < 20 && (!B3.started || !B3.snaps.length); i++) await sleep(50);
+  ok(B3.id === B2.id && B3.started?.seed === B2.started?.seed && B3.started?.startAt === B2.started?.startAt
+    && B3.started?.stageId === B2.started?.stageId && B3.snaps.at(-1)?.phase === 'fight',
+    'An active reconnect keeps the original match identity and restores the running round');
+  B3.send({ t: 'leave' });
   await sleep(300);
   ok(A.room?.players.length === 2, 'B 离开后房间剩 2 人（含人机）', `${A.room?.players.length}`);
 
   A.close();
-  B2.close();
+  B3.close();
   await sleep(200);
 
   console.log(`\n${failures === 0 ? '全部通过 🎉' : failures + ' 项失败'}`);

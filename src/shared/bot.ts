@@ -1,8 +1,9 @@
-import { ARENA_OBSTACLES, ARENA_R, ULT_COST } from './constants.js';
+import { ULT_COST } from './constants.js';
 import { getChar } from './characters.js';
 import type { InputFrame } from './types.js';
 import type { MatchState } from './sim.js';
 import { nearestEnemy } from './sim.js';
+import { barrierContact, nearStageEdge, stageBarrierWaypoint } from './stages.js';
 
 /** 简易行为树 AI：接近 → 立回 → 出招 → 撤退，供人机与断线托管使用 */
 export class BotBrain {
@@ -47,7 +48,7 @@ export class BotBrain {
     if (this.dodgeCd > 0) this.dodgeCd -= 1;
     if (this.timer > 0) this.timer -= 1;
 
-    const foe = nearestEnemy(m, p, 20);
+    const foe = nearestEnemy(m, p, 40);
     if (!foe) return blank;
     const dx = foe.pos.x - p.pos.x;
     const dz = foe.pos.z - p.pos.z;
@@ -68,8 +69,8 @@ export class BotBrain {
     let mz = 0;
     let dash = false;
 
-    // 丝血或能量不足时，优先抢夺附近已刷新的补给能量球
-    const wantBoost = p.hp / p.maxHp < 0.72 || p.energy < 75;
+    // 血量或护盾吃紧时，优先抢夺附近的补给。
+    const wantBoost = p.hp / p.maxHp < 0.72 || p.shield < 58;
     let boostTarget: { x: number; z: number } | null = null;
     if (wantBoost && m.boosts) {
       let bestBd = 7.5;
@@ -103,25 +104,30 @@ export class BotBrain {
       mz = nz * 0.25 + nx * 0.8 * this.strafe;
     }
 
-    // 绕开场地实体障碍物
-    for (const ob of ARENA_OBSTACLES) {
-      const ox = p.pos.x - ob.x;
-      const oz = p.pos.z - ob.z;
-      const od = Math.hypot(ox, oz) || 1;
-      const safe = ob.r + ch.radius + 1.1;
-      if (od < safe) {
-        const push = (safe - od) / safe;
-        mx += (ox / od) * push * 1.4 - (oz / od) * push * 0.8 * this.strafe;
-        mz += (oz / od) * push * 1.4 + (ox / od) * push * 0.8 * this.strafe;
+    const target = boostTarget && d > 2.6 ? boostTarget : foe.pos;
+    if (this.mode !== 'retreat' && (boostTarget || d > reach * 0.86)) {
+      const via = stageBarrierWaypoint(m.stage, p.pos.x, p.pos.z, target.x, target.z, ch.radius);
+      if (via) {
+        const dx = via.x - p.pos.x;
+        const dz = via.z - p.pos.z;
+        const length = Math.hypot(dx, dz);
+        if (length > 0.14) { mx = dx / length; mz = dz / length; }
       }
+    }
+    for (const ob of m.stage.barriers) {
+      const close = barrierContact(p.pos.x, p.pos.z, ch.radius + 0.75, ob);
+      if (!close) continue;
+      const push = Math.min(0.8, Math.hypot(close.x - p.pos.x, close.z - p.pos.z));
+      mx += close.nx * push;
+      mz += close.nz * push;
     }
 
     // 别把自己送出擂台
-    const r = Math.hypot(p.pos.x, p.pos.z);
-    if (r > ARENA_R * 0.78) {
+    const edge = nearStageEdge(m.stage, p.pos.x, p.pos.z);
+    if (edge.clearance < 2.1 + ch.radius) {
       const pull = 1.25;
-      mx += (-p.pos.x / r) * pull;
-      mz += (-p.pos.z / r) * pull;
+      mx -= edge.nx * pull;
+      mz -= edge.nz * pull;
     }
     const ml = Math.hypot(mx, mz);
     if (ml > 1) {
@@ -129,7 +135,8 @@ export class BotBrain {
       mz /= ml;
     }
 
-    const input: InputFrame = { ...blank, mx, mz, dash };
+    const input: InputFrame = { ...blank, mx, mz, dash: dash && !p.sprintLock };
+    const canSkill = (i: number) => p.cd[i] <= 0 && p.stamina >= p.kit.skills[i].staminaCost;
 
     const foeAttacking = foe.act !== null && foe.action !== 'idle';
     if (foeAttacking && d < 2.9 && this.dodgeCd <= 0) {
@@ -149,8 +156,8 @@ export class BotBrain {
 
     // 对手正在格挡时，优先用破防技能或蓄力重击破盾
     if (foe.action === 'guard' && d < 3.2) {
-      const brkIdx = ch.skills.findIndex((s) => s.breaker);
-      if (brkIdx >= 0 && p.cd[brkIdx] <= 0) {
+      const brkIdx = p.kit.skills.findIndex((s) => s.breaker && (s.id !== 'duo_s1' || p.lead === 1));
+      if (brkIdx >= 0 && canSkill(brkIdx)) {
         if (brkIdx === 0) input.s1 = true;
         else if (brkIdx === 1) input.s2 = true;
         else input.s3 = true;
@@ -164,16 +171,19 @@ export class BotBrain {
       }
     }
 
-    if (p.energy >= ULT_COST && d < 4.4 && Math.random() < 0.5) {
+    if (p.energy >= ULT_COST && p.stamina >= p.kit.ult.staminaCost && d < 4.4 && Math.random() < 0.5) {
       input.ult = true;
       return input;
     }
 
-    if (d < 4.2 && this.skillCd <= 0 && Math.random() < 0.52 * this.difficulty) {
-      const ready = [0, 1, 2].filter((idx) => p.cd[idx] <= 0);
+    if (d < 9.5 && this.skillCd <= 0 && Math.random() < 0.42 * this.difficulty) {
+      const ready = [0, 1, 2].filter((idx) => {
+        const skill = p.kit.skills[idx];
+        return canSkill(idx) && d < (skill.aim ? skill.range * 0.92 : Math.min(3.0, skill.range + 0.55));
+      });
       if (ready.length > 0) {
         const pick = ready[Math.floor(Math.random() * ready.length)];
-        const s = ch.skills[pick];
+        const s = p.kit.skills[pick];
         if (pick === 0) input.s1 = true;
         else if (pick === 1) input.s2 = true;
         else input.s3 = true;

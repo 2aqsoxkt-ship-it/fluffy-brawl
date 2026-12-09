@@ -1,7 +1,7 @@
 {
   "name": "fluffy-brawl",
   "private": true,
-  "version": "1.0.0",
+  "version": "1.1.0",
   "type": "module",
   "description": "毛茸茸乱斗 Fluffy Brawl Mobile - 横屏 3D 联机动作格斗手游",
   "scripts": {
@@ -12,9 +12,12 @@
     "start": "node dist-server/server/index.js",
     "preview": "npm run start",
     "test:e2e": "node scripts/net-e2e.mjs",
+    "test:mobile": "node --experimental-vm-modules --disable-warning=ExperimentalWarning --test scripts/mobile-flow.test.mjs",
+    "test:stages": "npm run build:server && node --disable-warning=ExperimentalWarning --test scripts/stages.test.mjs",
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.server.json --noEmit"
   },
   "dependencies": {
+    "qrcode-generator": "2.0.4",
     "three": "^0.187.0",
     "ws": "^8.23.1"
   },

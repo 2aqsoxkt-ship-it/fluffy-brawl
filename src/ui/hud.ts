@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import type { PlayerBrief, Snapshot } from '../shared/types.js';
 import { getChar } from '../shared/characters.js';
+import { STAMINA_MAX, ULT_COST } from '../shared/constants.js';
 
 interface Card {
   id: string;
@@ -8,6 +9,13 @@ interface Card {
   hp: HTMLDivElement;
   ghost: HTMLDivElement;
   energy: HTMLDivElement | null;
+  energyMeter: HTMLDivElement | null;
+  energyText: HTMLSpanElement | null;
+  energyPercent: number;
+  staminaMeter: HTMLDivElement | null;
+  staminaFill: HTMLDivElement | null;
+  staminaText: HTMLSpanElement | null;
+  staminaDisplay: string;
   shield: HTMLDivElement | null;
   nameEl: HTMLSpanElement;
   livesEl: HTMLSpanElement;
@@ -25,10 +33,7 @@ interface FloatItem {
 
 export interface HudMenuCallbacks {
   onExit: () => void;
-  getSound: () => boolean;
-  getHaptics: () => boolean;
-  onToggleSound: () => void;
-  onToggleHaptics: () => void;
+  onSettings: (trigger: HTMLElement) => void;
 }
 
 export class Hud {
@@ -39,6 +44,7 @@ export class Hud {
   private rightWrap: HTMLDivElement;
   private timerEl: HTMLSpanElement;
   private timerBox: HTMLDivElement;
+  private roundLabel: HTMLDivElement;
   private cards = new Map<string, Card>();
   private localId = '';
   private floats: FloatItem[] = [];
@@ -68,10 +74,10 @@ export class Hud {
         <div class="center-col">
           <div class="timer">
             <div class="timer-ring"><span class="tval">90</span></div>
-            <div class="round-label">ROOFTOP · 2 LIVES</div>
+            <div class="round-label">对局</div>
           </div>
           <div class="hud-actions">
-            <button class="hbtn" data-a="settings" title="设置">⚙ 设置</button>
+            <button type="button" class="hbtn" data-a="settings" aria-haspopup="dialog">⚙ 设置</button>
             <button class="hbtn danger" data-a="exit" title="退出对局">✕ 退出</button>
           </div>
         </div>
@@ -96,6 +102,7 @@ export class Hud {
     this.rightWrap = this.root.querySelector('.side.right')!;
     this.timerEl = this.root.querySelector('.tval')!;
     this.timerBox = this.root.querySelector('.timer') as HTMLDivElement;
+    this.roundLabel = this.root.querySelector('.round-label') as HTMLDivElement;
     this.comboEl = this.root.querySelector('.combo-pop')!;
     this.comboVal = this.root.querySelector('.cnum')!;
     this.bannerEl = this.root.querySelector('.banner')!;
@@ -107,49 +114,9 @@ export class Hud {
     this.modalEl = this.root.querySelector('.hud-modal')!;
     void this.top;
 
-    this.root.querySelector('[data-a="settings"]')?.addEventListener('click', () => this.openSettings());
+    const settings = this.root.querySelector<HTMLButtonElement>('[data-a="settings"]');
+    settings?.addEventListener('click', () => this.menuCb?.onSettings(settings));
     this.root.querySelector('[data-a="exit"]')?.addEventListener('click', () => this.openExitConfirm());
-  }
-
-  private openSettings() {
-    if (!this.menuCb) return;
-    const render = () => {
-      const sound = this.menuCb!.getSound();
-      const haptics = this.menuCb!.getHaptics();
-      this.modalEl.innerHTML = `
-        <div class="hud-card">
-          <h4>对局设置</h4>
-          <div class="hud-row">
-            <span>战斗音效</span>
-            <button class="hm-pill ${sound ? 'on' : ''}" data-m="sound">${sound ? '已开启' : '已关闭'}</button>
-          </div>
-          <div class="hud-row">
-            <span>受击震动</span>
-            <button class="hm-pill ${haptics ? 'on' : ''}" data-m="haptics">${haptics ? '已开启' : '已关闭'}</button>
-          </div>
-          <div class="hud-tip">左摇杆移动（推满冲刺） · 右键普攻/技能/闪避/大招<br/>键盘：WASD 移动 · J 普攻 · K/L 技能 · 空格 闪避 · U 大招 · E 换位</div>
-          <div class="hud-btns">
-            <button class="hm-btn danger" data-m="exit">退出本局</button>
-            <button class="hm-btn primary" data-m="close">继续战斗</button>
-          </div>
-        </div>
-      `;
-      this.modalEl.classList.remove('hidden');
-      this.modalEl.querySelector('[data-m="sound"]')?.addEventListener('click', () => {
-        this.menuCb?.onToggleSound();
-        render();
-      });
-      this.modalEl.querySelector('[data-m="haptics"]')?.addEventListener('click', () => {
-        this.menuCb?.onToggleHaptics();
-        render();
-      });
-      this.modalEl.querySelector('[data-m="close"]')?.addEventListener('click', () => this.closeModal());
-      this.modalEl.querySelector('[data-m="exit"]')?.addEventListener('click', () => {
-        this.closeModal();
-        this.menuCb?.onExit();
-      });
-    };
-    render();
   }
 
   private openExitConfirm() {
@@ -192,7 +159,10 @@ export class Hud {
       el.innerHTML = `
         <div class="pname"><i class="ch-dot"></i><span class="nm">${escapeHtml(p.name.replace(/·AI$/, ''))}</span><span class="lives"></span></div>
         <div class="hpbar"><div class="ghost"></div><div class="fill"></div><div class="ticks"></div></div>
-        <div class="energy ${local ? '' : 'hide'}"><div class="efill"></div></div>
+        ${local ? `<div class="meter-line"><div class="energy" role="progressbar" aria-label="大招充能" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+          <div class="efill" style="transform:scaleX(0)"></div></div><span class="energy-text" aria-hidden="true">大招 0%</span></div>` : ''}
+        ${local ? `<div class="meter-line stamina-line" hidden><div class="stamina-meter" role="progressbar" aria-label="冲刺体力" aria-valuemin="0" aria-valuemax="100" aria-valuenow="100">
+          <div class="stamina-fill"></div></div><span class="stamina-text" aria-hidden="true">体力 100%</span></div>` : ''}
         <div class="shield ${local ? '' : 'hide'}"><div class="sfill"></div></div>
       `;
       (local ? this.leftWrap : this.rightWrap).appendChild(el);
@@ -201,7 +171,14 @@ export class Hud {
         el,
         hp: el.querySelector('.fill') as HTMLDivElement,
         ghost: el.querySelector('.ghost') as HTMLDivElement,
-        energy: el.querySelector('.efill') as HTMLDivElement | null,
+        energy: el.querySelector('.efill'),
+        energyMeter: el.querySelector('.energy'),
+        energyText: el.querySelector('.energy-text'),
+        energyPercent: -1,
+        staminaMeter: el.querySelector('.stamina-meter'),
+        staminaFill: el.querySelector('.stamina-fill'),
+        staminaText: el.querySelector('.stamina-text'),
+        staminaDisplay: '',
         shield: el.querySelector('.sfill') as HTMLDivElement | null,
         nameEl: el.querySelector('.nm') as HTMLSpanElement,
         livesEl: el.querySelector('.lives') as HTMLSpanElement,
@@ -220,24 +197,53 @@ export class Hud {
     for (const p of snap.players) {
       const card = this.cards.get(p.id);
       if (!card) continue;
-      const max = this.maxHp.get(p.id) || p.maxHp || 100;
+      const max = p.maxHp || this.maxHp.get(p.id) || 100;
       const hp = Math.max(0, p.hp / max);
       card.hpVal = hp;
       card.hp.style.transform = `scaleX(${hp})`;
       card.ghostVal += (hp - card.ghostVal) * 0.08;
       card.ghost.style.transform = `scaleX(${Math.max(hp, card.ghostVal)})`;
-      const lives = '●'.repeat(Math.max(0, p.lives)) + '○'.repeat(Math.max(0, 2 - p.lives));
+      const stocks = p.maxLives ?? snap.rules?.lives ?? 2;
+      const lives = '●'.repeat(Math.max(0, p.lives)) + '○'.repeat(Math.max(0, stocks - p.lives));
       if (card.livesEl.textContent !== lives) card.livesEl.textContent = lives;
       if (p.id === localId) {
-        if (card.energy) card.energy.style.transform = `scaleX(${p.energy / 100})`;
+        const fill = Math.max(0, Math.min(1, p.energy / ULT_COST));
+        if (card.energy) card.energy.style.transform = `scaleX(${fill})`;
+        const percent = Math.floor(fill * 100);
+        if (card.energyPercent !== percent) {
+          card.energyPercent = percent;
+          card.energyMeter?.setAttribute('aria-valuenow', String(percent));
+          if (card.energyText) card.energyText.textContent = percent === 100 ? '大招就绪' : `大招 ${percent}%`;
+        }
+        const staminaRow = card.staminaMeter?.parentElement;
+        const stamina = p.stamina;
+        if (staminaRow && stamina !== undefined && Number.isFinite(stamina)) {
+          if (staminaRow.hidden) staminaRow.hidden = false;
+          const amount = Math.max(0, Math.min(1, stamina / STAMINA_MAX));
+          const remaining = Math.floor(amount * 100);
+          const locked = p.sprintLocked === true;
+          if (card.staminaFill) card.staminaFill.style.transform = `scaleX(${amount})`;
+          const display = locked ? '松开冲刺' : `体力 ${remaining}%`;
+          const info = `${remaining}|${locked}`;
+          if (card.staminaDisplay !== info) {
+            card.staminaDisplay = info;
+            card.staminaText!.textContent = display;
+            staminaRow.classList.toggle('exhausted', locked);
+            card.staminaMeter?.setAttribute('aria-valuenow', String(remaining));
+            card.staminaMeter?.setAttribute('aria-valuetext', locked ? `${remaining}%，松开冲刺恢复` : `${remaining}%`);
+          }
+        }
         if (card.shield) card.shield.style.transform = `scaleX(${Math.max(0, Math.min(1, p.shield / 100))})`;
       }
       card.el.classList.toggle('dead', !p.alive);
       card.el.classList.toggle('low', hp < 0.3 && p.alive);
-      card.el.classList.toggle('ult-ready', p.energy >= 100);
+      card.el.classList.toggle('ult-ready', p.energy >= ULT_COST);
     }
     const t = Math.ceil(snap.timeLeft);
     this.timerEl.textContent = String(t);
+    const rule = snap.rules;
+    const label = rule ? `${rule.lives} 命 · ${rule.durationSec} 秒` : '2 命 · 90 秒';
+    if (this.roundLabel.textContent !== label) this.roundLabel.textContent = label;
     this.timerBox.classList.toggle('urgent', t <= 10 && snap.phase === 'fight');
   }
 

@@ -6,15 +6,23 @@ import type {
   RoomStateMsg,
   Snapshot,
 } from './types.js';
+import type { StageId } from './stages.js';
+import type { MatchRules } from './rules.js';
+import type { SkillLoadout } from './loadouts.js';
+import type { SkillUpgradeSlot } from './upgrades.js';
 
 export type ClientMsg =
   | { t: 'hello'; token: string | null; name: string }
-  | { t: 'quick'; maxPlayers: 2 | 3; charId: CharId }
-  | { t: 'create'; maxPlayers: 2 | 3; charId: CharId }
-  | { t: 'join'; code: string; charId: CharId }
+  | { t: 'quick'; maxPlayers: 2 | 3; charId: CharId; loadout?: SkillLoadout }
+  | { t: 'create'; maxPlayers: 2 | 3; charId: CharId; stageId?: StageId; rules?: MatchRules; loadout?: SkillLoadout }
+  | { t: 'join'; code: string; charId: CharId; loadout?: SkillLoadout }
   | { t: 'leave' }
-  | { t: 'pick'; charId: CharId }
+  | { t: 'pick'; charId: CharId; loadout?: SkillLoadout }
+  | { t: 'setLoadout'; loadout: SkillLoadout }
+  | { t: 'upgradeSkill'; slot: SkillUpgradeSlot }
   | { t: 'setSize'; maxPlayers: 2 | 3 }
+  | { t: 'setStage'; stageId: StageId }
+  | { t: 'setRules'; rules: MatchRules }
   | { t: 'ready'; ready: boolean }
   | { t: 'addBot' }
   | { t: 'start' }
@@ -60,11 +68,15 @@ export interface SessionLike {
   id: string | null;
   name: string;
   sendInput(frame: InputFrame): void;
-  quickMatch(n: 2 | 3, charId: CharId): void;
-  createRoom(n: 2 | 3, charId: CharId): void;
-  joinRoom(code: string, charId: CharId): void;
-  pickChar(charId: CharId): void;
+  quickMatch(n: 2 | 3, charId: CharId, stageId?: StageId, loadout?: SkillLoadout): void;
+  createRoom(n: 2 | 3, charId: CharId, stageId?: StageId, rules?: MatchRules, loadout?: SkillLoadout): void;
+  joinRoom(code: string, charId: CharId, loadout?: SkillLoadout): void;
+  pickChar(charId: CharId, loadout?: SkillLoadout): void;
+  setLoadout(loadout: SkillLoadout): void;
+  upgradeSkill(slot: SkillUpgradeSlot): void;
   setSize(n: 2 | 3): void;
+  setStage(stageId: StageId): void;
+  setRules(rules: MatchRules): void;
   ready(ready: boolean): void;
   addBot(): void;
   startMatch(): void;

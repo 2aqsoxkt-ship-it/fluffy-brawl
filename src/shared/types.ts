@@ -1,3 +1,8 @@
+import type { StageId } from './stages.js';
+import type { MatchRules } from './rules.js';
+import type { SkillLoadout } from './loadouts.js';
+import type { SkillUpgradeSlot } from './upgrades.js';
+
 export type CharId = 'duo' | 'office' | 'girl';
 
 export interface Vec3 {
@@ -47,6 +52,7 @@ export interface SkillDef {
   name: string;
   icon: string;
   cd: number;
+  staminaCost: number;
   kind: SkillKind;
   windup: number;
   active: number;
@@ -87,6 +93,7 @@ export interface ComboRoute {
 }
 
 export interface UltDef {
+  staminaCost: number;
   id: string;
   name: string;
   dur: number;
@@ -126,6 +133,9 @@ export interface InputFrame {
   seq: number;
   mx: number;
   mz: number;
+  /** Direction at the instant the button was committed, independent of held movement. */
+  actionMx?: number;
+  actionMz?: number;
   dash: boolean;
   attack: boolean;
   s1: boolean;
@@ -157,10 +167,26 @@ export interface PlayerSnapshot {
   hp: number;
   maxHp: number;
   lives: number;
+  maxLives?: number;
   energy: number;
   action: ActionKind;
   actT: number;
   actDur: number;
+  /** Input command that started this action; absent on older servers. */
+  actionSeq?: number;
+  nextCombo?: number;
+  /** 青岚的风刃回旋命中后，当前可接一次空中普攻。 */
+  airChaseReady?: boolean;
+  /** Authoritative sprint meter, 0–100. Optional for older rooms. */
+  stamina?: number;
+  sprintLocked?: boolean;
+  loadout?: SkillLoadout;
+  skillCosts?: [number, number, number];
+  ultStaminaCost?: number;
+  upgradeTokens?: number;
+  skillLevels?: [1 | 2, 1 | 2, 1 | 2, 1 | 2];
+  canDodgeCancel?: boolean;
+  braced?: boolean;
   hitstun: number;
   invuln: number;
   slow: number;
@@ -196,6 +222,9 @@ export interface ProjectileSnapshot {
   t: number;
   dur: number;
   owner: string;
+  landingX?: number;
+  landingZ?: number;
+  impactRadius?: number;
 }
 
 export interface ZoneSnapshot {
@@ -225,7 +254,7 @@ export type SimEvent =
       kbz: number;
       skill: string;
     }
-  | { id: number; t: 'cast'; src: string; skill: string; aimX: number; aimZ: number }
+  | { id: number; t: 'cast'; src: string; skill: string; aimX: number; aimZ: number; warningSec?: number; warningRadius?: number }
   | { id: number; t: 'dodge'; src: string; perfect: boolean }
   | { id: number; t: 'ult'; src: string }
   | { id: number; t: 'ko'; src: string; by: string; ringout: boolean }
@@ -239,6 +268,8 @@ export type SimEvent =
   | { id: number; t: 'guardbreak'; src: string; dst: string; x: number; y: number; z: number }
   | { id: number; t: 'link'; src: string; skill: string }
   | { id: number; t: 'counter'; src: string }
+  | { id: number; t: 'upgradeChip'; src: string; x: number; y: number; z: number }
+  | { id: number; t: 'upgrade'; src: string; slot: SkillUpgradeSlot; level: 2 }
   | { id: number; t: 'pad'; src: string; x: number; z: number }
   | { id: number; t: 'boost'; src: string; x: number; z: number };
 
@@ -258,15 +289,18 @@ export interface Snapshot {
   projs: ProjectileSnapshot[];
   zones: ZoneSnapshot[];
   boosts?: BoostSnapshot[];
+  upgradePickups?: Array<{ id: string; x: number; y: number; z: number; active: boolean }>;
   events: SimEvent[];
   winner: string | null;
   arenaR: number;
+  rules?: MatchRules;
 }
 
 export interface PlayerBrief {
   id: string;
   name: string;
   charId: CharId | null;
+  loadout?: SkillLoadout;
   bot: boolean;
   ready: boolean;
   online: boolean;
@@ -276,7 +310,9 @@ export type RoomPhase = 'waiting' | 'select' | 'countdown' | 'playing' | 'result
 
 export interface RoomStateMsg {
   code: string;
+  stageId: StageId;
   maxPlayers: number;
+  rules?: MatchRules;
   phase: RoomPhase;
   hostId: string;
   players: PlayerBrief[];
@@ -286,6 +322,8 @@ export interface RoomStateMsg {
 
 export interface MatchStartMsg {
   seed: number;
+  stageId: StageId;
+  rules?: MatchRules;
   startAt: number;
   players: PlayerBrief[];
   arenaR: number;

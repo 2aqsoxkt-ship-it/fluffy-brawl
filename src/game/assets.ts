@@ -63,7 +63,6 @@ export class Assets {
   total = 4;
 
   async loadAll(onProgress?: (p: number) => void): Promise<void> {
-    const loader = new GLTFLoader();
     const base = import.meta.env.BASE_URL || '/';
     const keys = Object.keys(FILES) as ModelKey[];
     const prog = new Map<ModelKey, number>(keys.map((k) => [k, 0]));
@@ -75,11 +74,15 @@ export class Assets {
 
     const loadOne = (key: ModelKey, attempt = 0): Promise<void> =>
       new Promise<void>((resolve) => {
+        // 每次尝试单独取消，避免一个模型超时影响其他模型。
+        const manager = new THREE.LoadingManager();
+        const loader = new GLTFLoader(manager);
         let settled = false;
         const finish = (ok: boolean) => {
           if (settled) return;
           settled = true;
           clearTimeout(timer);
+          if (!ok) manager.abort();
           if (!ok && attempt < 2) {
             loadOne(key, attempt + 1).then(resolve);
             return;
@@ -94,6 +97,7 @@ export class Assets {
         loader.load(
           `${base}assets/models/${FILES[key]}${suffix}`,
           (gltf) => {
+            if (settled) return;
             try {
               const raw = gltf.scene;
               // Tripo 导出的模型默认朝向 +X，统一旋转 -90° 转为游戏标准的 +Z 朝前
@@ -128,10 +132,11 @@ export class Assets {
             }
           },
           (ev) => {
-            if (ev.total > 0) {
-              prog.set(key, Math.min(0.95, ev.loaded / ev.total));
-              report();
-            }
+            if (settled || ev.total <= 0) return;
+            const next = Math.min(0.95, ev.loaded / ev.total);
+            if (next <= (prog.get(key) ?? 0)) return;
+            prog.set(key, next);
+            report();
           },
           () => finish(false),
         );
@@ -150,7 +155,10 @@ export class Assets {
     const group = new THREE.Group();
     if (!info) {
       const geo = new THREE.CapsuleGeometry(0.28, 0.5, 4, 10);
-      const mesh = new THREE.Mesh(geo, new THREE.MeshToonMaterial({ color: opts.color ?? 0xffd166, gradientMap: toonGradient() }));
+      const mat = new THREE.MeshToonMaterial({ color: opts.color ?? 0xffd166, gradientMap: toonGradient() });
+      const mesh = new THREE.Mesh(geo, mat);
+      group.userData.materials = [mat];
+      group.userData.ownedGeometries = [geo];
       mesh.castShadow = true;
       group.add(mesh);
       return group;
@@ -202,8 +210,10 @@ export class Assets {
         toReplace.push({ parent: mesh.parent, oldMesh: mesh, mat });
       }
     });
+    const ownedGeometries: THREE.BufferGeometry[] = [];
     for (const item of toReplace) {
       const { skinned, bones } = buildAutoRig(item.oldMesh, RIG_KIND[key], item.mat);
+      if (skinned.geometry !== item.oldMesh.geometry) ownedGeometries.push(skinned.geometry);
       skinned.position.copy(item.oldMesh.position);
       skinned.rotation.copy(item.oldMesh.rotation);
       skinned.scale.copy(item.oldMesh.scale);
@@ -214,11 +224,24 @@ export class Assets {
     group.add(clone);
     group.userData.materials = mats;
     group.userData.rigs = rigs;
+    group.userData.ownedGeometries = ownedGeometries;
     return group;
   }
 }
 
 export const assets = new Assets();
+
+export function disposeModelInstance(group: THREE.Group) {
+  group.removeFromParent();
+  const skeletons = new Set<THREE.Skeleton>();
+  group.traverse(node => {
+    const mesh = node as THREE.SkinnedMesh;
+    if (mesh.isSkinnedMesh) skeletons.add(mesh.skeleton);
+  });
+  for (const skeleton of skeletons) skeleton.dispose();
+  for (const material of (group.userData.materials as THREE.Material[] | undefined) ?? []) material.dispose();
+  for (const geometry of (group.userData.ownedGeometries as THREE.BufferGeometry[] | undefined) ?? []) geometry.dispose();
+}
 
 export function setMaterialFlash(materials: THREE.Material[], amount: number) {
   for (const m of materials) {

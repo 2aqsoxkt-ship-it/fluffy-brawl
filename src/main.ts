@@ -1,8 +1,10 @@
 import * as THREE from 'three';
 import './style/base.css';
 import './style/screens.css';
+import './style/room-invite.css';
 import './style/hud.css';
 import './style/controls.css';
+import './style/settings.css';
 
 import { assets } from './game/assets.js';
 import { Showcase } from './game/showcase.js';
@@ -10,32 +12,67 @@ import { Battle } from './game/battle.js';
 import { Sfx } from './game/sfx.js';
 import { TouchInput } from './game/input.js';
 import { Screens } from './ui/screens.js';
+import { SettingsPanel } from './ui/settings.js';
+import { defaultGamePreferences, readGamePreferences, renderPreferences, saveGamePreferences } from './game/preferences.js';
+import type { GamePreferences } from './game/preferences.js';
 import { LocalSession, NetSession } from './net/session.js';
+import type { PracticeBotMode } from './net/session.js';
+import { codeInInvite, inviteScope, roomInviteUrl } from './net/invite.js';
 import type { SessionLike } from './shared/protocol.js';
 import type { CharId, MatchStartMsg, PlayerBrief, RoomStateMsg, Snapshot } from './shared/types.js';
 import { getChar } from './shared/characters.js';
+import { DEFAULT_MATCH_RULES, normalizeMatchRules } from './shared/rules.js';
+import type { MatchRules } from './shared/rules.js';
+import { normalizeSkillLoadout } from './shared/loadouts.js';
+import type { SkillLoadout } from './shared/loadouts.js';
+import { getStage, isStageId } from './shared/stages.js';
+import type { StageId } from './shared/stages.js';
 
 type Mode = 'quick' | 'brawl' | 'friend' | 'solo' | 'join';
 
 const $ = <T extends HTMLElement>(sel: string) => document.querySelector(sel) as T;
+const MATCH_RULES_KEY = 'fb_match_rules_v1';
+const LOADOUTS_KEY = 'fb_skill_loadouts_v1';
+function readLoadoutPreference(): Record<CharId, SkillLoadout> {
+  let raw: Partial<Record<CharId, unknown>> = {};
+  try { raw = JSON.parse(localStorage.getItem(LOADOUTS_KEY) ?? '{}') ?? {}; } catch { /* 载入默认配招 */ }
+  return {
+    duo: normalizeSkillLoadout(raw.duo, 'duo'),
+    office: normalizeSkillLoadout(raw.office, 'office'),
+    girl: normalizeSkillLoadout(raw.girl, 'girl'),
+  };
+}
+function readMatchRulePreference(): MatchRules {
+  try { return normalizeMatchRules(JSON.parse(localStorage.getItem(MATCH_RULES_KEY) ?? 'null')); } catch {
+    return normalizeMatchRules(DEFAULT_MATCH_RULES);
+  }
+}
 
 class App {
   private renderer: THREE.WebGLRenderer;
   private showcase = new Showcase();
   private screens: Screens;
+  private settings: SettingsPanel;
+  private preferences = readGamePreferences();
+  private settingsInput: { input: TouchInput; enabled: boolean } | null = null;
   private sfx = new Sfx();
   private net: NetSession;
   private local: LocalSession | null = null;
   private battle: Battle | null = null;
+  private battleStart: MatchStartMsg | null = null;
   private input: TouchInput | null = null;
   private session: SessionLike | null = null;
   private mode: Mode = 'quick';
   private maxPlayers: 2 | 3 = 2;
+  private customRules = readMatchRulePreference();
+  private skillLoadout = readLoadoutPreference();
   private charId: CharId = 'duo';
+  private stageId: StageId = getStage(localStorage.getItem('fb_stage')).id;
+  private practiceBotMode: PracticeBotMode = localStorage.getItem('fb_practice_bot') === 'stationary' ? 'stationary' : 'active';
   private joinCode = '';
+  private invalidInvite = false;
+  private roomRequest: { kind: 'join' | 'create'; code?: string; timer: number } | null = null;
   private room: RoomStateMsg | null = null;
-  private sound = localStorage.getItem('fb_sound') !== '0';
-  private haptics = localStorage.getItem('fb_haptics') !== '0';
   private last = performance.now();
   private booted = false;
   private netId: string | null = null;
@@ -51,17 +88,20 @@ class App {
       alpha: false,
       stencil: false,
     });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, isMobile ? 1.25 : 1.75));
-    this.renderer.setSize(window.innerWidth, window.innerHeight, false);
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.06;
-    // 移动端关闭实时阴影贴图（角色脚下已有接触阴影 blob），省去每帧双倍骨骼渲染开销，帧率大幅提升
-    this.renderer.shadowMap.enabled = !isMobile;
     this.renderer.shadowMap.type = THREE.PCFShadowMap;
 
     this.screens = new Screens($('#screens'), $('#toast'));
-    this.sfx.enabled = this.sound;
+    $('#hud-root').dataset.healthBars = this.preferences.healthBars;
+    this.settings = new SettingsPanel($('#app'), {
+      get: () => this.preferences,
+      update: (value) => this.updatePreferences(value),
+      reset: () => this.updatePreferences(defaultGamePreferences()),
+      onClose: () => this.restoreSettingsControls(),
+    });
+    this.sfx.enabled = this.preferences.sound;
 
     const wsProto = location.protocol === 'https:' ? 'wss:' : 'ws:';
     const wsUrl = (import.meta.env.VITE_WS_URL as string | undefined) || `${wsProto}//${location.host}/ws`;
@@ -69,8 +109,10 @@ class App {
     this.bindNet();
 
     const q = new URLSearchParams(location.search);
-    const roomParam = q.get('room');
-    if (roomParam) this.joinCode = roomParam.replace(/\D/g, '').slice(0, 4);
+    const requestedStage = q.get('stage');
+    if (isStageId(requestedStage)) this.stageId = requestedStage;
+    this.joinCode = codeInInvite(q) ?? '';
+    this.invalidInvite = q.has('room') && !this.joinCode;
     const auto = q.get('auto');
     const charParam = q.get('char') as CharId | null;
     if (charParam && ['duo', 'office', 'girl'].includes(charParam)) this.charId = charParam;
@@ -90,43 +132,33 @@ class App {
     }
     this.onResize();
     requestAnimationFrame((t) => this.frame(t));
-    this.boot().then(() => {
-      if (auto === 'battle') {
-        this.mode = 'solo';
-        this.playLocal();
-      } else if (auto === 'select') {
-        this.openSelect('quick');
-      } else if (auto === 'demo') {
-        this.openSelect('quick');
-      }
-    });
+    this.boot();
+    if (auto === 'battle') {
+      this.mode = 'solo';
+      this.playLocal();
+    } else if (auto === 'select' || auto === 'demo') {
+      this.openSelect('quick');
+    }
   }
 
-  private async boot() {
-    const bar = document.querySelector('.boot-bar i') as HTMLElement;
-    const tip = $('#boot-tip');
-    try {
-      await assets.loadAll((p) => {
-        bar.style.width = `${Math.max(6, Math.round(p * 100))}%`;
-        if (p > 0.35 && p < 0.85) tip.textContent = '给毛球们擦亮霓虹灯牌…';
-        if (p >= 0.85) tip.textContent = '布置天台擂台…';
-      });
-      bar.style.width = '100%';
-      this.showcase.rebuild();
-      await new Promise((r) => setTimeout(r, 180));
-    } catch (err) {
-      console.error('[boot] error:', err);
-      this.screens.toast('部分资源加载异常，已进入大厅');
-    } finally {
-      $('#boot').classList.add('done');
-      this.booted = true;
-      setTimeout(() => ($('#boot') as HTMLElement).style.display = 'none', 500);
-      this.showLobby();
-      if (this.joinCode) {
-        this.screens.toast(`房间 ${this.joinCode} · 选个角色加入`);
-        this.openSelect('join');
-      }
+  private boot() {
+    this.showLobby();
+    if (this.joinCode) {
+      this.screens.toast('房间 ' + this.joinCode + ' · 选个角色加入');
+      this.openSelect('join');
+    } else if (this.invalidInvite) {
+      this.screens.toast('邀请链接里的房号无效，请粘贴新的邀请或输入房号');
     }
+    $('#boot').classList.add('done');
+    this.booted = true;
+    window.setTimeout(() => { $('#boot').style.display = 'none'; }, 500);
+    // 大厅与选角色不等待 GLB；收到模型后在下一帧换入骨骼模型。
+    void assets.loadAll().then(() => {
+      if (assets.models.size < assets.total) this.screens.toast('部分角色模型未加载，仍可游玩；刷新可重试');
+    }).catch(err => {
+      console.error('[models]', err);
+      this.screens.toast('角色模型未加载，仍可游玩；刷新可重试');
+    });
   }
 
   private bindNet() {
@@ -137,17 +169,30 @@ class App {
     });
     s.on('status', (st) => {
       this.screens.setStatus(st, this.net.latency);
+      if (st === 'offline' && this.roomRequest) {
+        this.clearRoomRequest();
+        this.screens.toast('连接已断开，请重连后重试');
+      }
       if (st === 'offline' && this.battle) this.screens.toast('连接中断，正在自动重连…');
     });
-    s.on('room', (room) => this.handleRoom(room));
-    s.on('matchStart', (start) => this.startBattle(start, s));
-    s.on('snap', ({ snap }) => this.battle?.onSnapshot(snap));
+    // A returning server connection must not take over an active offline round.
+    s.on('room', (room) => {
+      if (!(this.battle && this.session instanceof LocalSession)) this.handleRoom(room);
+    });
+    s.on('matchStart', (start) => {
+      if (!(this.battle && this.session instanceof LocalSession)) this.startBattle(start, s);
+    });
+    s.on('snap', ({ snap }) => {
+      if (this.session === s) this.battle?.onSnapshot(snap);
+    });
     s.on('matchEnd', ({ winner, players }) => {
-      if (!this.battle || this.resultShown) return;
+      const endedBattle = this.battle;
+      if (!endedBattle || this.session !== s || this.resultShown) return;
       // 兜底：若终局 snap 延迟或丢失，1.5s 后仍未弹出结算页则直接由 matchEnd 弹出
       window.setTimeout(() => {
-        if (!this.battle || this.resultShown) return;
+        if (this.battle !== endedBattle || this.session !== s || this.resultShown) return;
         this.resultShown = true;
+        this.closeSettingsForTransition();
         const selfId = this.session?.id ?? this.netId ?? 'local';
         this.input?.setEnabled(false);
         $('#hud-root').style.display = 'none';
@@ -161,7 +206,10 @@ class App {
         );
       }, 1600);
     });
-    s.on('error', (e) => this.screens.toast(e.msg));
+    s.on('error', (e) => {
+      this.clearRoomRequest();
+      this.screens.toast(e.msg);
+    });
     s.on('toast', (msg) => this.screens.toast(msg));
     s.on('pong', () => {
       if (this.battle) this.battle.hud.ping(this.net.latency);
@@ -174,7 +222,9 @@ class App {
 
   private bindLocal(s: LocalSession) {
     s.on('matchStart', (start) => this.startBattle(start, s));
-    s.on('snap', ({ snap }) => this.battle?.onSnapshot(snap));
+    s.on('snap', ({ snap }) => {
+      if (this.session === s) this.battle?.onSnapshot(snap);
+    });
     s.on('room', () => {});
     s.on('left', () => {});
   }
@@ -186,9 +236,8 @@ class App {
     $('#scrim')?.classList.remove('battle');
     this.screens.showLobby({
       name: this.net.name,
-      sound: this.sound,
-      haptics: this.haptics,
       status: this.net.status,
+      joinDraft: this.joinCode,
       onQuick: () => this.openSelect('quick'),
       onBrawl: () => this.openSelect('brawl'),
       onFriend: () => this.openSelect('friend'),
@@ -197,18 +246,53 @@ class App {
         this.joinCode = code;
         this.openSelect('join');
       },
-      onToggleSound: () => {
-        this.sound = !this.sound;
-        localStorage.setItem('fb_sound', this.sound ? '1' : '0');
-        this.sfx.enabled = this.sound;
-        this.screens.updateLobbyToggles(this.sound, this.haptics);
-      },
-      onToggleHaptics: () => {
-        this.haptics = !this.haptics;
-        localStorage.setItem('fb_haptics', this.haptics ? '1' : '0');
-        this.screens.updateLobbyToggles(this.sound, this.haptics);
-      },
+      onSettings: (trigger) => this.openSettings(trigger, false),
     });
+  }
+
+  private updatePreferences(patch: Partial<GamePreferences>): boolean {
+    const previous = this.preferences;
+    this.preferences = { ...previous, ...patch };
+    this.sfx.enabled = this.preferences.sound;
+    if (previous.haptics && !this.preferences.haptics) {
+      try { navigator.vibrate?.(0); } catch { /* 部分浏览器仅允许特定手势触发震动。 */ }
+    }
+    if (previous.renderMode !== this.preferences.renderMode) this.onResize();
+    if (previous.healthBars !== this.preferences.healthBars) $('#hud-root').dataset.healthBars = this.preferences.healthBars;
+    return saveGamePreferences(this.preferences);
+  }
+
+  private openSettings(trigger: HTMLElement, inMatch: boolean) {
+    const battle = inMatch ? this.battle : null;
+    if (this.settings.opened || (inMatch && (!battle || battle.hasEnded || this.resultShown))) return;
+    if (battle) {
+      this.settingsInput = { input: battle.input, enabled: battle.input.enabled };
+      battle.suspendInputForSettings();
+    }
+    this.settings.open(inMatch, trigger);
+  }
+
+  private restoreSettingsControls() {
+    const saved = this.settingsInput;
+    this.settingsInput = null;
+    if (saved && this.battle?.input === saved.input && !this.battle.hasEnded && !this.resultShown) {
+      saved.input.setEnabled(saved.enabled);
+    }
+  }
+
+  private closeSettingsForTransition() {
+    this.settingsInput = null;
+    this.settings.close(false);
+  }
+
+  private rememberRules(rules: MatchRules) {
+    this.customRules = normalizeMatchRules(rules);
+    try { localStorage.setItem(MATCH_RULES_KEY, JSON.stringify(this.customRules)); } catch { /* 访客模式仅本次生效 */ }
+  }
+
+  private rememberLoadout(char: CharId, loadout: SkillLoadout) {
+    this.skillLoadout[char] = normalizeSkillLoadout(loadout, char);
+    try { localStorage.setItem(LOADOUTS_KEY, JSON.stringify(this.skillLoadout)); } catch { /* 仅本次生效 */ }
   }
 
   private openSelect(mode: Mode) {
@@ -232,12 +316,25 @@ class App {
       sub,
       charId: this.charId,
       joinCode: mode === 'join' ? this.joinCode : undefined,
+      stageId: mode === 'solo' || mode === 'friend' ? this.stageId : undefined,
+      practiceBotMode: mode === 'solo' ? this.practiceBotMode : undefined,
+      onPracticeBotMode: (value) => {
+        this.practiceBotMode = value;
+        localStorage.setItem('fb_practice_bot', value);
+      },
+      onStage: (id) => {
+        this.stageId = id;
+        localStorage.setItem('fb_stage', id);
+      },
+      ...(mode === 'solo' || mode === 'friend' ? { rules: this.customRules, rulesScope: mode === 'solo' ? 'solo' : 'prepare', onRules: (rules: MatchRules) => this.rememberRules(rules) } : {}),
+      getLoadout: (id) => this.skillLoadout[id],
+      onLoadout: (id, loadout) => this.rememberLoadout(id, loadout),
       confirmLabel,
       onPick: (id) => {
         this.charId = id;
         this.showcase.setChar(id);
         this.screens.selectChar(id);
-        if (this.room) this.net.pickChar(id);
+        if (this.room) this.net.pickChar(id, this.skillLoadout[id]);
         this.sfx.ui();
       },
       onConfirm: () => this.confirmSelect(),
@@ -257,8 +354,7 @@ class App {
         this.screens.toast('还没连上房间服，试试单机练习');
         return;
       }
-      this.net.joinRoom(this.joinCode, this.charId);
-      this.screens.toast(`正在加入 ${this.joinCode}…`);
+      this.requestRoom('join', this.joinCode);
       return;
     }
     if (this.net.status !== 'online') {
@@ -271,41 +367,68 @@ class App {
       return;
     }
     if (this.mode === 'friend') {
-      this.net.createRoom(2, this.charId);
-      this.screens.toast('正在创建房间…');
+      this.requestRoom('create');
     } else if (this.mode === 'brawl') {
       this.maxPlayers = 3;
-      this.net.quickMatch(3, this.charId);
+      this.net.quickMatch(3, this.charId, undefined, this.skillLoadout[this.charId]);
       this.screens.toast('正在匹配三人乱斗…');
     } else {
       this.maxPlayers = 2;
-      this.net.quickMatch(2, this.charId);
+      this.net.quickMatch(2, this.charId, undefined, this.skillLoadout[this.charId]);
       this.screens.toast('正在匹配对手…');
     }
   }
 
+  private requestRoom(kind: 'join' | 'create', code?: string) {
+    if (this.roomRequest || this.room?.phase === 'select' || (kind === 'join' && !code)) return;
+    const timer = window.setTimeout(() => {
+      if (this.roomRequest?.timer !== timer) return;
+      this.clearRoomRequest();
+      this.screens.toast('房间还没响应，请重试');
+    }, 7000);
+    this.roomRequest = { kind, code, timer };
+    this.screens.setRoomRequestPending(kind === 'join' ? '正在加入…' : '正在开房…');
+    if (kind === 'join' && code) this.net.joinRoom(code, this.charId, this.skillLoadout[this.charId]);
+    else this.net.createRoom(2, this.charId, this.stageId, this.customRules, this.skillLoadout[this.charId]);
+  }
+
+  private clearRoomRequest() {
+    if (!this.roomRequest) return;
+    window.clearTimeout(this.roomRequest.timer);
+    this.roomRequest = null;
+    this.screens.setRoomRequestPending(null);
+  }
+
   private playLocal() {
     this.local?.dispose();
-    this.local = new LocalSession();
+    this.local = new LocalSession(this.mode === 'solo' ? this.practiceBotMode : 'active', this.mode === 'solo' ? this.customRules : undefined, this.skillLoadout[this.charId]);
     this.local.name = this.net.name;
     this.bindLocal(this.local);
     this.session = this.local;
     this.maxPlayers = this.mode === 'brawl' ? 3 : 2;
-    this.local.quickMatch(this.maxPlayers, this.charId);
+    this.local.quickMatch(this.maxPlayers, this.charId, this.stageId);
   }
 
   private handleRoom(room: RoomStateMsg) {
+    if (this.roomRequest && room.phase === 'select'
+        && (this.roomRequest.kind === 'create' || this.roomRequest.code === room.code)) this.clearRoomRequest();
     this.room = room;
     if (room.phase === 'select') {
-      if (!document.querySelector('.screen.select')) this.openSelect('friend');
+      if (this.battle) {
+        this.screens.hideResult();
+        this.disposeBattle();
+      }
+      if (!document.querySelector('.screen.select')) this.openSelect(this.mode === 'join' ? 'join' : 'friend');
+      this.room = room;
       this.screens.showRoom(room, {
-        onCopy: () => {
-          const url = this.inviteUrl(room.code);
-          navigator.clipboard?.writeText(url).then(
-            () => this.screens.toast('邀请链接已复制，发给好友就能开打'),
-            () => this.screens.toast(url),
-          );
-        },
+        inviteUrl: roomInviteUrl(location.href, room.code),
+        inviteScope: inviteScope(location.href),
+        rules: normalizeMatchRules(room.rules),
+        onRules: room.hostId === room.selfId ? (rules) => {
+          this.rememberRules(rules);
+          this.net.setRules(rules);
+        } : undefined,
+        onStage: (id) => this.net.setStage(id),
         onReady: () => {
           const me = room.players.find((p) => p.id === room.selfId);
           this.net.ready(!me?.ready);
@@ -321,8 +444,15 @@ class App {
           this.sfx.ui();
         },
         onPick: (c) => {
-          this.net.pickChar(c);
+          this.charId = c;
+          this.showcase.setChar(c);
+          this.screens.selectChar(c);
+          this.net.pickChar(c, this.skillLoadout[c]);
           this.sfx.ui();
+        },
+        onLoadout: (c, loadout) => {
+          this.rememberLoadout(c, loadout);
+          this.net.setLoadout(this.skillLoadout[c]);
         },
         onLeave: () => {
           this.net.leave();
@@ -336,24 +466,24 @@ class App {
     }
   }
 
-  private inviteUrl(code: string) {
-    const base = `${location.origin}${location.pathname}`.replace(/index\.html$/, '');
-    return `${base}?room=${code}`;
-  }
-
   private startBattle(start: MatchStartMsg, session: SessionLike) {
-    this.session = session;
-    this.resultShown = false;
-    $('#hud-root').style.display = '';
-    $('#controls-root').style.display = '';
-    if (this.battle) {
-      this.battle.onMatchStart(start);
+    const stage = getStage(start.stageId);
+    const localId = session.id ?? start.players.find((p) => !p.bot)?.id ?? 'local';
+    if (this.battle && this.session === session && this.battle.localId === localId && this.battle.stage.id === stage.id
+        && this.battleStart?.seed === start.seed && this.battleStart.startAt === start.startAt) {
+      this.battle.onMatchStart(start); // Resuming this round, not a new round on the same map.
       return;
     }
+    this.session = session;
+    this.resultShown = false;
+    this.closeSettingsForTransition();
+    $('#hud-root').style.display = '';
+    $('#controls-root').style.display = '';
+    if (this.battle) this.disposeBattle();
     this.screens.hideAll();
     this.screens.hideRoom();
     this.screens.hideResult();
-    const localId = session.id ?? start.players.find((p) => !p.bot)?.id ?? 'local';
+    this.battleStart = start;
     this.input = new TouchInput($('#controls-root'), () => this.sfx.unlock());
     this.input.setChar(this.charId);
     $('#scrim')?.classList.add('battle');
@@ -368,20 +498,12 @@ class App {
         onEnd: (winner, snap) => this.finishMatch(winner, snap),
         onToast: (msg) => this.screens.toast(msg),
         onExit: () => this.backToLobby(),
-        getSound: () => this.sound,
-        getHaptics: () => this.haptics,
-        onToggleSound: () => {
-          this.sound = !this.sound;
-          localStorage.setItem('fb_sound', this.sound ? '1' : '0');
-          this.sfx.enabled = this.sound;
-        },
-        onToggleHaptics: () => {
-          this.haptics = !this.haptics;
-          localStorage.setItem('fb_haptics', this.haptics ? '1' : '0');
-        },
-        haptics: this.haptics,
+        onSettings: (trigger) => this.openSettings(trigger, true),
+        getHaptics: () => this.preferences.haptics,
+        getCameraEffects: () => this.preferences.cameraEffects,
       },
       this.input,
+      stage,
     );
     const { w, h } = this.logicalSize();
     this.battle.resize(w, h);
@@ -391,6 +513,7 @@ class App {
   private finishMatch(winner: string | null, snap: Snapshot) {
     if (this.resultShown) return;
     this.resultShown = true;
+    this.closeSettingsForTransition();
     const selfId = this.session?.id ?? 'local';
     this.input?.setEnabled(false);
     // 结算时让画面干净：隐藏战斗 HUD 与触控按钮，只留 3D 场景做背景
@@ -405,7 +528,6 @@ class App {
       lives: p.lives,
       bot: p.bot,
     }));
-    this.sfx.enabled = this.sound;
     this.screens.showResult(
       { winner, players, selfId },
       {
@@ -417,18 +539,24 @@ class App {
 
   private rematch() {
     const mode = this.mode;
-    this.screens.hideResult();
-    this.disposeBattle();
-    if (mode === 'solo') {
-      this.local?.rematch();
+    const active = this.session;
+    if (active instanceof LocalSession) {
+      this.screens.hideResult();
+      this.disposeBattle();
+      active.rematch();
+      return;
+    }
+    if (this.net.status !== 'online') {
+      this.screens.toast('等连接恢复后再开一局');
       return;
     }
     if (mode === 'friend' || mode === 'join') {
       this.net.rematch();
-      this.openSelect(mode);
       return;
     }
-    this.net.quickMatch(this.maxPlayers, this.charId);
+    this.screens.hideResult();
+    this.disposeBattle();
+    this.net.quickMatch(this.maxPlayers, this.charId, undefined, this.skillLoadout[this.charId]);
     this.screens.toast('再来一局，正在匹配…');
   }
 
@@ -443,8 +571,10 @@ class App {
   }
 
   private disposeBattle() {
+    this.closeSettingsForTransition();
     this.battle?.dispose();
     this.battle = null;
+    this.battleStart = null;
     this.input?.destroy();
     this.input = null;
     this.screens.hideRoom();
@@ -470,7 +600,9 @@ class App {
     root.setProperty('--vw', `${w / 100}px`);
     root.setProperty('--vh', `${h / 100}px`);
     const isMobile = /Mobi|Android|iPhone|iPad/i.test(navigator.userAgent) || window.matchMedia('(pointer: coarse)').matches;
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, isMobile ? 1.25 : 1.75));
+    const render = renderPreferences(this.preferences.renderMode, isMobile, window.devicePixelRatio);
+    this.renderer.setPixelRatio(render.pixelRatio);
+    this.renderer.shadowMap.enabled = render.shadows;
     this.renderer.setSize(w, h, false);
     this.showcase.resize(w, h);
     this.battle?.resize(w, h);
@@ -480,14 +612,12 @@ class App {
     requestAnimationFrame((t) => this.frame(t));
     const dt = Math.min(0.05, Math.max(0, (now - this.last) / 1000));
     this.last = now;
-    if (document.hidden || !this.booted) {
-      this.renderer.render(this.showcase.scene, this.showcase.camera);
-      return;
-    }
+    if (document.hidden || !this.booted) return;
     if (this.battle) {
       this.battle.update(dt, now / 1000);
       this.renderer.render(this.battle.scene, this.battle.camera);
     } else {
+      this.showcase.refreshAssets();
       this.showcase.update(dt, now / 1000);
       this.renderer.render(this.showcase.scene, this.showcase.camera);
     }
@@ -509,12 +639,11 @@ try {
   window.addEventListener('unhandledrejection', (e) => {
     console.error(e.reason);
   });
-  if (document.querySelector('canvas')) {
-    const test = document.createElement('canvas').getContext('webgl2');
-    if (!test) fail('这台设备暂不支持 WebGL2，换用较新的手机浏览器试试～');
-  }
   void getChar;
 } catch (e) {
   console.error(e);
-  fail('启动失败：' + (e instanceof Error ? e.message : String(e)));
+  const reason = e instanceof Error ? e.message : String(e);
+  fail(reason.includes('WebGL')
+    ? '这台设备无法启动 3D 画面，请用支持 WebGL2 的较新浏览器打开。'
+    : '启动失败，请刷新重试。');
 }

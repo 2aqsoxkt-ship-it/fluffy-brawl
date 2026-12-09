@@ -53,6 +53,53 @@ export class Fx {
     this.items.length = 0;
   }
 
+  groundWarning(
+    x: number, z: number, radius: number, color: number,
+    floor: (x: number, z: number) => number, inside: (x: number, z: number) => boolean,
+  ) {
+    const group = new THREE.Group();
+    group.name = 'office-s3/landing-warning';
+    const make = (inner: number, outer: number, height: number, rows: number) => {
+      const geo = new THREE.RingGeometry(inner, outer, 40, rows);
+      const p = geo.attributes.position;
+      for (let i = 0; i < p.count; i += 1) {
+        const px = p.getX(i) + x, pz = p.getY(i) + z;
+        p.setXYZ(i, px, floor(px, pz) + height, pz);
+      }
+      const index = geo.index!;
+      const keep: number[] = [];
+      for (let i = 0; i < index.count; i += 3) {
+        const a = index.getX(i), b = index.getX(i + 1), c = index.getX(i + 2);
+        if (inside(p.getX(a), p.getZ(a)) && inside(p.getX(b), p.getZ(b)) && inside(p.getX(c), p.getZ(c))) {
+          keep.push(a, b, c);
+        }
+      }
+      geo.setIndex(keep);
+      const mat = new THREE.MeshBasicMaterial({ color, side: THREE.DoubleSide, transparent: true, depthWrite: false });
+      const mesh = new THREE.Mesh(geo, mat);
+      mesh.renderOrder = 3;
+      group.add(mesh);
+      return { geo, mat };
+    };
+    const fill = make(.015, radius, .035, 5);
+    const edge = make(radius - .105, radius, .055, 1);
+    this.group.add(group);
+    return {
+      update(progress: number) {
+        const k = Math.max(0, Math.min(1, progress));
+        fill.mat.opacity = .07 + k * .14;
+        edge.mat.opacity = .60 + k * .31;
+      },
+      dispose() {
+        group.removeFromParent();
+        fill.geo.dispose();
+        edge.geo.dispose();
+        fill.mat.dispose();
+        edge.mat.dispose();
+      },
+    };
+  }
+
   glow(pos: THREE.Vector3, color: number, size: number, dur = 0.25) {
     const s = glowSprite(color, size, 0.9);
     s.position.copy(pos);

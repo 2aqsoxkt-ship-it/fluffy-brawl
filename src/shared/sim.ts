@@ -1,8 +1,4 @@
 import {
-  ARENA_BOOSTS,
-  ARENA_OBSTACLES,
-  ARENA_PADS,
-  ARENA_R,
   BOOST_RESPAWN_SEC,
   COUNTDOWN,
   COUNTER_WINDOW_SEC,
@@ -12,16 +8,34 @@ import {
   GRAVITY,
   GUARD_BREAK_STUN,
   LINK_WINDOW_SEC,
-  LIVES,
-  MATCH_TIME,
   RESPAWN_DELAY,
   RESPAWN_INVULN,
   RINGOUT_KB,
   SHIELD_MAX,
   TICK_RATE,
   ULT_COST,
+  ULT_DAMAGE_GAIN,
+  ULT_ACTION_GAIN_CAP,
+  ULT_COUNTER_HIT_GAIN,
+  STAMINA_MAX,
+  STAMINA_SPRINT_PER_SEC,
+  STAMINA_MOVING_REGEN,
+  STAMINA_REST_REGEN,
+  STAMINA_REGEN_DELAY_SEC,
+  STAMINA_REARM,
 } from './constants.js';
 import { getChar } from './characters.js';
+import { DEFAULT_MATCH_RULES, normalizeMatchRules } from './rules.js';
+import type { MatchRules } from './rules.js';
+import { normalizeSkillLoadout, resolveLoadout } from './loadouts.js';
+import type { SkillLoadout } from './loadouts.js';
+import { SKILL_UPGRADE_SLOTS, stageUpgradeChipPositions, UPGRADE_CHIP_FIRST_SECONDS,
+  UPGRADE_CHIP_RESPAWN_SECONDS, canCollectUpgradeChip } from './upgrades.js';
+import type { SkillUpgradeSlot } from './upgrades.js';
+import { barrierContact, clampStageMove, DEFAULT_STAGE, getStage, groundHeight, stageEdgeContact, stageShotBlocked } from './stages.js';
+import type { StageDefinition, StageId } from './stages.js';
+import { ACTION_INPUTS, InputStream } from './input-stream.js';
+import type { ActionPress } from './input-stream.js';
 import type {
   ActionKind,
   AttackStep,
@@ -35,6 +49,13 @@ import type {
 } from './types.js';
 
 const sec = (s: number) => Math.max(1, Math.round(s * TICK_RATE));
+
+interface ChargeBudget {
+  remaining: number;
+  allowed: boolean;
+  level: 1 | 2;
+  connected: boolean;
+}
 
 export interface ActiveAction {
   kind: ActionKind;
@@ -62,6 +83,9 @@ export interface ActiveAction {
   breaker: boolean;
   armor: boolean;
   linked: boolean;
+  skill?: SkillDef;
+  delivery: 'melee' | 'projectile' | 'zone';
+  charge: ChargeBudget;
 }
 
 export interface Proj {
@@ -70,8 +94,11 @@ export interface Proj {
   owner: string;
   sx: number;
   sz: number;
+  sy: number;
   tx: number;
   tz: number;
+  ty: number;
+  lob: boolean;
   x: number;
   y: number;
   z: number;
@@ -81,6 +108,8 @@ export interface Proj {
   dmg: number;
   kb: number;
   hitstun: number;
+  skillId: string;
+  charge: ChargeBudget;
   done: boolean;
 }
 
@@ -90,10 +119,15 @@ export interface Zone {
   owner: string;
   x: number;
   z: number;
+  y: number;
   r: number;
   t: number;
   dur: number;
   dmg: number;
+  kb: number;
+  hitstun: number;
+  skillId: string;
+  charge: ChargeBudget;
   slow: number;
   hitIds: Set<string>;
 }
@@ -104,6 +138,13 @@ export interface SimPlayer {
   name: string;
   bot: boolean;
   lead: number;
+  loadout: SkillLoadout;
+  kit: ReturnType<typeof resolveLoadout>;
+  upgradeTokens: number;
+  skillLevels: [1 | 2, 1 | 2, 1 | 2, 1 | 2];
+  marked: { by: string; until: number } | null;
+  braceUntil: number;
+  slowImmunityUntil: number;
   pos: Vec3;
   velX: number;
   velZ: number;
@@ -128,6 +169,7 @@ export interface SimPlayer {
   guarding: boolean;
   stunT: number;
   linkT: number;
+  airFollow: { target: string; until: number } | null;
   counterT: number;
   comboIndex: number;
   comboWindow: number;
@@ -139,7 +181,6 @@ export interface SimPlayer {
   falling: boolean;
   respawnT: number;
   alive: boolean;
-  buf: { attack: number; charge: number; s1: number; s2: number; s3: number; dodge: number; ult: number; swap: number };
   perfectT: number;
   drifting: boolean;
   bouncedCd: number;
@@ -148,13 +189,17 @@ export interface SimPlayer {
   moveX: number;
   moveZ: number;
   dashing: boolean;
+  stamina: number;
+  sprintLock: boolean;
+  sprintReleased: boolean;
+  staminaDelay: number;
   spawnIndex: number;
   lastHitTick: number;
   lastHitBy: string;
   hitDir: { x: number; z: number };
   trailT: number;
-  input: InputFrame | null;
-  aim: { x: number; z: number } | null;
+  input: InputStream;
+  actionSeq: number | undefined;
   believeAction: ActionKind;
 }
 
@@ -175,35 +220,47 @@ export interface MatchState {
   projs: Proj[];
   zones: Zone[];
   boosts: BoostState[];
+  upgradePickups: Array<{ id: string; x: number; y: number; z: number; active: boolean }>;
+  nextUpgradeChip: number;
+  upgradeChipDelay: number;
+  pendingUpgrades: Array<{ playerId: string; slot: SkillUpgradeSlot }>;
   events: SimEvent[];
   eventSeq: number;
   nextId: number;
   winner: string | null;
   arenaR: number;
+  stage: StageDefinition;
+  rules: MatchRules;
   seed: number;
 }
 
-// 3 人局按 120° 均匀分布，否则三人全挤在 +x 半场，镜头质心偏到一侧、擂台会被推出画面
-const SPAWN_ANGLE = [Math.PI * 0.5, Math.PI * 1.1667, Math.PI * 1.8333];
-
-function mkPlayer(id: string, charId: CharId, name: string, bot: boolean, idx: number, total: number): SimPlayer {
+function mkPlayer(setup: MatchSetupPlayer, idx: number, total: number, stage: StageDefinition, rules: MatchRules): SimPlayer {
+  const { id, charId, name, bot = false } = setup;
   const ch = getChar(charId);
-  const angle = total === 3 ? SPAWN_ANGLE[idx] : idx === 0 ? Math.PI * 0.5 : Math.PI * 1.5;
-  const r = total === 3 ? ARENA_R * 0.48 : ARENA_R * 0.42;
+  const loadout = normalizeSkillLoadout(setup.loadout, charId);
+  const hp = Math.max(1, Math.round(ch.hp * rules.healthMultiplier));
+  const { x, z } = (total === 3 ? stage.spawns.trio : stage.spawns.duel)[idx];
   return {
     id,
     charId,
     name,
     bot,
     lead: 0,
-    pos: { x: Math.sin(angle) * r, y: 0, z: Math.cos(angle) * r },
+    loadout,
+    kit: resolveLoadout(charId, loadout),
+    upgradeTokens: 0,
+    skillLevels: [1, 1, 1, 1],
+    marked: null,
+    braceUntil: 0,
+    slowImmunityUntil: 0,
+    pos: { x, y: groundHeight(stage, x, z), z },
     velX: 0,
     velZ: 0,
     vy: 0,
-    face: Math.atan2(-Math.sin(angle), -Math.cos(angle)),
-    hp: ch.hp,
-    maxHp: ch.hp,
-    lives: LIVES,
+    face: Math.atan2(-x, -z),
+    hp,
+    maxHp: hp,
+    lives: rules.lives,
     energy: 0,
     action: 'idle',
     actT: 0,
@@ -220,6 +277,7 @@ function mkPlayer(id: string, charId: CharId, name: string, bot: boolean, idx: n
     guarding: false,
     stunT: 0,
     linkT: 0,
+    airFollow: null,
     counterT: 0,
     comboIndex: 0,
     comboWindow: 0,
@@ -231,7 +289,6 @@ function mkPlayer(id: string, charId: CharId, name: string, bot: boolean, idx: n
     falling: false,
     respawnT: 0,
     alive: true,
-    buf: { attack: 0, charge: 0, s1: 0, s2: 0, s3: 0, dodge: 0, ult: 0, swap: 0 },
     perfectT: 0,
     drifting: false,
     bouncedCd: 0,
@@ -240,13 +297,17 @@ function mkPlayer(id: string, charId: CharId, name: string, bot: boolean, idx: n
     moveX: 0,
     moveZ: 0,
     dashing: false,
+    stamina: STAMINA_MAX,
+    sprintLock: false,
+    sprintReleased: true,
+    staminaDelay: 0,
     spawnIndex: idx,
     lastHitTick: -999,
     lastHitBy: '',
     hitDir: { x: 0, z: 1 },
     trailT: 0,
-    input: null,
-    aim: null,
+    input: new InputStream(),
+    actionSeq: undefined,
     believeAction: 'idle',
   };
 }
@@ -256,40 +317,101 @@ export interface MatchSetupPlayer {
   charId: CharId;
   name: string;
   bot?: boolean;
+  loadout?: SkillLoadout;
 }
 
-export function createMatch(setup: MatchSetupPlayer[], seed = Date.now()): MatchState {
-  const players = setup.map((p, i) => mkPlayer(p.id, p.charId, p.name, !!p.bot, i, setup.length));
+export function createMatch(setup: MatchSetupPlayer[], seed = Date.now(), stageId: StageId = DEFAULT_STAGE.id,
+                           matchRules: MatchRules = DEFAULT_MATCH_RULES): MatchState {
+  const stage = getStage(stageId);
+  const rules = normalizeMatchRules(matchRules);
+  const players = setup.map((p, i) => mkPlayer(p, i, setup.length, stage, rules));
   return {
     tick: 0,
     phase: 'countdown',
-    timeLeftTicks: MATCH_TIME * TICK_RATE,
+    timeLeftTicks: sec(rules.durationSec),
     players,
     projs: [],
     zones: [],
-    boosts: ARENA_BOOSTS.map((b) => ({ id: b.id, x: b.x, z: b.z, r: b.r, active: true, cd: 0 })),
+    boosts: stage.boosts.map((b) => ({ id: b.id, x: b.x, z: b.z, r: b.r, active: true, cd: 0 })),
+    upgradePickups: stageUpgradeChipPositions(stage, setup.length).map((b, i) =>
+      ({ id: 'chip' + i, ...b, active: false })),
+    nextUpgradeChip: 0,
+    upgradeChipDelay: sec(UPGRADE_CHIP_FIRST_SECONDS),
+    pendingUpgrades: [],
     events: [],
     eventSeq: 0,
     nextId: 1,
     winner: null,
-    arenaR: ARENA_R,
+    arenaR: Math.max(...stage.boundary.map((v) => Math.hypot(v.x, v.z))),
+    stage,
+    rules,
     seed,
   };
 }
 
 export function setPlayerInput(m: MatchState, id: string, inp: InputFrame | null) {
   const p = m.players.find((x) => x.id === id);
-  if (p) p.input = inp;
+  if (!p) return;
+  if (!inp) p.input.reset();
+  else p.input.receive(inp, m.tick, m.phase === 'fight' && p.alive);
 }
 
 export function getPlayer(m: MatchState, id: string) {
   return m.players.find((p) => p.id === id) ?? null;
 }
 
+/** Queue the purchase at a tick boundary, for both rooms and local practice. */
+export function upgradePlayerSkill(m: MatchState, playerId: string, slot: SkillUpgradeSlot): boolean {
+  if (m.phase !== 'fight') return false;
+  const p = getPlayer(m, playerId);
+  const i = SKILL_UPGRADE_SLOTS.indexOf(slot);
+  if (!p?.alive || i < 0 || p.skillLevels[i] !== 1) return false;
+  const own = m.pendingUpgrades.filter(x => x.playerId === playerId);
+  if (own.length >= p.upgradeTokens || own.some(x => x.slot === slot)) return false;
+  m.pendingUpgrades.push({ playerId, slot });
+  return true;
+}
+
 type EvInput = SimEvent extends infer U ? (U extends SimEvent ? Omit<U, 'id'> : never) : never;
 
 function ev(m: MatchState, e: EvInput): void {
   m.events.push({ ...e, id: ++m.eventSeq } as SimEvent);
+}
+
+function stepUpgrades(m: MatchState) {
+  for (const { playerId, slot } of m.pendingUpgrades.splice(0)) {
+    const p = getPlayer(m, playerId);
+    const i = SKILL_UPGRADE_SLOTS.indexOf(slot);
+    if (p?.alive && p.upgradeTokens > 0 && p.skillLevels[i] === 1) {
+      p.upgradeTokens -= 1;
+      p.skillLevels[i] = 2;
+      ev(m, { t: 'upgrade', src: p.id, slot, level: 2 });
+    }
+  }
+}
+
+function stepUpgradePickups(m: MatchState) {
+  const chip = m.upgradePickups[m.nextUpgradeChip];
+  if (!chip) return;
+  if (!chip.active) {
+    if (--m.upgradeChipDelay > 0) return;
+    chip.active = true;
+  }
+  let winner: SimPlayer | null = null;
+  let nearest = Infinity;
+  for (const p of m.players) {
+    const capacity = p.skillLevels.filter(level => level === 1).length;
+    if (!p.alive || p.upgradeTokens >= capacity || !canCollectUpgradeChip(m.stage, p.pos, chip)) continue;
+    const distance = dist(chip.x, chip.z, p.pos.x, p.pos.z);
+    if (distance < nearest) { winner = p; nearest = distance; }
+  }
+  if (winner) {
+    winner.upgradeTokens += 1;
+    chip.active = false;
+    m.nextUpgradeChip = (m.nextUpgradeChip + 1) % m.upgradePickups.length;
+    m.upgradeChipDelay = sec(UPGRADE_CHIP_RESPAWN_SECONDS);
+    ev(m, { t: 'upgradeChip', src: winner.id, x: chip.x, y: chip.y, z: chip.z });
+  }
 }
 
 function dist(ax: number, az: number, bx: number, bz: number) {
@@ -342,6 +464,8 @@ interface ActionData {
   breaker?: boolean;
   armor?: boolean;
   linked?: boolean;
+  skill?: SkillDef;
+  delivery?: ActiveAction['delivery'];
 }
 
 function startAction(m: MatchState, p: SimPlayer, kind: ActionKind, d: ActionData, comboIndex = 0) {
@@ -374,6 +498,11 @@ function startAction(m: MatchState, p: SimPlayer, kind: ActionKind, d: ActionDat
     breaker: !!d.breaker,
     armor: !!d.armor,
     linked: !!d.linked,
+    skill: d.skill,
+    delivery: d.delivery ?? 'melee',
+    charge: { remaining: ULT_ACTION_GAIN_CAP, allowed: kind !== 'ult', connected: false,
+      level: kind === 'skill1' ? p.skillLevels[0] : kind === 'skill2' ? p.skillLevels[1]
+        : kind === 'skill3' ? p.skillLevels[2] : kind === 'ult' ? p.skillLevels[3] : 1 },
   };
 }
 
@@ -400,6 +529,8 @@ function skillData(s: SkillDef, chRadius: number, linked: boolean): ActionData {
     breaker: !!s.breaker,
     armor: !!s.armor,
     linked,
+    skill: s,
+    delivery: s.kind === 'projectile' || s.kind === 'zone' ? s.kind : 'melee',
   };
 }
 
@@ -451,13 +582,13 @@ function applyHit(
   skillId: string,
   dirX: number,
   dirZ: number,
+  charge: ChargeBudget,
   breaker = false,
 ) {
   if (!dst.alive) return;
   if (dst.invuln > 0) {
     if (dst.perfectT > 0 && dst.action === 'dodge') {
       dst.perfectT = 0;
-      dst.energy = Math.min(ULT_COST, dst.energy + 18);
       dst.counterT = sec(COUNTER_WINDOW_SEC);
       ev(m, { t: 'perfect', src: dst.id });
       if (src.act) src.act.t = Math.max(0, src.act.t - 8);
@@ -498,23 +629,36 @@ function applyHit(
       dst.hp = Math.max(1, dst.hp - chip);
       dst.velX += dirX * 2.2;
       dst.velZ += dirZ * 2.2;
-      dst.energy = Math.min(ULT_COST, dst.energy + 4);
       ev(m, { t: 'block', src: src.id, dst: dst.id, x: dst.pos.x, y: dst.pos.y + 0.8, z: dst.pos.z });
       return;
     }
   }
 
-  const armor = (dst.charId === 'office' && dst.action === 'attack' && dst.dashing) || !!dst.act?.armor;
+  const marked = dst.marked?.by === src.id && dst.marked.until >= m.tick && /^combo[1-4]$/.test(skillId);
+  if (marked) {
+    dst.marked = null;
+    hitstun = Math.max(hitstun, sec(0.38));
+  }
+  const braced = dst.braceUntil > m.tick && !skillId.endsWith('_ult');
+  if (braced) dst.braceUntil = 0;
+  const armor = braced || (!!dst.act?.armor && (!marked || dst.act.kind === 'ult'));
   const scale = Math.max(0.55, 1 - src.comboCount * 0.05);
   const real = Math.max(1, Math.round(dmg * scale * (armor ? 0.7 : 1)));
 
+  charge.connected = true;
   dst.hp = Math.max(0, dst.hp - real);
   src.dmgDealt += real;
   src.comboCount += 1;
   src.comboT = 44;
   src.comboMax = Math.max(src.comboMax, src.comboCount);
-  src.energy = Math.min(ULT_COST, src.energy + 7);
-  dst.energy = Math.min(ULT_COST, dst.energy + 5);
+  if (charge.allowed) {
+    const gain = Math.min(charge.remaining, Math.max(1, Math.round(real * ULT_DAMAGE_GAIN)));
+    charge.remaining -= gain;
+    src.energy = Math.min(ULT_COST, src.energy + gain + (isCounter ? ULT_COUNTER_HIT_GAIN : 0));
+  }
+  if (skillId === 'girl_s3' && launch > 0) src.airFollow = { target: dst.id, until: m.tick + sec(0.75) };
+  if (charge.level === 2 && skillId.endsWith('_s2')) dst.marked = { by: src.id, until: m.tick + sec(3.25) };
+  if (charge.level === 2 && skillId.endsWith('_s3') && src.alive) src.braceUntil = m.tick + sec(3);
   if (src.action === 'attack') {
     src.linkT = sec(LINK_WINDOW_SEC);
   }
@@ -530,11 +674,7 @@ function applyHit(
     dst.act = null;
     dst.comboIndex = 0;
     dst.comboWindow = 0;
-    dst.buf.attack = 0;
-    dst.buf.charge = 0;
-    dst.buf.s1 = 0;
-    dst.buf.s2 = 0;
-    dst.buf.s3 = 0;
+    dst.input.discard('attack', 'charge', 's1', 's2', 's3');
   }
 
   const weight = getChar(dst.charId).weight;
@@ -543,7 +683,7 @@ function applyHit(
   dst.velZ += dirZ * impulse;
   if (launch > 0) {
     dst.vy = launch;
-    dst.pos.y = Math.max(dst.pos.y, 0.02);
+    dst.pos.y = Math.max(dst.pos.y, groundHeight(m.stage, dst.pos.x, dst.pos.z) + 0.02);
   }
   dst.face = Math.atan2(-dirX, -dirZ);
 
@@ -576,7 +716,11 @@ function knockOut(m: MatchState, p: SimPlayer, by: string, ringout: boolean) {
   p.hitstun = 0;
   p.hp = 0;
   p.comboIndex = 0;
-  p.buf.attack = 0;
+  p.airFollow = null;
+  p.braceUntil = 0;
+  p.marked = null;
+  p.slowImmunityUntil = 0;
+  p.input.discard(...ACTION_INPUTS);
   p.velX *= 0.35;
   p.velZ *= 0.35;
   p.vy = 0;
@@ -601,14 +745,15 @@ function respawn(m: MatchState, p: SimPlayer) {
     px = Math.sin(away) * 3.1;
     pz = Math.cos(away) * 3.1;
   }
-  p.pos.x = px;
-  p.pos.z = pz;
-  p.pos.y = 0;
+  const spawn = clampStageMove(m.stage, px, pz, ch.radius);
+  p.pos.x = spawn.x;
+  p.pos.z = spawn.z;
+  p.pos.y = groundHeight(m.stage, spawn.x, spawn.z);
   p.velX = 0;
   p.velZ = 0;
   p.vy = 0;
-  p.hp = ch.hp;
-  p.maxHp = ch.hp;
+  p.maxHp = Math.max(1, Math.round(ch.hp * m.rules.healthMultiplier));
+  p.hp = p.maxHp;
   p.alive = true;
   p.falling = false;
   p.action = 'respawn';
@@ -624,20 +769,26 @@ function respawn(m: MatchState, p: SimPlayer) {
   p.dodgeCharges = DODGE_MAX_CHARGES;
   p.dodgeRecharge = 0;
   p.shield = SHIELD_MAX;
+  p.stamina = STAMINA_MAX;
+  p.sprintLock = false;
+  p.sprintReleased = true;
+  p.staminaDelay = 0;
   p.guarding = false;
   p.stunT = 0;
   p.linkT = 0;
+  p.airFollow = null;
   p.counterT = 0;
-  p.face = Math.atan2(-px, -pz);
+  p.face = Math.atan2(-p.pos.x, -p.pos.z);
   ev(m, { t: 'respawn', src: p.id });
 }
 
 function readInput(p: SimPlayer) {
-  const inp = p.input;
+  const inp = p.input.latest;
   if (!inp) {
     p.moveX = 0;
     p.moveZ = 0;
     p.dashing = false;
+    p.guarding = false;
     return;
   }
   let mx = inp.mx;
@@ -651,24 +802,55 @@ function readInput(p: SimPlayer) {
   p.moveZ = mz;
   p.dashing = inp.dash && len > 0.88;
   p.guarding = !!inp.guard;
-  const B = 8;
-  if (inp.attack) p.buf.attack = B;
-  if (inp.charge) p.buf.charge = B;
-  if (inp.s1) p.buf.s1 = B;
-  if (inp.s2) p.buf.s2 = B;
-  if (inp.s3) p.buf.s3 = B;
-  if (inp.dodge) p.buf.dodge = B;
-  if (inp.ult) p.buf.ult = B;
-  if (inp.swap) p.buf.swap = B;
-  if (inp.aimX !== null && inp.aimZ !== null) {
-    p.aim = { x: inp.aimX, z: inp.aimZ };
-    inp.aimX = null;
-    inp.aimZ = null;
+}
+
+function stepStamina(p: SimPlayer) {
+  const requested = p.dashing;
+  if (!requested) p.sprintReleased = true;
+  if (p.sprintLock && p.sprintReleased && p.stamina >= STAMINA_REARM) p.sprintLock = false;
+  const free = p.hitstun <= 0 && p.stunT <= 0 && (p.action === 'idle' || p.action === 'run' || p.action === 'dash');
+  if (free && !p.guarding && requested && !p.sprintLock && p.stamina > 0) {
+    p.stamina = Math.max(0, p.stamina - STAMINA_SPRINT_PER_SEC * DT);
+    p.staminaDelay = sec(STAMINA_REGEN_DELAY_SEC);
+    if (p.stamina > 0) return;
+    p.sprintLock = true;
+    p.sprintReleased = false;
+  }
+  p.dashing = false;
+  if (p.staminaDelay > 0) p.staminaDelay -= 1;
+  else {
+    const moving = Math.hypot(p.moveX, p.moveZ, p.velX, p.velZ) > 0.12 || !free;
+    p.stamina = Math.min(STAMINA_MAX, p.stamina + (moving ? STAMINA_MOVING_REGEN : STAMINA_REST_REGEN) * DT);
   }
 }
 
+function spendStamina(p: SimPlayer, piece: number) {
+  if (p.stamina + 1e-8 < piece) return false;
+  p.stamina = Math.max(0, p.stamina - piece);
+  p.staminaDelay = sec(STAMINA_REGEN_DELAY_SEC);
+  if (p.stamina <= 1e-8 && p.dashing) {
+    p.sprintLock = true;
+    p.sprintReleased = false;
+    p.dashing = false;
+  }
+  return true;
+}
+
+function facePress(p: SimPlayer, press: ActionPress) {
+  if (Math.hypot(press.mx, press.mz) > 0.15) p.face = Math.atan2(press.mx, press.mz);
+}
+
 /** 收紧自动锁敌：仅在前方扇形与近距离内微调朝向，不再 360° 全图乱吸 */
-function assistTarget(m: MatchState, p: SimPlayer, maxDist: number, maxConeRad: number): SimPlayer | null {
+function bodyOverlap(a: SimPlayer, b: SimPlayer) {
+  return a.pos.y <= b.pos.y + getChar(b.charId).height * 0.84 + 0.38
+    && b.pos.y <= a.pos.y + getChar(a.charId).height * 0.84 + 0.38;
+}
+
+function chest(p: SimPlayer) {
+  return { x: p.pos.x, y: p.pos.y + getChar(p.charId).height * 0.62, z: p.pos.z };
+}
+
+function assistTarget(m: MatchState, p: SimPlayer, maxDist: number, maxConeRad: number, melee = false): SimPlayer | null {
   let best: SimPlayer | null = null;
   let bd = maxDist;
   for (const o of m.players) {
@@ -677,7 +859,8 @@ function assistTarget(m: MatchState, p: SimPlayer, maxDist: number, maxConeRad: 
     if (d > bd) continue;
     const ang = Math.atan2(o.pos.x - p.pos.x, o.pos.z - p.pos.z);
     const diff = Math.abs(wrapAngle(ang - p.face));
-    if (d > 1.6 && diff > maxConeRad) continue;
+    if (d > 0.95 && diff > maxConeRad) continue;
+    if (melee && (!bodyOverlap(p, o) || stageShotBlocked(m.stage, chest(p), chest(o)))) continue;
     bd = d;
     best = o;
   }
@@ -687,7 +870,7 @@ function assistTarget(m: MatchState, p: SimPlayer, maxDist: number, maxConeRad: 
 function tryStartCharge(m: MatchState, p: SimPlayer) {
   const ch = getChar(p.charId);
   const step = ch.charge;
-  const target = assistTarget(m, p, 3.8, Math.PI * 0.55);
+  const target = assistTarget(m, p, 3.0, Math.PI * 0.30, true);
   if (target) p.face = Math.atan2(target.pos.x - p.pos.x, target.pos.z - p.pos.z);
   startAction(
     m,
@@ -719,18 +902,42 @@ function tryStartCharge(m: MatchState, p: SimPlayer) {
   p.comboWindow = 0;
 }
 
+function airChaseTarget(m: MatchState, p: SimPlayer): SimPlayer | null {
+  if (!p.airFollow || m.tick > p.airFollow.until) return null;
+  const o = m.players.find(o => o.id === p.airFollow?.target);
+  if (!o?.alive || dist(p.pos.x, p.pos.z, o.pos.x, o.pos.z) > 3.9
+      || o.pos.y - groundHeight(m.stage, o.pos.x, o.pos.z) < 0.45
+      || Math.abs(groundHeight(m.stage, o.pos.x, o.pos.z) - groundHeight(m.stage, p.pos.x, p.pos.z)) > 0.9
+      || stageShotBlocked(m.stage, chest(p), chest(o))) return null;
+  return o;
+}
+
 function tryStartAttack(m: MatchState, p: SimPlayer) {
   const ch = getChar(p.charId);
+  const chase = airChaseTarget(m, p);
+  p.airFollow = null;
   const inChain = p.comboWindow > 0 && p.comboIndex > 0;
   const idx = inChain ? Math.min(p.comboIndex, ch.combo.length - 1) : 0;
   const step: AttackStep = ch.combo[idx];
-  const target = assistTarget(m, p, 3.2, Math.PI * 0.45);
+  const target = chase ?? assistTarget(m, p, 2.55, Math.PI * 0.24, true);
   if (target) p.face = Math.atan2(target.pos.x - p.pos.x, target.pos.z - p.pos.z);
 
-  const airborne = target && target.pos.y > 0.65 && dist(p.pos.x, p.pos.z, target.pos.x, target.pos.z) < 3.6;
-  if (airborne && p.charId === 'girl' && p.pos.y < 0.3) {
+  const airborne = target && target.pos.y - groundHeight(m.stage, target.pos.x, target.pos.z) > 0.65
+    && dist(p.pos.x, p.pos.z, target.pos.x, target.pos.z) < 3.6;
+  const floor = groundHeight(m.stage, p.pos.x, p.pos.z);
+  if (airborne && p.charId === 'girl' && p.pos.y - floor < 0.3) {
     p.vy = 8.4;
-    p.pos.y = 0.32;
+    p.pos.y = floor + 0.32;
+  }
+  if (chase) {
+    p.vy = Math.max(p.vy, 8.4);
+    p.pos.y = Math.max(p.pos.y, floor + 0.32);
+    const dx = chase.pos.x - p.pos.x, dz = chase.pos.z - p.pos.z;
+    const separation = Math.hypot(dx, dz) || 1;
+    const push = Math.min(5.0, Math.max(0, (separation - 1.6) * 3.5));
+    p.velX += push * dx / separation;
+    p.velZ += push * dz / separation;
+    ev(m, { t: 'link', src: p.id, skill: 'girl_s3' });
   }
 
   startAction(
@@ -742,18 +949,19 @@ function tryStartAttack(m: MatchState, p: SimPlayer) {
       active: sec(step.active),
       recovery: sec(step.recovery),
       dmg: step.dmg,
-      range: step.range,
+      range: step.range + (chase ? 0.45 : 0),
       arc: step.arc,
       radius: 0,
       kb: step.kb,
       hitstun: sec(step.hitstun),
       launch: step.launch,
-      lunge: step.lunge,
+      lunge: step.lunge * (chase ? 1 : 0.65),
       hits: 1,
       interval: 0,
       skillId: 'combo' + (idx + 1),
       aim: null,
       heavy: !!step.heavy,
+      armor: p.charId === 'office' && p.dashing,
     },
     idx + 1,
   );
@@ -761,31 +969,39 @@ function tryStartAttack(m: MatchState, p: SimPlayer) {
   p.comboWindow = 0;
 }
 
-function tryStartSkill(m: MatchState, p: SimPlayer, which: 0 | 1 | 2): boolean {
+function tryStartSkill(m: MatchState, p: SimPlayer, which: 0 | 1 | 2, press: ActionPress): boolean {
   const ch = getChar(p.charId);
-  const s = ch.skills[which];
-  if (!s || p.cd[which] > 0) return false;
+  const s = p.kit.skills[which];
+  if (!s || p.cd[which] > 0 || !spendStamina(p, s.staminaCost)) return false;
+  facePress(p, press);
   const linked = p.linkT > 0;
   if (linked) {
     p.linkT = 0;
     ev(m, { t: 'link', src: p.id, skill: s.id });
   }
-  const target = assistTarget(m, p, 6.8, Math.PI * 0.65);
-  const aim = p.aim;
-  p.aim = null;
+  const target = assistTarget(m, p, s.aim ? s.range : Math.min(3.0, s.range + 0.45),
+    s.aim ? Math.PI * 0.45 : Math.PI * 0.25, !s.aim);
   const data = skillData(s, ch.radius, linked);
-  let dirX = p.moveX;
-  let dirZ = p.moveZ;
+  if (s.id === 'duo_s1') {
+    // 白团先手更灵活，阿黄近身换来霸体和破防。
+    const yellowLeads = p.lead === 1;
+    data.breaker = yellowLeads;
+    data.armor = yellowLeads;
+    data.lunge *= yellowLeads ? 0.82 : 1.10;
+    data.kb *= yellowLeads ? 1.20 : 0.85;
+  } else if (s.id === 'duo_s3' && p.lead === 0) {
+    data.lunge *= 1.30;
+    data.kb *= 0.78;
+  }
 
   if (s.aim) {
-    if (aim) {
-      const dx = aim.x - p.pos.x;
-      const dz = aim.z - p.pos.z;
+    if (press.aimX !== null && press.aimZ !== null) {
+      const dx = press.aimX - p.pos.x;
+      const dz = press.aimZ - p.pos.z;
       const d = Math.hypot(dx, dz) || 1;
-      dirX = dx / d;
-      dirZ = dz / d;
-      const maxRange = s.kind === 'projectile' ? 10 : 8;
-      const dd = Math.min(d, maxRange);
+      const dirX = dx / d;
+      const dirZ = dz / d;
+      const dd = Math.min(d, s.range);
       data.aim = { x: p.pos.x + dirX * dd, z: p.pos.z + dirZ * dd };
       p.face = Math.atan2(dirX, dirZ);
     } else if (target) {
@@ -794,8 +1010,17 @@ function tryStartSkill(m: MatchState, p: SimPlayer, which: 0 | 1 | 2): boolean {
     } else {
       data.aim = { x: p.pos.x + Math.sin(p.face) * 5, z: p.pos.z + Math.cos(p.face) * 5 };
     }
+  } else if (s.id === 'girl_s1' && Math.hypot(press.mx, press.mz) > 0.15) {
+    p.face = Math.atan2(press.mx, press.mz);
   } else if (target) {
     p.face = Math.atan2(target.pos.x - p.pos.x, target.pos.z - p.pos.z);
+  }
+  if (data.aim) {
+    const dx = data.aim.x - p.pos.x, dz = data.aim.z - p.pos.z;
+    const scale = Math.min(1, s.range / (Math.hypot(dx, dz) || 1));
+    data.aim = { x: p.pos.x + dx * scale, z: p.pos.z + dz * scale };
+    const edge = stageEdgeContact(m.stage, data.aim.x, data.aim.z, 0.04);
+    if (edge) data.aim = { x: edge.x, z: edge.z };
   }
 
   const kind: ActionKind = which === 0 ? 'skill1' : which === 1 ? 'skill2' : 'skill3';
@@ -808,16 +1033,18 @@ function tryStartSkill(m: MatchState, p: SimPlayer, which: 0 | 1 | 2): boolean {
     skill: s.id,
     aimX: data.aim ? data.aim.x : p.pos.x + Math.sin(p.face) * 3,
     aimZ: data.aim ? data.aim.z : p.pos.z + Math.cos(p.face) * 3,
+    warningSec: s.id === 'office_s3' && data.aim ? (data.windup + projectileTicks(s, dist(p.pos.x, p.pos.z, data.aim.x, data.aim.z))) * DT : undefined,
+    warningRadius: s.id === 'office_s3' ? s.radius : undefined,
   });
   p.comboIndex = 0;
   p.comboWindow = 0;
   return true;
 }
 
-function tryStartDodge(m: MatchState, p: SimPlayer) {
+function tryStartDodge(m: MatchState, p: SimPlayer, press: ActionPress) {
   if (p.dodgeCharges <= 0) return;
-  let dx = p.moveX;
-  let dz = p.moveZ;
+  let dx = press.mx;
+  let dz = press.mz;
   if (Math.hypot(dx, dz) < 0.2) {
     dx = -Math.sin(p.face);
     dz = -Math.cos(p.face);
@@ -839,17 +1066,24 @@ function tryStartDodge(m: MatchState, p: SimPlayer) {
   ev(m, { t: 'dodge', src: p.id, perfect: false });
 }
 
-function tryStartUlt(m: MatchState, p: SimPlayer) {
-  const ch = getChar(p.charId);
+function tryStartUlt(m: MatchState, p: SimPlayer): boolean {
+  const ult = p.kit.ult;
+  if (p.energy < ULT_COST || !spendStamina(p, ult.staminaCost)) return false;
+  if (p.skillLevels[3] === 2) {
+    p.slowT = 0;
+    p.slowMul = 0;
+    p.slowImmunityUntil = m.tick + sec(0.65);
+  }
   const target = nearestEnemy(m, p, 14);
   if (target) p.face = Math.atan2(target.pos.x - p.pos.x, target.pos.z - p.pos.z);
-  startAction(m, p, 'ult', ultData(ch.ult));
+  startAction(m, p, 'ult', ultData(ult));
   p.energy = 0;
   p.comboIndex = 0;
   p.comboWindow = 0;
   p.invuln = sec(0.55);
   p.falling = false;
   ev(m, { t: 'ult', src: p.id });
+  return true;
 }
 
 function meleeCheck(m: MatchState, p: SimPlayer, a: ActiveAction) {
@@ -861,42 +1095,64 @@ function meleeCheck(m: MatchState, p: SimPlayer, a: ActiveAction) {
     const ang = Math.atan2(o.pos.x - p.pos.x, o.pos.z - p.pos.z);
     const diff = Math.abs(wrapAngle(ang - p.face));
     if (a.arc < 360 && diff > (a.arc * Math.PI) / 360) continue;
+    if (!bodyOverlap(p, o) || stageShotBlocked(m.stage, chest(p), chest(o))) continue;
     if (a.hits === 1) {
       if (a.hitIds.has(o.id)) continue;
       a.hitIds.add(o.id);
     }
     const dirX = d < 0.01 ? Math.sin(p.face) : (o.pos.x - p.pos.x) / d;
     const dirZ = d < 0.01 ? Math.cos(p.face) : (o.pos.z - p.pos.z) / d;
-    applyHit(m, p, o, a.dmg, a.kb, a.hitstun, a.launch, a.heavy, a.skillId, dirX, dirZ, a.breaker);
+    const coffeeBreaker = a.skillId === 'office_s1' && m.zones.some(z => z.owner === p.id && inZone(m, z, o));
+    applyHit(m, p, o, a.dmg, a.kb, a.hitstun, a.launch, a.heavy, a.skillId, dirX, dirZ, a.charge, a.breaker || coffeeBreaker);
   }
 }
 
+function projectileTicks(s: SkillDef, distance: number) {
+  return sec(Math.max(s.id === 'office_s3' ? 0.66 : 0.22, distance / s.projSpeed));
+}
+
+function strikeProjectile(m: MatchState, pr: Proj, o: SimPlayer, launch: number) {
+  const owner = m.players.find((p) => p.id === pr.owner);
+  if (!owner) return;
+  const dx = o.pos.x - pr.x, dz = o.pos.z - pr.z;
+  const length = Math.hypot(dx, dz);
+  const flightLength = Math.hypot(pr.tx - pr.sx, pr.tz - pr.sz) || 1;
+  applyHit(m, owner, o, pr.dmg, pr.kb, pr.hitstun, launch, true, pr.skillId,
+    length < 0.06 ? (pr.tx - pr.sx) / flightLength : dx / length,
+    length < 0.06 ? (pr.tz - pr.sz) / flightLength : dz / length, pr.charge);
+}
+
 function spawnSkill(m: MatchState, p: SimPlayer, a: ActiveAction) {
-  const ch = getChar(p.charId);
-  const s = ch.skills.find((x) => x.id === a.skillId);
+  const s = a.skill;
   if (!s) return;
   if (s.kind === 'projectile') {
     const tx = a.aim ? a.aim.x : p.pos.x + Math.sin(p.face) * 6;
     const tz = a.aim ? a.aim.z : p.pos.z + Math.cos(p.face) * 6;
     const d = dist(p.pos.x, p.pos.z, tx, tz);
     const kind = s.fxKind ?? (p.charId === 'duo' ? (p.lead === 0 ? 'cat' : 'dog') : p.charId === 'office' ? 'coffee' : 'bag');
+    const start = chest(p);
     m.projs.push({
       id: m.nextId++,
       kind,
       owner: p.id,
-      sx: p.pos.x + Math.sin(p.face) * 0.5,
-      sz: p.pos.z + Math.cos(p.face) * 0.5,
+      sx: start.x,
+      sz: start.z,
+      sy: start.y,
       tx,
       tz,
-      x: p.pos.x,
-      y: 1,
-      z: p.pos.z,
+      ty: groundHeight(m.stage, tx, tz) + 0.55,
+      lob: s.id === 'office_s3',
+      x: start.x,
+      y: start.y,
+      z: start.z,
       t: 0,
-      dur: Math.round(Math.max(0.35, d / s.projSpeed) * TICK_RATE),
+      dur: projectileTicks(s, d),
       radius: s.radius,
-      dmg: s.dmg,
-      kb: s.kb,
-      hitstun: sec(s.hitstun),
+      dmg: a.dmg,
+      kb: a.kb,
+      hitstun: a.hitstun,
+      skillId: a.skillId,
+      charge: a.charge,
       done: false,
     });
   } else if (s.kind === 'zone') {
@@ -908,10 +1164,15 @@ function spawnSkill(m: MatchState, p: SimPlayer, a: ActiveAction) {
       owner: p.id,
       x: tx,
       z: tz,
+      y: groundHeight(m.stage, tx, tz),
       r: s.radius,
       t: 0,
-      dur: sec(4),
-      dmg: s.dmg,
+      dur: sec(s.slowDur || 3.2),
+      dmg: a.dmg,
+      kb: a.kb,
+      hitstun: a.hitstun,
+      skillId: a.skillId,
+      charge: a.charge,
       slow: s.slow,
       hitIds: new Set(),
     });
@@ -923,21 +1184,44 @@ function stepProjectiles(m: MatchState) {
     if (pr.done) continue;
     pr.t += 1;
     const k = Math.min(1, pr.t / pr.dur);
-    pr.x = pr.sx + (pr.tx - pr.sx) * k;
-    pr.z = pr.sz + (pr.tz - pr.sz) * k;
-    pr.y = 1.1 + Math.sin(Math.PI * k) * 1.7;
-    if (k >= 1) {
-      pr.done = true;
-      const owner = m.players.find((p) => p.id === pr.owner);
+    const from = { x: pr.x, z: pr.z, y: pr.y };
+    const to = { x: pr.sx + (pr.tx - pr.sx) * k, z: pr.sz + (pr.tz - pr.sz) * k,
+      y: pr.sy + (pr.ty - pr.sy) * k + (pr.lob ? Math.sin(Math.PI * k) * 2.5 : 0) };
+    let direct: SimPlayer | null = null;
+    let first = Infinity;
+    if (!pr.lob) {
+      const dx = to.x - from.x, dz = to.z - from.z;
+      const denom = dx * dx + dz * dz || 1;
       for (const o of m.players) {
         if (o.id === pr.owner || !o.alive) continue;
-        const d = dist(pr.x, pr.z, o.pos.x, o.pos.z);
-        if (d > pr.radius + getChar(o.charId).radius) continue;
-        const dirX = d < 0.01 ? 0 : (o.pos.x - pr.x) / d;
-        const dirZ = d < 0.01 ? 1 : (o.pos.z - pr.z) / d;
-        if (owner) applyHit(m, owner, o, pr.dmg, pr.kb, pr.hitstun, 3.2, true, 'duo_s2', dirX, dirZ);
+        const f = Math.max(0, Math.min(1, ((o.pos.x - from.x) * dx + (o.pos.z - from.z) * dz) / denom));
+        if (f >= first) continue;
+        const at = { x: from.x + dx * f, z: from.z + dz * f, y: from.y + (to.y - from.y) * f };
+        const def = getChar(o.charId);
+        if (dist(at.x, at.z, o.pos.x, o.pos.z) > pr.radius + def.radius
+            || at.y < o.pos.y - 0.12 || at.y > o.pos.y + def.height + 0.17
+            || stageShotBlocked(m.stage, from, at)) continue;
+        first = f;
+        direct = o;
       }
-      ev(m, { t: 'boom', x: pr.x, y: pr.y, z: pr.z, r: pr.radius, kind: pr.kind });
+    }
+    const blocked = !direct && stageShotBlocked(m.stage, from, to);
+    const f = direct ? first : blocked ? 0 : 1;
+    pr.x = from.x + (to.x - from.x) * f;
+    pr.y = from.y + (to.y - from.y) * f;
+    pr.z = from.z + (to.z - from.z) * f;
+    if (direct) strikeProjectile(m, pr, direct, 1.4);
+    if (pr.lob && !blocked && k >= 1) {
+      const center = { x: pr.x, y: pr.ty - 0.18, z: pr.z };
+      for (const o of m.players) {
+        if (o.id === pr.owner || !o.alive || dist(pr.x, pr.z, o.pos.x, o.pos.z) > pr.radius + getChar(o.charId).radius
+            || Math.abs(o.pos.y - (pr.ty - 0.55)) > 0.95 || stageShotBlocked(m.stage, center, chest(o))) continue;
+        strikeProjectile(m, pr, o, 2.6);
+      }
+    }
+    if (direct || blocked || k >= 1) {
+      pr.done = true;
+      ev(m, { t: 'boom', x: pr.x, y: pr.y, z: pr.z, r: blocked ? 0.45 : pr.radius, kind: pr.kind });
     }
   }
   m.projs = m.projs.filter((p) => !p.done);
@@ -945,20 +1229,27 @@ function stepProjectiles(m: MatchState) {
   m.zones = m.zones.filter((z) => z.t < z.dur);
 }
 
+function inZone(m: MatchState, z: Zone, p: SimPlayer) {
+  return Math.abs(p.pos.y - z.y) <= 0.8 && dist(z.x, z.z, p.pos.x, p.pos.z) <= z.r + getChar(p.charId).radius
+    && !stageShotBlocked(m.stage, { x: z.x, y: z.y + 0.30, z: z.z }, chest(p));
+}
+
 function stepZones(m: MatchState) {
   for (const z of m.zones) {
     const owner = m.players.find((p) => p.id === z.owner);
     for (const o of m.players) {
       if (o.id === z.owner || !o.alive) continue;
+      if (!inZone(m, z, o)) continue;
       const d = dist(z.x, z.z, o.pos.x, o.pos.z);
-      if (d > z.r + getChar(o.charId).radius) continue;
-      o.slowT = Math.max(o.slowT, sec(0.7));
-      o.slowMul = z.slow;
+      if (m.tick >= o.slowImmunityUntil) {
+        o.slowT = Math.max(o.slowT, sec(0.35));
+        o.slowMul = z.slow;
+      }
       if (owner && !z.hitIds.has(o.id)) {
         z.hitIds.add(o.id);
         const dirX = d < 0.01 ? 0 : (o.pos.x - z.x) / d;
         const dirZ = d < 0.01 ? 1 : (o.pos.z - z.z) / d;
-        applyHit(m, owner, o, z.dmg, 2.5, sec(0.2), 0, false, 'office_s2', dirX, dirZ);
+        applyHit(m, owner, o, z.dmg, z.kb, z.hitstun, 0, false, z.skillId, dirX, dirZ, z.charge);
       }
     }
   }
@@ -978,7 +1269,13 @@ export function moveSpeedFactor(action: ActionKind, skill: string): number {
   return 0;
 }
 
+export function dashSpeedMultiplier(charId: CharId): number {
+  return charId === 'office' ? 1.55 : 1.38;
+}
+
 function physics(m: MatchState, p: SimPlayer) {
+  const previousFloor = groundHeight(m.stage, p.pos.x, p.pos.z);
+  const grounded = p.pos.y <= previousFloor + 0.02 && p.vy === 0;
   const slow = p.slowT > 0 ? 1 - p.slowMul : 1;
   if (p.hitstun <= 0 && p.alive) {
     const ch = getChar(p.charId);
@@ -988,7 +1285,7 @@ function physics(m: MatchState, p: SimPlayer) {
 
     if (moveFactor > 0 && hasMove) {
       let speed = ch.speed * slow * moveFactor;
-      if (isFree && p.dashing) speed *= p.charId === 'office' ? 1.65 : 1.38;
+      if (isFree && p.dashing) speed *= dashSpeedMultiplier(p.charId);
       p.pos.x += p.moveX * speed * DT;
       p.pos.z += p.moveZ * speed * DT;
       if (isFree) {
@@ -1019,33 +1316,18 @@ function physics(m: MatchState, p: SimPlayer) {
   if (Math.abs(p.velX) < 0.02) p.velX = 0;
   if (Math.abs(p.velZ) < 0.02) p.velZ = 0;
 
-  if (p.pos.y > 0 || p.vy !== 0) {
-    p.vy += GRAVITY * DT;
-    p.pos.y += p.vy * DT;
-    if (p.pos.y <= 0) {
-      p.pos.y = 0;
-      if (p.vy < -8) {
-        if (p.action !== 'ult') p.hitstun = Math.max(p.hitstun, sec(0.14));
-      }
-      p.vy = 0;
-    }
-  }
-
   const chBound = getChar(p.charId);
-  const maxR = Math.max(1, m.arenaR - chBound.radius - 0.12);
-  const r = Math.hypot(p.pos.x, p.pos.z);
-  if (r > maxR && p.alive) {
+  const edge = stageEdgeContact(m.stage, p.pos.x, p.pos.z, chBound.radius + 0.12);
+  if (edge && p.alive) {
     const kbMag = Math.hypot(p.velX, p.velZ);
     if (kbMag >= RINGOUT_KB && p.bouncedCd <= 0) {
-      ev(m, { t: 'fence', x: (p.pos.x / r) * m.arenaR, z: (p.pos.z / r) * m.arenaR, angle: Math.atan2(p.pos.x, p.pos.z) });
+      ev(m, { t: 'fence', x: edge.edgeX, z: edge.edgeZ, angle: Math.atan2(edge.edgeX, edge.edgeZ) });
       knockOut(m, p, p.lastHitBy, true);
       return;
     }
-    const inv = maxR / r;
-    p.pos.x *= inv;
-    p.pos.z *= inv;
-    const nx = p.pos.x / maxR;
-    const nz = p.pos.z / maxR;
+    p.pos.x = edge.x;
+    p.pos.z = edge.z;
+    const { nx, nz } = edge;
     const vn = p.velX * nx + p.velZ * nz;
     if (vn > 1.2 && p.bouncedCd <= 0) {
       p.velX -= 1.7 * vn * nx;
@@ -1055,6 +1337,18 @@ function physics(m: MatchState, p: SimPlayer) {
     } else if (vn > 0) {
       p.velX -= vn * nx;
       p.velZ -= vn * nz;
+    }
+  }
+  const floor = groundHeight(m.stage, p.pos.x, p.pos.z);
+  if (grounded) {
+    p.pos.y = floor;
+  } else {
+    p.vy += GRAVITY * DT;
+    p.pos.y += p.vy * DT;
+    if (p.pos.y <= floor) {
+      p.pos.y = floor;
+      if (p.vy < -8 && p.action !== 'ult') p.hitstun = Math.max(p.hitstun, sec(0.14));
+      p.vy = 0;
     }
   }
 }
@@ -1093,16 +1387,12 @@ function resolvePlayerCollisions(m: MatchState) {
     for (const p of ps) {
       if (!p.alive) continue;
       const pr = getChar(p.charId).radius;
-      for (const ob of ARENA_OBSTACLES) {
-        const dx = p.pos.x - ob.x;
-        const dz = p.pos.z - ob.z;
-        const d = Math.hypot(dx, dz);
-        const minD = pr + ob.r;
-        if (d < minD) {
-          const nx = d > 1e-4 ? dx / d : 1;
-          const nz = d > 1e-4 ? dz / d : 0;
-          p.pos.x = ob.x + nx * minD;
-          p.pos.z = ob.z + nz * minD;
+      for (const ob of m.stage.barriers) {
+        const hit = barrierContact(p.pos.x, p.pos.z, pr, ob);
+        if (hit) {
+          const { nx, nz } = hit;
+          p.pos.x = hit.x;
+          p.pos.z = hit.z;
           const vn = p.velX * nx + p.velZ * nz;
           if (vn < -3.5 && p.bouncedCd <= 0) {
             p.velX -= 1.65 * vn * nx;
@@ -1115,13 +1405,10 @@ function resolvePlayerCollisions(m: MatchState) {
           }
         }
       }
-      const maxR = Math.max(1, m.arenaR - pr - 0.12);
-      const r = Math.hypot(p.pos.x, p.pos.z);
-      if (r > maxR) {
-        const inv = maxR / r;
-        p.pos.x *= inv;
-        p.pos.z *= inv;
-      }
+      const edge = stageEdgeContact(m.stage, p.pos.x, p.pos.z, pr + 0.12);
+      if (edge) { p.pos.x = edge.x; p.pos.z = edge.z; }
+      const floor = groundHeight(m.stage, p.pos.x, p.pos.z);
+      if (p.vy === 0 || p.pos.y < floor) p.pos.y = floor;
     }
   }
 }
@@ -1130,11 +1417,12 @@ function resolvePlayerCollisions(m: MatchState) {
 function stepArenaInteractives(m: MatchState) {
   // 弹簧跳板：落地踩上立刻高跳 + 向前加速，可打空中连招或极限拉扯
   for (const p of m.players) {
-    if (!p.alive || p.pos.y > 0.35 || p.padCd > 0) continue;
-    for (const pad of ARENA_PADS) {
+    const floor = groundHeight(m.stage, p.pos.x, p.pos.z);
+    if (!p.alive || p.pos.y > floor + 0.35 || p.padCd > 0) continue;
+    for (const pad of m.stage.pads) {
       if (dist(p.pos.x, p.pos.z, pad.x, pad.z) <= pad.r) {
         p.vy = 11.4;
-        p.pos.y = 0.08;
+        p.pos.y = floor + 0.08;
         const hasMove = Math.hypot(p.moveX, p.moveZ) > 0.15;
         const dx = hasMove ? p.moveX : Math.sin(p.face);
         const dz = hasMove ? p.moveZ : Math.cos(p.face);
@@ -1161,13 +1449,18 @@ function stepArenaInteractives(m: MatchState) {
         b.active = false;
         b.cd = sec(BOOST_RESPAWN_SEC);
         p.hp = Math.min(p.maxHp, p.hp + 22);
-        p.energy = Math.min(ULT_COST, p.energy + 25);
         p.shield = Math.min(SHIELD_MAX, p.shield + 35);
         ev(m, { t: 'boost', src: p.id, x: b.x, z: b.z });
         break;
       }
     }
   }
+}
+
+function canDodgeCancel(p: SimPlayer) {
+  if (p.action === 'dodge' || p.action === 'ult') return false;
+  return p.action !== 'skill1' || p.act?.phase !== 'recover'
+    || (p.act.charge.level === 2 && p.act.charge.connected);
 }
 
 function stepAction(m: MatchState, p: SimPlayer) {
@@ -1197,8 +1490,10 @@ function stepAction(m: MatchState, p: SimPlayer) {
 
   if (a.phase === 'active') {
     lungeStep(p);
-    if (a.t === 1 && (a.skillId === 'duo_s2' || a.skillId === 'office_s2' || a.skillId === 'office_s3')) {
-      spawnSkill(m, p, a);
+    if (a.delivery !== 'melee') {
+      if (a.t === 1) spawnSkill(m, p, a);
+      if (a.t >= a.active) { a.phase = 'recover'; a.t = 0; }
+      return;
     }
     if (a.kind === 'ult' && a.skillId === 'girl_ult') {
       const target = nearestEnemy(m, p, 6);
@@ -1260,13 +1555,14 @@ export function stepMatch(m: MatchState): Snapshot {
         p.face += wrapAngle(want - p.face) * 0.12;
       }
     }
-    m.timeLeftTicks = MATCH_TIME * TICK_RATE;
+    m.timeLeftTicks = sec(m.rules.durationSec);
     return buildSnapshot(m, eventsStart);
   }
 
   if (m.phase === 'ended') return buildSnapshot(m, eventsStart);
 
   m.timeLeftTicks = Math.max(0, m.timeLeftTicks - 1);
+  stepUpgrades(m);
 
   for (const p of m.players) {
     if (p.cd[0] > 0) p.cd[0] -= 1;
@@ -1297,9 +1593,6 @@ export function stepMatch(m: MatchState): Snapshot {
         p.comboIndex = 0;
       }
     }
-    for (const k of Object.keys(p.buf) as (keyof SimPlayer['buf'])[]) {
-      if (p.buf[k] > 0) p.buf[k] -= 1;
-    }
     if (!p.alive) {
       if (p.lives > 0) {
         p.respawnT -= 1;
@@ -1325,53 +1618,62 @@ export function stepMatch(m: MatchState): Snapshot {
   for (const p of m.players) {
     if (!p.alive) continue;
     readInput(p);
+    stepStamina(p);
     if (p.hitstun > 0 || p.stunT > 0) {
       p.moveX = 0;
       p.moveZ = 0;
       continue;
     }
 
-    if (p.charId === 'duo' && p.buf.swap > 0 && canAct(p)) {
-      p.buf.swap = 0;
+    if (p.charId === 'duo' && canAct(p) && p.input.take('swap', m.tick)) {
       p.lead = p.lead === 0 ? 1 : 0;
       ev(m, { t: 'swap', src: p.id, lead: p.lead });
     }
 
     // 闪避最高优先级：普攻或技能期间随时可以闪避取消（只要还有闪避格数）
-    if (p.buf.dodge > 0 && p.dodgeCharges > 0 && p.action !== 'dodge' && p.action !== 'ult') {
-      p.buf.dodge = 0;
+    const dodge = p.dodgeCharges > 0 && canDodgeCancel(p) ? p.input.take('dodge', m.tick) : undefined;
+    if (dodge) {
+      p.actionSeq = dodge.seq;
       p.act = null;
-      tryStartDodge(m, p);
+      tryStartDodge(m, p, dodge);
       continue;
     }
 
-    const linkSkill = p.action === 'attack' && p.linkT > 0 && (p.buf.s1 > 0 || p.buf.s2 > 0 || p.buf.s3 > 0 || (p.buf.ult > 0 && p.energy >= ULT_COST));
-    const chainAttack = p.action === 'attack' && p.comboWindow > 0 && (p.buf.attack > 0 || p.buf.charge > 0);
+    if (p.action === 'skill3' && p.act?.phase === 'recover' && p.input.ready('attack', m.tick) && airChaseTarget(m, p)) {
+      const press = p.input.take('attack', m.tick)!;
+      p.actionSeq = press.seq;
+      tryStartAttack(m, p);
+      continue;
+    }
+
+    const linkSkill = p.action === 'attack' && p.linkT > 0 && (p.input.ready('s1', m.tick) || p.input.ready('s2', m.tick) || p.input.ready('s3', m.tick) || (p.energy >= ULT_COST && p.input.ready('ult', m.tick)));
+    const chainAttack = p.action === 'attack' && p.comboWindow > 0 && (p.input.ready('attack', m.tick) || p.input.ready('charge', m.tick));
     if (canAct(p) || chainAttack || linkSkill) {
-      if (p.buf.ult > 0 && p.energy >= ULT_COST) {
-        p.buf.ult = 0;
-        tryStartUlt(m, p);
+      const ult = p.energy >= ULT_COST ? p.input.take('ult', m.tick) : undefined;
+      if (ult && tryStartUlt(m, p)) {
+        p.actionSeq = ult.seq;
         continue;
       }
-      if (p.buf.s1 > 0 && p.cd[0] <= 0) {
-        p.buf.s1 = 0;
-        if (tryStartSkill(m, p, 0)) continue;
+      const skills = ['s1', 's2', 's3'] as const;
+      const slot = ([0, 1, 2] as const).find(which => p.cd[which] <= 0 && p.input.ready(skills[which], m.tick));
+      if (slot !== undefined) {
+        const press = p.input.take(skills[slot], m.tick)!;
+        if (tryStartSkill(m, p, slot, press)) {
+          p.actionSeq = press.seq;
+          continue;
+        }
       }
-      if (p.buf.s2 > 0 && p.cd[1] <= 0) {
-        p.buf.s2 = 0;
-        if (tryStartSkill(m, p, 1)) continue;
-      }
-      if (p.buf.s3 > 0 && p.cd[2] <= 0) {
-        p.buf.s3 = 0;
-        if (tryStartSkill(m, p, 2)) continue;
-      }
-      if (p.buf.charge > 0) {
-        p.buf.charge = 0;
+      const charge = p.input.take('charge', m.tick);
+      if (charge) {
+        p.actionSeq = charge.seq;
+        facePress(p, charge);
         tryStartCharge(m, p);
         continue;
       }
-      if (p.buf.attack > 0) {
-        p.buf.attack = 0;
+      const attack = p.input.take('attack', m.tick);
+      if (attack) {
+        p.actionSeq = attack.seq;
+        facePress(p, attack);
         tryStartAttack(m, p);
         continue;
       }
@@ -1396,6 +1698,7 @@ export function stepMatch(m: MatchState): Snapshot {
 
   resolvePlayerCollisions(m);
   stepArenaInteractives(m);
+  stepUpgradePickups(m);
 
   stepProjectiles(m);
   stepZones(m);
@@ -1433,10 +1736,23 @@ function buildSnapshot(m: MatchState, eventsStart: number): Snapshot {
         hp: p.hp,
         maxHp: p.maxHp,
         lives: p.lives,
+        maxLives: m.rules.lives,
         energy: p.energy,
         action: p.action,
-        actT: p.act ? p.act.t + (p.act.phase === 'active' ? p.act.windup : 0) : p.actT,
+        actT: p.actT,
         actDur: p.act ? p.act.windup + p.act.active + p.act.recovery : p.actDur,
+        actionSeq: p.act || p.action === 'dodge' ? p.actionSeq : undefined,
+        nextCombo: p.comboWindow > 0 && p.comboIndex > 0 ? Math.min(p.comboIndex + 1, ch.combo.length) : 1,
+        airChaseReady: p.action === 'skill3' && p.act?.phase === 'recover' && !!airChaseTarget(m, p),
+        stamina: Math.round(p.stamina * 10) / 10,
+        sprintLocked: p.sprintLock,
+        loadout: p.loadout,
+        skillCosts: p.kit.skills.map(s => s.staminaCost) as [number, number, number],
+        ultStaminaCost: p.kit.ult.staminaCost,
+        upgradeTokens: p.upgradeTokens,
+        skillLevels: [...p.skillLevels],
+        canDodgeCancel: canDodgeCancel(p),
+        braced: p.braceUntil > m.tick,
         hitstun: p.hitstun,
         invuln: p.invuln,
         slow: p.slowT > 0 ? p.slowMul : 0,
@@ -1459,12 +1775,15 @@ function buildSnapshot(m: MatchState, eventsStart: number): Snapshot {
         dmgDealt: p.dmgDealt,
       };
     }),
-    projs: m.projs.map((p) => ({ id: p.id, kind: p.kind, x: p.x, y: p.y, z: p.z, t: p.t, dur: p.dur, owner: p.owner })),
+    projs: m.projs.map((p) => ({ id: p.id, kind: p.kind, x: p.x, y: p.y, z: p.z, t: p.t, dur: p.dur, owner: p.owner,
+      landingX: p.lob ? p.tx : undefined, landingZ: p.lob ? p.tz : undefined, impactRadius: p.lob ? p.radius : undefined })),
     zones: m.zones.map((z) => ({ id: z.id, kind: z.kind, x: z.x, z: z.z, r: z.r, t: z.t, dur: z.dur, owner: z.owner })),
     boosts: m.boosts.map((b) => ({ id: b.id, x: b.x, z: b.z, active: b.active })),
+    upgradePickups: m.upgradePickups.map(chip => ({ ...chip })),
     events: m.events.slice(eventsStart),
     winner: m.winner,
     arenaR: m.arenaR,
+    rules: m.rules,
   };
 }
 

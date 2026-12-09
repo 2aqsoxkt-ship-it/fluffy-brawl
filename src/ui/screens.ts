@@ -1,21 +1,29 @@
 import { CHARS, getChar } from '../shared/characters.js';
 import type { CharId, PlayerBrief, RoomStateMsg } from '../shared/types.js';
 import type { PlayerResult } from '../shared/protocol.js';
+import { parseJoinEntry } from '../net/invite.js';
+import { RoomInvitePanel } from './room-invite-panel.js';
+import { MatchRulesPanel, ruleSummary } from './match-rules-panel.js';
+import type { MatchRules } from '../shared/rules.js';
+import { normalizeSkillLoadout, resolveLoadout } from '../shared/loadouts.js';
+import type { SkillLoadout } from '../shared/loadouts.js';
+import { openLoadoutPanel } from './loadout-panel.js';
+import type { PracticeBotMode } from '../net/session.js';
+import { getStage, isStageId, STAGE_IDS, STAGES } from '../shared/stages.js';
+import type { StageId } from '../shared/stages.js';
 
 const AVA: Record<CharId, string> = { duo: '🐾', office: '🪑', girl: '⚡' };
 
 export interface LobbyOpts {
   name: string;
-  sound: boolean;
-  haptics: boolean;
   status: 'connecting' | 'online' | 'offline';
   onQuick: () => void;
   onBrawl: () => void;
   onFriend: () => void;
   onSolo: () => void;
   onJoin: (code: string) => void;
-  onToggleSound: () => void;
-  onToggleHaptics: () => void;
+  joinDraft?: string;
+  onSettings: (trigger: HTMLElement) => void;
 }
 
 export interface SelectOpts {
@@ -23,21 +31,35 @@ export interface SelectOpts {
   sub: string;
   charId: CharId;
   joinCode?: string;
+  stageId?: StageId;
+  onStage?: (id: StageId) => void;
+  practiceBotMode?: PracticeBotMode;
+  rules?: MatchRules;
+  rulesScope?: 'solo' | 'prepare';
+  onRules?: (rules: MatchRules) => void;
+  onPracticeBotMode?: (mode: PracticeBotMode) => void;
   confirmLabel: string;
   onPick: (id: CharId) => void;
+  getLoadout?: (char: CharId) => SkillLoadout;
+  onLoadout?: (char: CharId, loadout: SkillLoadout) => void;
   onConfirm: () => void;
   onBack: () => void;
   onRotate: (dx: number) => void;
 }
 
 export interface RoomHandlers {
-  onCopy: () => void;
+  inviteUrl: string | null;
+  inviteScope: 'public' | 'lan' | 'local';
+  rules: MatchRules;
+  onRules?: (rules: MatchRules) => void;
+  onStage: (id: StageId) => void;
   onReady: () => void;
   onStart: () => void;
   onAddBot: () => void;
   onLeave: () => void;
   onSize: (n: 2 | 3) => void;
   onPick: (c: CharId) => void;
+  onLoadout?: (char: CharId, loadout: SkillLoadout) => void;
 }
 
 export class Screens {
@@ -46,6 +68,10 @@ export class Screens {
   private toastTimer = 0;
   private layer: HTMLElement | null = null;
   private roomLayer: HTMLElement | null = null;
+  private invitePanel: RoomInvitePanel;
+  private skillGuide: HTMLElement | null = null;
+  private rulesPanel: MatchRulesPanel;
+  private loadoutClose: (() => void) | null = null;
   private resultLayer: HTMLElement | null = null;
   private charId: CharId = 'duo';
   private opts: SelectOpts | null = null;
@@ -54,9 +80,15 @@ export class Screens {
   constructor(host: HTMLElement, toastEl: HTMLElement) {
     this.host = host;
     this.toastEl = toastEl;
+    this.invitePanel = new RoomInvitePanel(host);
+    this.rulesPanel = new MatchRulesPanel(host);
   }
 
   private clear() {
+    this.closeLoadout();
+    this.rulesPanel.close(false);
+    this.closeSkillGuide(false);
+    this.invitePanel.close(false);
     this.host.innerHTML = '';
     this.layer = null;
     this.roomLayer = null;
@@ -64,6 +96,10 @@ export class Screens {
   }
 
   hideAll() {
+    this.closeLoadout();
+    this.rulesPanel.close(false);
+    this.closeSkillGuide(false);
+    this.invitePanel.close(false);
     this.host.innerHTML = '';
     this.layer = null;
     this.roomLayer = null;
@@ -95,12 +131,11 @@ export class Screens {
           <span class="kicker">MOBILE · 3D ARENA · 60FPS</span>
           <h1>毛茸茸乱斗</h1>
           <div class="en">FLUFFY BRAWL MOBILE</div>
-          <p class="desc">霓虹天台，90 秒，2 条命。把对面打下去，或者被打下去。</p>
+          <p class="desc">港口、山谷、熔炉。90 秒，2 条命，把对面打出擂台。</p>
         </div>
         <div class="lobby-tools">
           <span class="chip connecting"><i></i><span class="net-txt">连接中</span></span>
-          <button class="toggle ${o.sound ? 'on' : ''}" data-t="sound">${o.sound ? '🔊' : '🔇'} 音效</button>
-          <button class="toggle ${o.haptics ? 'on' : ''}" data-t="haptics">${o.haptics ? '📳' : '📴'} 震动</button>
+          <button type="button" class="toggle settings-trigger" data-a="settings" aria-haspopup="dialog">⚙ 设置</button>
         </div>
       </div>
       <div class="lobby-actions">
@@ -111,7 +146,7 @@ export class Screens {
       </div>
       <div class="lobby-foot">
         <div class="join-row">
-          <input inputmode="numeric" maxlength="4" placeholder="房号" aria-label="房间号" />
+          <input inputmode="numeric" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="房号 / 粘贴好友邀请" aria-label="输入房号或粘贴好友邀请" />
           <button data-a="join">加入房间</button>
         </div>
         <span>昵称 · ${escapeHtml(o.name)}　|　横屏 · 触控 · 支持微信内打开</span>
@@ -131,39 +166,37 @@ export class Screens {
         if (a === 'solo') o.onSolo();
       });
     });
-    el.querySelector('[data-t="sound"]')?.addEventListener('click', o.onToggleSound);
-    el.querySelector('[data-t="haptics"]')?.addEventListener('click', o.onToggleHaptics);
+    const settings = el.querySelector<HTMLButtonElement>('.lobby-tools [data-a="settings"]');
+    settings?.addEventListener('click', () => o.onSettings(settings));
     const input = el.querySelector('.join-row input') as HTMLInputElement;
+    input.value = o.joinDraft ?? '';
     const joinBtn = el.querySelector('[data-a="join"]') as HTMLButtonElement;
     const doJoin = () => {
-      const code = input.value.replace(/\D/g, '').slice(0, 4);
-      if (code.length !== 4) {
-        this.toast('请输入 4 位房号');
+      const entry = parseJoinEntry(input.value, location.href);
+      if ('error' in entry) {
+        this.toast(entry.error === 'other-server' ? '邀请来自另一个游戏地址，请直接打开原链接' : '请输入完整的 4 位房号，或粘贴好友邀请');
+        input.setAttribute('aria-invalid', 'true');
         return;
       }
-      o.onJoin(code);
+      o.onJoin(entry.code);
     };
     joinBtn.addEventListener('click', doJoin);
     input.addEventListener('keydown', (e) => {
       if (e.key === 'Enter') doJoin();
     });
     input.addEventListener('input', () => {
-      input.value = input.value.replace(/\D/g, '').slice(0, 4);
+      input.removeAttribute('aria-invalid');
     });
-  }
-
-  updateLobbyToggles(sound: boolean, haptics: boolean) {
-    if (!this.layer) return;
-    const s = this.layer.querySelector('[data-t="sound"]') as HTMLButtonElement | null;
-    const h = this.layer.querySelector('[data-t="haptics"]') as HTMLButtonElement | null;
-    if (s) {
-      s.classList.toggle('on', sound);
-      s.textContent = `${sound ? '🔊' : '🔇'} 音效`;
-    }
-    if (h) {
-      h.classList.toggle('on', haptics);
-      h.textContent = `${haptics ? '📳' : '📴'} 震动`;
-    }
+    input.addEventListener('paste', (event) => {
+      const value = event.clipboardData?.getData('text') ?? '';
+      if (!value) return;
+      const entry = parseJoinEntry(value, location.href);
+      if ('code' in entry) {
+        event.preventDefault();
+        input.value = entry.code;
+        input.removeAttribute('aria-invalid');
+      }
+    });
   }
 
   showSelect(o: SelectOpts) {
@@ -178,7 +211,11 @@ export class Screens {
           <button class="ghost-btn" data-a="back">‹ 返回</button>
           <span class="mode-tag">${escapeHtml(o.mode)} <b>${escapeHtml(o.sub)}</b></span>
         </div>
-        ${o.joinCode ? `<span class="mode-tag">ROOM <b>${escapeHtml(o.joinCode)}</b></span>` : '<span class="mode-tag">SELECT YOUR FIGHTER</span>'}
+        <div class="select-options">
+          ${o.stageId ? stageSelector(o.stageId) : o.joinCode ? `<span class="mode-tag">ROOM <b>${escapeHtml(o.joinCode)}</b></span>` : '<span class="mode-tag">SELECT YOUR FIGHTER</span>'}
+          ${o.practiceBotMode ? practiceBotSelector(o.practiceBotMode) : ''}
+          ${o.rules && o.onRules ? `<button type="button" class="match-rules-trigger" data-a="rules" aria-haspopup="dialog" title="${escapeHtml(ruleSummary(o.rules))}">对局规则</button>` : ''}
+        </div>
       </div>
       <div class="sel-info">
         <div class="idx"></div>
@@ -210,6 +247,20 @@ export class Screens {
 
     el.querySelector('[data-a="back"]')?.addEventListener('click', o.onBack);
     el.querySelector('[data-a="confirm"]')?.addEventListener('click', o.onConfirm);
+    onStageChoice(el, o.onStage);
+    const rulesButton = el.querySelector<HTMLButtonElement>('[data-a="rules"]');
+    if (rulesButton && o.rules && o.onRules) {
+      let current = o.rules;
+      rulesButton.onclick = () => this.rulesPanel.open(current, el, o.rulesScope ?? 'solo', next => {
+        current = next;
+        rulesButton.title = ruleSummary(next);
+        o.onRules?.(next);
+      });
+    }
+    el.querySelector<HTMLSelectElement>('.practice-bot-picker select')?.addEventListener('change', (ev) => {
+      const value = (ev.currentTarget as HTMLSelectElement).value;
+      if (value === 'active' || value === 'stationary') o.onPracticeBotMode?.(value);
+    });
 
     // 滑动旋转
     const swipe = el.querySelector('.sel-swipe') as HTMLDivElement;
@@ -257,25 +308,106 @@ export class Screens {
       .join('');
     const skills = this.layer.querySelector('.skill-mini') as HTMLDivElement;
     const nums = ['①', '②', '③'];
-    const skillRows = ch.skills
+    const resolved = resolveLoadout(id, this.opts?.getLoadout?.(id));
+    const skillRows = resolved.skills
       .map((s, idx) => {
         const tag = s.tags[0] ? `<b style="margin-left:4px;font-size:9px;color:${s.breaker ? '#ffd166' : '#6cf5ff'}">[${escapeHtml(s.tags[0])}]</b>` : '';
         return `<div><em>${nums[idx]}</em>${s.icon} ${escapeHtml(s.name)}${tag}</div>`;
       })
       .join('');
-    const routeRow = ch.routes[0]
-      ? `<div style="font-size:10px;opacity:.78;margin-top:2px;color:#bde9ff">连招：${escapeHtml(ch.routes[0].seq)}</div>`
-      : '';
-    skills.innerHTML = `${skillRows}<div class="ult"><em>★</em>${escapeHtml(ch.ult.name)}</div>${routeRow}`;
+    skills.innerHTML = `${skillRows}<div class="ult"><em>★</em>${escapeHtml(resolved.ult.name)}</div>
+      <div class="skill-actions">
+        <button type="button" class="skill-guide-trigger" data-a="skill-guide" aria-haspopup="dialog">招式说明</button>
+        ${this.opts?.onLoadout ? '<button type="button" class="skill-guide-trigger" data-a="loadout" aria-haspopup="dialog">自选配招</button>' : ''}
+      </div>`;
+    skills.querySelector<HTMLButtonElement>('[data-a="skill-guide"]')!.onclick = () => this.openSkillGuide();
+    const loadoutButton = skills.querySelector<HTMLButtonElement>('[data-a="loadout"]');
+    if (loadoutButton) loadoutButton.onclick = () => {
+      this.closeLoadout();
+      this.loadoutClose = openLoadoutPanel({
+        charId: id, loadout: normalizeSkillLoadout(this.opts?.getLoadout?.(id), id), trigger: loadoutButton,
+        onConfirm: loadout => {
+          this.opts?.onLoadout?.(id, loadout);
+          this.selectChar(id);
+          this.layer?.querySelector<HTMLElement>('[data-a="loadout"]')?.focus({ preventScroll: true });
+        },
+      });
+    };
+  }
+
+  private openSkillGuide() {
+    if (this.skillGuide || !this.layer?.classList.contains('select')) return;
+    const ch = getChar(this.charId);
+    const resolved = resolveLoadout(ch.id, this.opts?.getLoadout?.(ch.id));
+    const nums = ['①', '②', '③'];
+    const upgrades = ['命中后，可用闪避取消收招。', '命中留下标记，再用普攻击中可打断对手。', '命中后获得一次架势保护，抵抗下次非大招命中的硬直。'];
+    const layer = document.createElement('div');
+    layer.className = 'skill-guide-overlay';
+    layer.innerHTML = `
+      <section class="skill-guide-card" role="dialog" aria-modal="true" aria-labelledby="skill-guide-title">
+        <header><div><p>招式说明 · ${escapeHtml(ch.short)}</p><h2 id="skill-guide-title">${escapeHtml(ch.name)}</h2></div>
+          <button type="button" aria-label="关闭招式说明">×</button>
+        </header>
+        <div class="skill-guide-grid">
+          ${resolved.skills.map((s,i) => `<article><h3><span>${nums[i]}</span> ${escapeHtml(s.name)} <small>${s.cd} 秒 · ${s.staminaCost ?? '–'} 体力</small></h3>
+            <p>${escapeHtml(s.desc)}</p><p class="skill-guide-level"><b>升到 Lv2</b> ${escapeHtml(upgrades[i])}</p>
+            <div class="skill-guide-tags">${s.tags.map(tag => `<span>${escapeHtml(tag)}</span>`).join('')}</div>
+          </article>`).join('')}
+          <article class="skill-guide-ult"><h3><span>✦</span> ${escapeHtml(resolved.ult.name)} <small>满能量 · ${resolved.ult.staminaCost} 体力</small></h3><p>${escapeHtml(resolved.ult.desc)}</p><p class="skill-guide-level"><b>升到 Lv2</b> 开大时解除减速，短时间免受减速。</p></article>
+        </div>
+        ${ch.routes.length ? `<div class="skill-guide-routes"><h3>连招参考</h3>${ch.routes.map(route => `<p><b>${escapeHtml(route.name)}</b> ${escapeHtml(route.seq)}</p>`).join('')}</div>` : ''}
+      </section>
+    `;
+    const close = layer.querySelector('button')!;
+    this.layer.inert = true;
+    this.host.append(layer);
+    this.skillGuide = layer;
+    close.addEventListener('click', () => this.closeSkillGuide());
+    layer.addEventListener('click', (e) => { if (e.target === layer) this.closeSkillGuide(); });
+    layer.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') { e.preventDefault(); this.closeSkillGuide(); }
+      else if (e.key === 'Tab') { e.preventDefault(); close.focus(); }
+    });
+    close.focus({ preventScroll: true });
+  }
+
+  private closeLoadout() {
+    this.loadoutClose?.();
+    this.loadoutClose = null;
+  }
+
+  private closeSkillGuide(restoreFocus = true) {
+    if (!this.skillGuide) return;
+    this.skillGuide.remove();
+    this.skillGuide = null;
+    const select = this.layer;
+    if (!select || !select.classList.contains('select')) return;
+    select.inert = false;
+    if (restoreFocus) select.querySelector<HTMLElement>('[data-a="skill-guide"]')?.focus({ preventScroll: true });
+  }
+
+  setRoomRequestPending(label: string | null) {
+    const confirm = this.layer?.querySelector<HTMLButtonElement>('[data-a="confirm"]');
+    const back = this.layer?.querySelector<HTMLButtonElement>('[data-a="back"]');
+    const caption = confirm?.querySelector('span');
+    if (confirm && caption) {
+      confirm.disabled = label !== null;
+      confirm.setAttribute('aria-busy', String(label !== null));
+      if (label && confirm.dataset.originalLabel === undefined) confirm.dataset.originalLabel = caption.textContent ?? '';
+      caption.textContent = label ?? confirm.dataset.originalLabel ?? caption.textContent;
+    }
+    if (back) back.disabled = label !== null;
   }
 
   showRoom(room: RoomStateMsg, h: RoomHandlers) {
+    this.closeSkillGuide(false);
     this.roomLayer?.remove();
     const mp = room.maxPlayers;
     const me = room.players.find((p) => p.id === room.selfId);
     const isHost = room.hostId === room.selfId;
     const el = document.createElement('div');
     el.className = 'modal-back';
+    el.dataset.roomCode = room.code;
     const slots = Array.from({ length: mp })
       .map((_, i) => {
         const p = room.players[i];
@@ -294,9 +426,14 @@ export class Screens {
           <h3>好友房 · ${mp === 3 ? '三人乱斗' : '1v1 单挑'}</h3>
           <div class="code-block">
             <b>${room.code}</b>
-            <button class="copy" data-a="copy">复制邀请链接</button>
+            <button type="button" class="copy room-invite-trigger" data-a="invite" aria-haspopup="dialog">邀请好友</button>
           </div>
         </div>
+        <div class="room-stage">
+          ${isHost ? stageSelector(getStage(room.stageId).id) : `<span class="mode-tag">地图 <b>${escapeHtml(getStage(room.stageId).name)}</b></span>`}
+        </div>
+        <div class="room-rule-summary"><span>${escapeHtml(ruleSummary(h.rules))}</span>${isHost && h.onRules
+          ? '<button type="button" class="match-rules-trigger" data-a="rules" aria-haspopup="dialog">对局规则</button>' : ''}</div>
         ${
           room.phase === 'select'
             ? `<div class="size-row">
@@ -310,6 +447,7 @@ export class Screens {
         <div class="pick-row">
           <span class="size-label">我的角色</span>
           ${CHARS.map((c) => `<button class="chip ${me?.charId === c.id ? 'on' : ''}" data-pick="${c.id}">${AVA[c.id]} ${escapeHtml(c.name)}</button>`).join('')}
+          ${me?.charId && h.onLoadout ? '<button type="button" class="chip" data-a="loadout" aria-haspopup="dialog">自选配招</button>' : ''}
         </div>
         <div class="room-actions">
           <button class="pill" data-a="leave">离开</button>
@@ -321,11 +459,29 @@ export class Screens {
     `;
     this.host.appendChild(el);
     this.roomLayer = el;
-    el.querySelector('[data-a="copy"]')?.addEventListener('click', h.onCopy);
+    this.invitePanel.syncRoom(room.code, el);
+    this.rulesPanel.syncRoom(room.code, el);
+    const loadoutButton = el.querySelector<HTMLButtonElement>('[data-a="loadout"]');
+    if (loadoutButton && me?.charId && h.onLoadout) loadoutButton.onclick = () => {
+      if (!me.charId) return;
+      const charId = me.charId;
+      this.closeLoadout();
+      this.loadoutClose = openLoadoutPanel({
+        charId, loadout: normalizeSkillLoadout(me.loadout, charId), trigger: loadoutButton,
+        onConfirm: loadout => h.onLoadout?.(charId, loadout),
+      });
+    };
+    el.querySelector('[data-a="rules"]')?.addEventListener('click', () => {
+      if (h.onRules) this.rulesPanel.open(h.rules, el, room.code, h.onRules);
+    });
+    el.querySelector('[data-a="invite"]')?.addEventListener('click', () => {
+      this.invitePanel.open({ code: room.code, url: h.inviteUrl, scope: h.inviteScope }, el);
+    });
     el.querySelector('[data-a="ready"]')?.addEventListener('click', h.onReady);
     el.querySelector('[data-a="bot"]')?.addEventListener('click', h.onAddBot);
     el.querySelector('[data-a="start"]')?.addEventListener('click', h.onStart);
     el.querySelector('[data-a="leave"]')?.addEventListener('click', h.onLeave);
+    onStageChoice(el, h.onStage);
     el.querySelectorAll<HTMLButtonElement>('[data-size]').forEach((b) => {
       b.addEventListener('click', () => {
         if (b.disabled) return;
@@ -342,6 +498,9 @@ export class Screens {
   }
 
   hideRoom() {
+    this.closeLoadout();
+    this.rulesPanel.close(false);
+    this.invitePanel.close(false);
     this.roomLayer?.remove();
     this.roomLayer = null;
   }
@@ -403,6 +562,28 @@ export class Screens {
     if (el) el.textContent = `已就位 ${players.filter((p) => p.online).length}/${players.length}`;
     void this.opts;
   }
+}
+
+function stageSelector(selected: StageId) {
+  return `<label class="stage-picker"><span>地图</span><select aria-label="选择地图">${STAGE_IDS.map((id) =>
+    `<option value="${id}"${selected === id ? ' selected' : ''}>${escapeHtml(STAGES[id].name)}</option>`).join('')}</select></label>`;
+}
+
+function practiceBotSelector(selected: PracticeBotMode) {
+  return `<label class="practice-bot-picker">
+    <span>人机</span>
+    <select aria-label="练习人机行为">
+      <option value="active"${selected === 'active' ? ' selected' : ''}>可动</option>
+      <option value="stationary"${selected === 'stationary' ? ' selected' : ''}>不可动（站桩）</option>
+    </select>
+  </label>`;
+}
+
+function onStageChoice(el: HTMLElement, apply?: (id: StageId) => void) {
+  el.querySelector<HTMLSelectElement>('.stage-picker select')?.addEventListener('change', (ev) => {
+    const id = (ev.currentTarget as HTMLSelectElement).value;
+    if (isStageId(id)) apply?.(id);
+  });
 }
 
 function escapeHtml(s: string) {

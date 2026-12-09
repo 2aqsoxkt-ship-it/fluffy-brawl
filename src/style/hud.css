@@ -635,3 +635,59 @@
   box-shadow: 0 0 8px rgba(108, 245, 255, 0.65);
   transition: transform 0.08s linear;
 }
+.meter-line {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin-top: 3px;
+}
+.meter-line .energy {
+  flex: 1 1 auto;
+  min-width: 10px;
+  margin-top: 0;
+}
+.energy-text {
+  min-width: 53px;
+  color: #bddef7;
+  font-size: 9px;
+  line-height: 1.15;
+  text-align: right;
+  white-space: nowrap;
+}
+.ult-ready .energy-text {
+  color: #ffd166;
+  font-weight: 700;
+}
+
+#hud-root[data-health-bars="self"] .pcard.foe .hpbar,
+#hud-root[data-health-bars="hidden"] .pcard .hpbar {
+  display: none;
+}
+
+.stamina-line[hidden] { display: none; }
+.stamina-meter {
+  position: relative;
+  flex: 1 1 auto;
+  height: 4px;
+  min-width: 10px;
+  overflow: hidden;
+  border-radius: 3px;
+  background: rgba(255,255,255,.1);
+}
+.stamina-fill {
+  position: absolute;
+  inset: 0;
+  transform-origin: left center;
+  background: linear-gradient(90deg,#46c8ad,#a4eca6);
+  transition: transform .1s linear;
+}
+.stamina-text {
+  min-width: 53px;
+  color: #c8f4da;
+  font-size: 9px;
+  line-height: 1.15;
+  text-align: right;
+  white-space: nowrap;
+}
+.stamina-line.exhausted .stamina-fill { background: #efac63; }
+.stamina-line.exhausted .stamina-text { color: #ffd19e; }

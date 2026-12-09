@@ -1,8 +1,14 @@
 /** 极轻量 WebAudio 合成音效：不加载任何音频文件，首帧点击后解锁 */
 export class Sfx {
   private ctx: AudioContext | null = null;
-  enabled = true;
+  private audioEnabled = true;
   private master: GainNode | null = null;
+
+  get enabled(): boolean { return this.audioEnabled; }
+  set enabled(value: boolean) {
+    this.audioEnabled = value;
+    if (this.master) this.master.gain.value = value ? 0.45 : 0;
+  }
 
   unlock() {
     if (this.ctx) {
@@ -13,7 +19,7 @@ export class Sfx {
     if (!AC) return;
     this.ctx = new AC();
     this.master = this.ctx.createGain();
-    this.master.gain.value = 0.45;
+    this.master.gain.value = this.audioEnabled ? 0.45 : 0;
     this.master.connect(this.ctx.destination);
   }
 
