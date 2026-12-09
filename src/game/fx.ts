@@ -128,6 +128,16 @@ export class Fx {
   group = new THREE.Group();
   private items: Item[] = [];
   private trailTimer = 0;
+  private density = 1;
+
+  /** Decorative particles only. Hit traces, warnings, rings and objectives remain visible. */
+  setParticleDensity(value: number) {
+    this.density = Math.max(.2, Math.min(1, value));
+  }
+
+  private particles(n: number) {
+    return Math.max(1, Math.round(n * this.density));
+  }
 
   add(obj: THREE.Object3D, dur: number, tick: Item['tick'], onEnd?: () => void) {
     this.group.add(obj);
@@ -245,7 +255,7 @@ export class Fx {
   hitSpark(pos: THREE.Vector3, color: number, heavy = false) {
     const group = new THREE.Group();
     group.position.copy(pos);
-    const n = heavy ? 12 : 7;
+    const n = this.particles(heavy ? 12 : 7);
     const parts: { s: THREE.Sprite; vx: number; vy: number; vz: number }[] = [];
     for (let i = 0; i < n; i += 1) {
       const s = glowSprite(i % 3 === 0 ? 0xffffff : color, heavy ? 0.5 : 0.32, 1);
@@ -280,7 +290,7 @@ export class Fx {
     const mat = new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.8, side: THREE.DoubleSide, blending: THREE.AdditiveBlending, depthWrite: false });
     const m = new THREE.Mesh(shared.ring, mat);
     m.position.copy(pos);
-    m.position.y = Math.max(0.08, pos.y * 0.25);
+    m.position.y = pos.y + .012; // Keep contact and terrain rings at their actual world level.
     m.rotation.x = -Math.PI / 2;
     m.scale.setScalar(size);
     this.add(
@@ -317,7 +327,7 @@ export class Fx {
   }
 
   dust(pos: THREE.Vector3, color = 0xbfeaff, count = 6) {
-    for (let i = 0; i < count; i += 1) {
+    for (let i = 0, n = this.particles(count); i < n; i += 1) {
       const s = glowSprite(color, 0.3, 0.6);
       s.position.copy(pos);
       s.position.y = 0.06;
@@ -335,7 +345,7 @@ export class Fx {
 
   auraBurst(pos: THREE.Vector3, color: number, radius = 2.4) {
     this.ringShock(pos, radius, color, 0.5);
-    for (let i = 0; i < 16; i += 1) {
+    for (let i = 0, n = this.particles(16); i < n; i += 1) {
       const s = glowSprite(color, 0.4, 0.9);
       s.position.copy(pos);
       const a = (i / 16) * Math.PI * 2;
@@ -405,7 +415,7 @@ export class Fx {
       mat.map?.dispose();
       mat.dispose();
     });
-    for (let i = 0; i < 10; i += 1) {
+    for (let i = 0, n = this.particles(10); i < n; i += 1) {
       const s = glowSprite(0xd8a06a, 0.5, 0.5);
       s.position.copy(pos).setY(0.1);
       s.position.x += (Math.random() - 0.5) * radius;

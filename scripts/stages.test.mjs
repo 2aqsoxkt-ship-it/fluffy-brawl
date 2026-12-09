@@ -162,6 +162,16 @@ test('camera: two opposite edges and a three-way spread remain inside phone fram
     [{ x:0,z:-10.7,y:0,height:1.4,radius:.7,local:true }, { x:0,z:10.7,y:1.2,height:1.6,radius:.5 }],
     [{ x:10.7,z:1.8,y:0,height:1.4,radius:.7,local:true }, { x:-10.7,z:1.8,y:0,height:1.6,radius:.5 }, { x:0,z:-10.7,y:1.5,height:1.4,radius:.7 }],
   ];
+  const depthView = new THREE.PerspectiveCamera(40, 844 / 390, .1, 220);
+  const cinematic = new BattleCamera(depthView);
+  const depth = (enabled) => {
+    for (let k = 0; k < 180; k += 1) cinematic.update(1 / 60, close, 0, null, enabled);
+    const direction = depthView.getWorldDirection(new THREE.Vector3());
+    assert.ok(Math.abs(direction.x) < .0001, 'depth does not rotate stick axes');
+    return Math.asin(-direction.y) * 180 / Math.PI;
+  };
+  assert.ok(depth(true) < 38, 'close scene shapes have a lower viewing angle');
+  assert.ok(depth(false) > 42, 'reduced camera motion uses stable normal framing');
   for (const [w,h] of [[844,390],[667,375]]) {
     const c = new THREE.PerspectiveCamera(40,w/h,.1,220);
     const ctl = new BattleCamera(c);

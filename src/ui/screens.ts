@@ -11,6 +11,9 @@ import { openLoadoutPanel } from './loadout-panel.js';
 import type { PracticeBotMode } from '../net/session.js';
 import { getStage, isStageId, STAGE_IDS, STAGES } from '../shared/stages.js';
 import type { StageId } from '../shared/stages.js';
+import { getUtility } from '../shared/utility.js';
+import type { UtilityId } from '../shared/utility.js';
+import { CombatUtilityPanel } from './combat-utility-panel.js';
 
 const AVA: Record<CharId, string> = { duo: '🐾', office: '🪑', girl: '⚡' };
 
@@ -49,6 +52,8 @@ export interface SelectOpts {
   onPick: (id: CharId) => void;
   getLoadout?: (char: CharId) => SkillLoadout;
   onLoadout?: (char: CharId, loadout: SkillLoadout) => void;
+  utilityId?: UtilityId;
+  onUtility?: (utilityId: UtilityId) => void;
   onConfirm: () => void;
   onBack: () => void;
   onRotate: (dx: number) => void;
@@ -67,6 +72,7 @@ export interface RoomHandlers {
   onSize: (n: 2 | 3) => void;
   onPick: (c: CharId) => void;
   onLoadout?: (char: CharId, loadout: SkillLoadout) => void;
+  onUtility?: (utilityId: UtilityId) => void;
 }
 
 export class Screens {
@@ -80,6 +86,7 @@ export class Screens {
   private controlGuide: { overlay: HTMLElement; trigger: HTMLButtonElement; lobby: HTMLElement; inert: boolean } | null = null;
   private rulesPanel: MatchRulesPanel;
   private loadoutClose: (() => void) | null = null;
+  private utilityPanel: CombatUtilityPanel;
   private resultLayer: HTMLElement | null = null;
   private charId: CharId = 'duo';
   private opts: SelectOpts | null = null;
@@ -90,9 +97,11 @@ export class Screens {
     this.toastEl = toastEl;
     this.invitePanel = new RoomInvitePanel(host);
     this.rulesPanel = new MatchRulesPanel(host);
+    this.utilityPanel = new CombatUtilityPanel(host);
   }
 
   private clear() {
+    this.utilityPanel.close(false);
     this.closeLoadout();
     this.rulesPanel.close(false);
     this.closeSkillGuide(false);
@@ -105,6 +114,7 @@ export class Screens {
   }
 
   hideAll() {
+    this.utilityPanel.close(false);
     this.closeLoadout();
     this.rulesPanel.close(false);
     this.closeSkillGuide(false);
@@ -241,7 +251,7 @@ export class Screens {
               <div><dt>普攻</dt><dd>点按普攻，长按后松手打蓄力重击</dd></div>
               <div><dt>技能</dt><dd>点按施放；可瞄准的技能可拖动后松手</dd></div>
               <div><dt>防守</dt><dd>点「闪/挡」闪避，长按格挡</dd></div>
-              <div><dt>其他</dt><dd>右侧大招；仅猫狗可以换位</dd></div>
+              <div><dt>其他</dt><dd>右侧大招、战术技；仅猫狗可以换位</dd></div>
             </dl>
           </section>
           <section aria-labelledby="guide-keyboard-title">
@@ -251,11 +261,11 @@ export class Screens {
               <div><dt>普攻</dt><dd><kbd>J</kbd> 普攻 · <kbd>O</kbd> 蓄力重击</dd></div>
               <div><dt>技能</dt><dd><kbd>K</kbd> 技能 1 · <kbd>L</kbd> 技能 2 · <kbd>I</kbd> 技能 3</dd></div>
               <div><dt>防守</dt><dd><kbd>空格</kbd> 闪避 · 按住 <kbd>H</kbd> 格挡</dd></div>
-              <div><dt>其他</dt><dd><kbd>U</kbd> 大招 · <kbd>E</kbd> 猫狗换位</dd></div>
+              <div><dt>其他</dt><dd><kbd>U</kbd> 大招 · <kbd>F</kbd> 战术技 · <kbd>E</kbd> 猫狗换位</dd></div>
             </dl>
           </section>
         </div>
-        <footer class="control-guide-foot"><p>冲刺和技能消耗体力，大招还要满能量。拾取强化芯片后，点技能旁的「＋」。</p><button type="button" class="pill primary" data-guide="done">知道了</button></footer>
+        <footer class="control-guide-foot"><p>普攻按钮的圆环表示收招间隔，等圆环走完再继续连。技能和冲刺消耗体力；大招还要满能量。</p><button type="button" class="pill primary" data-guide="done">知道了</button></footer>
       </section>`;
     this.controlGuide = { overlay, trigger, lobby, inert: lobby.inert };
     this.host.append(overlay);
@@ -316,6 +326,7 @@ export class Screens {
       <div class="sel-swipe"></div>
       <div class="swipe-hint">← 滑动旋转角色 →</div>
       <div class="sel-cards"></div>
+      ${o.onUtility ? '<button type="button" class="select-utility-trigger" data-a="utility-pick" aria-haspopup="dialog" aria-expanded="false"></button>' : ''}
       <button class="confirm-btn" data-a="confirm"><span>${escapeHtml(o.confirmLabel)}</span><small>READY</small></button>
     `;
     this.host.appendChild(el);
@@ -336,6 +347,17 @@ export class Screens {
 
     el.querySelector('[data-a="back"]')?.addEventListener('click', o.onBack);
     el.querySelector('[data-a="confirm"]')?.addEventListener('click', o.onConfirm);
+    const utility = el.querySelector<HTMLButtonElement>('[data-a="utility-pick"]');
+    if (utility && o.onUtility) {
+      let selected = getUtility(o.utilityId).id;
+      const label = () => { utility.textContent = '战术技 · ' + getUtility(selected).name; };
+      label();
+      utility.onclick = () => this.utilityPanel.open(utility, selected, next => {
+        selected = next;
+        label();
+        o.onUtility?.(next);
+      });
+    }
     onStageChoice(el, o.onStage);
     const rulesButton = el.querySelector<HTMLButtonElement>('[data-a="rules"]');
     if (rulesButton && o.rules && o.onRules) {
@@ -497,6 +519,8 @@ export class Screens {
       caption.textContent = label ?? confirm.dataset.originalLabel ?? caption.textContent;
     }
     if (back) back.disabled = label !== null;
+    const utility = this.layer?.querySelector<HTMLButtonElement>('[data-a="utility-pick"]');
+    if (utility) utility.disabled = label !== null;
   }
 
   showRoom(room: RoomStateMsg, h: RoomHandlers) {
@@ -507,6 +531,7 @@ export class Screens {
     const isHost = room.hostId === room.selfId;
     const el = document.createElement('div');
     el.className = 'modal-back';
+    if (h.onUtility) el.classList.add('utility-room-layer');
     el.dataset.roomCode = room.code;
     const slots = Array.from({ length: mp })
       .map((_, i) => {
@@ -521,7 +546,7 @@ export class Screens {
       })
       .join('');
     el.innerHTML = `
-      <div class="room-panel">
+      <div class="room-panel${h.onUtility ? ' room-with-utility' : ''}">
         <div class="room-head">
           <h3>好友房 · ${mp === 3 ? '三人乱斗' : '1v1 单挑'}</h3>
           <div class="code-block">
@@ -548,6 +573,7 @@ export class Screens {
           <span class="size-label">我的角色</span>
           ${CHARS.map((c) => `<button class="chip ${me?.charId === c.id ? 'on' : ''}" data-pick="${c.id}">${AVA[c.id]} ${escapeHtml(c.name)}</button>`).join('')}
           ${me?.charId && h.onLoadout ? '<button type="button" class="chip" data-a="loadout" aria-haspopup="dialog">自选配招</button>' : ''}
+          ${me && h.onUtility ? '<button type="button" class="chip combat-utility-room-trigger" data-a="utility-pick" aria-haspopup="dialog" aria-expanded="false"></button>' : ''}
         </div>
         <div class="room-actions">
           <button class="pill" data-a="leave">离开</button>
@@ -561,6 +587,13 @@ export class Screens {
     this.roomLayer = el;
     this.invitePanel.syncRoom(room.code, el);
     this.rulesPanel.syncRoom(room.code, el);
+    const utility = el.querySelector<HTMLButtonElement>('[data-a="utility-pick"]');
+    if (utility && h.onUtility) {
+      const current = getUtility(me?.utilityId);
+      utility.textContent = '战术技 · ' + current.name;
+      utility.onclick = () => this.utilityPanel.open(utility, current.id, next => h.onUtility?.(next), room.code);
+    }
+    this.utilityPanel.syncRoom(room.code, utility);
     const loadoutButton = el.querySelector<HTMLButtonElement>('[data-a="loadout"]');
     if (loadoutButton && me?.charId && h.onLoadout) loadoutButton.onclick = () => {
       if (!me.charId) return;
@@ -598,6 +631,7 @@ export class Screens {
   }
 
   hideRoom() {
+    if (this.roomLayer) this.utilityPanel.close(false);
     this.closeLoadout();
     this.rulesPanel.close(false);
     this.invitePanel.close(false);

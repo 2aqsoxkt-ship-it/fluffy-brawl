@@ -277,6 +277,33 @@
   font-size: 8px;
 }
 
+/* 左下方的空位不占施放、强化或摇杆的触控区。 */
+.btn-utility {
+  right: 201px;
+  bottom: 8px;
+  width: 51px;
+  height: 51px;
+  border-radius: 15px;
+  border-color: #7587bd;
+  color: #c4d4f6;
+  background: radial-gradient(circle at 30% 24%, #263b65, #111c33 75%);
+}
+.btn-utility .ico { font-size: 18px; }
+.btn-utility .label { color: #d5e0f7; letter-spacing: .025em; }
+.btn-utility .utility-hint {
+  position: absolute;
+  top: 4px;
+  right: 6px;
+  color: #bdcff1;
+  font: 700 8px/1 var(--mono);
+  opacity: .9;
+  pointer-events: none;
+}
+.btn-utility .cd { border-radius: inherit; }
+.btn-utility[aria-disabled="true"] { filter: saturate(.62); }
+.btn-utility.utility-ready { border-color: #a7c9ff; color: #e7f1ff; box-shadow: 0 0 10px #abc2f63a, inset 0 0 9px #b0c8f32e; }
+.btn-utility:focus-visible { outline: 2px solid #bad6ff; outline-offset: 2px; }
+
 /* 冷却遮罩 */
 .cd {
   position: absolute;

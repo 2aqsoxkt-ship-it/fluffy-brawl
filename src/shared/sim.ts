@@ -29,6 +29,8 @@ import { DEFAULT_MATCH_RULES, normalizeMatchRules } from './rules.js';
 import type { MatchRules } from './rules.js';
 import { normalizeSkillLoadout, resolveLoadout } from './loadouts.js';
 import type { SkillLoadout } from './loadouts.js';
+import { BLINK_RANGE, CLEANSE_SLOW_IMMUNITY_SEC, getUtility, normalizeUtilityId, UTILITY_HEAL_FRACTION } from './utility.js';
+import type { UtilityId } from './utility.js';
 import { SKILL_UPGRADE_SLOTS, stageUpgradeChipPositions, UPGRADE_CHIP_FIRST_SECONDS,
   UPGRADE_CHIP_RESPAWN_SECONDS, canCollectUpgradeChip } from './upgrades.js';
 import type { SkillUpgradeSlot } from './upgrades.js';
@@ -156,6 +158,9 @@ export interface SimPlayer {
   lead: number;
   loadout: SkillLoadout;
   kit: ReturnType<typeof resolveLoadout>;
+  utilityId: UtilityId;
+  utilityReadyTick: number;
+  ultimateControlUntil: number;
   upgradeTokens: number;
   skillLevels: [1 | 2, 1 | 2, 1 | 2, 1 | 2];
   marked: { by: string; until: number } | null;
@@ -190,6 +195,8 @@ export interface SimPlayer {
   counterSerial: number;
   comboIndex: number;
   comboWindow: number;
+  attackReadyTick: number;
+  attackCadenceTicks: number;
   comboCount: number;
   comboT: number;
   comboMax: number;
@@ -269,6 +276,9 @@ function mkPlayer(setup: MatchSetupPlayer, idx: number, total: number, stage: St
     lead: 0,
     loadout,
     kit: resolveLoadout(charId, loadout),
+    utilityId: normalizeUtilityId(setup.utilityId),
+    utilityReadyTick: 0,
+    ultimateControlUntil: 0,
     upgradeTokens: 0,
     skillLevels: [1, 1, 1, 1],
     marked: null,
@@ -303,6 +313,8 @@ function mkPlayer(setup: MatchSetupPlayer, idx: number, total: number, stage: St
     counterSerial: 0,
     comboIndex: 0,
     comboWindow: 0,
+    attackReadyTick: 0,
+    attackCadenceTicks: 0,
     comboCount: 0,
     comboT: 0,
     comboMax: 0,
@@ -340,6 +352,7 @@ export interface MatchSetupPlayer {
   name: string;
   bot?: boolean;
   loadout?: SkillLoadout;
+  utilityId?: UtilityId;
 }
 
 export function createMatch(setup: MatchSetupPlayer[], seed = Date.now(), stageId: StageId = DEFAULT_STAGE.id,
@@ -378,7 +391,12 @@ export function setPlayerInput(m: MatchState, id: string, inp: InputFrame | null
   const p = m.players.find((x) => x.id === id);
   if (!p) return;
   if (!inp) p.input.reset();
-  else p.input.receive(inp, m.worldTick, m.phase === 'fight' && p.alive);
+  else {
+    // Action frames sent during a global pause cannot leave a delayed utility.
+    const keepUtility = inp.utility === true && !m.cinematic && p.utilityReadyTick <= m.worldTick + 8;
+    const frame = inp.utility && !keepUtility ? { ...inp, utility: false } : inp;
+    p.input.receive(frame, m.worldTick, m.phase === 'fight' && p.alive);
+  }
 }
 
 export function getPlayer(m: MatchState, id: string) {
@@ -770,6 +788,10 @@ function applyHit(
     dst.input.discard('attack', 'charge', 's1', 's2', 's3');
   }
 
+  if (skillId.endsWith('_ult') && (dst.hitstun > 0 || dst.stunT > 0)) {
+    dst.ultimateControlUntil = Math.max(dst.ultimateControlUntil, m.worldTick + Math.max(dst.hitstun, dst.stunT));
+  }
+
   const weight = getChar(dst.charId).weight;
   const impulse = (kb / weight) * (heavy ? 1.05 : 0.9);
   dst.velX += dirX * impulse;
@@ -872,9 +894,12 @@ function respawn(m: MatchState, p: SimPlayer) {
   p.staminaDelay = 0;
   p.guarding = false;
   p.stunT = 0;
+  p.ultimateControlUntil = 0;
   p.linkT = 0;
   p.airFollow = null;
   p.counterT = 0;
+  p.attackReadyTick = m.worldTick;
+  p.attackCadenceTicks = 0;
   p.face = Math.atan2(-p.pos.x, -p.pos.z);
   ev(m, { t: 'respawn', src: p.id });
 }
@@ -964,9 +989,15 @@ function assistTarget(m: MatchState, p: SimPlayer, maxDist: number, maxConeRad: 
   return best;
 }
 
+function commitAttackCadence(m: MatchState, p: SimPlayer, step: AttackStep) {
+  p.attackCadenceTicks = step.cadenceTicks;
+  p.attackReadyTick = m.worldTick + step.cadenceTicks;
+}
+
 function tryStartCharge(m: MatchState, p: SimPlayer) {
   const ch = getChar(p.charId);
   const step = ch.charge;
+  commitAttackCadence(m, p, step);
   const target = assistTarget(m, p, 3.0, Math.PI * 0.30, true);
   if (target) p.face = Math.atan2(target.pos.x - p.pos.x, target.pos.z - p.pos.z);
   startAction(
@@ -1016,6 +1047,7 @@ function tryStartAttack(m: MatchState, p: SimPlayer) {
   const inChain = p.comboWindow > 0 && p.comboIndex > 0;
   const idx = inChain ? Math.min(p.comboIndex, ch.combo.length - 1) : 0;
   const step: AttackStep = ch.combo[idx];
+  commitAttackCadence(m, p, step);
   const target = chase ?? assistTarget(m, p, 2.55, Math.PI * 0.24, true);
   if (target) p.face = Math.atan2(target.pos.x - p.pos.x, target.pos.z - p.pos.z);
 
@@ -1136,6 +1168,82 @@ function tryStartSkill(m: MatchState, p: SimPlayer, which: 0 | 1 | 2, press: Act
   });
   p.comboIndex = 0;
   p.comboWindow = 0;
+  return true;
+}
+
+function utilityUsable(m: MatchState, p: SimPlayer): boolean {
+  if (m.phase !== 'fight' || m.cinematic || !p.alive || p.hp <= 0 || p.falling ||
+      p.action === 'ult' || p.action === 'respawn' || m.worldTick < p.utilityReadyTick) return false;
+  if (p.utilityId === 'heal') return p.hp < p.maxHp;
+  if (p.utilityId === 'cleanse') return m.worldTick >= p.ultimateControlUntil;
+  return canAct(p) && Math.abs(p.vy) < 0.1 &&
+    p.pos.y - groundHeight(m.stage, p.pos.x, p.pos.z) < 0.14;
+}
+
+/** Sweep the full travel path, not just the destination. The fighter's
+ * radius plus half a sample protects against grazing a thin wall between probes. */
+function blinkDestination(m: MatchState, p: SimPlayer, press: ActionPress): Vec3 | null {
+  let dx = Number.isFinite(press.mx) ? press.mx : 0;
+  let dz = Number.isFinite(press.mz) ? press.mz : 0;
+  if (Math.hypot(dx, dz) < 0.16) {
+    dx = Math.sin(p.face);
+    dz = Math.cos(p.face);
+  }
+  const length = Math.hypot(dx, dz) || 1;
+  dx /= length; dz /= length;
+  const count = Math.ceil(BLINK_RANGE / 0.12);
+  const step = BLINK_RANGE / count;
+  const r = getChar(p.charId).radius;
+  const sweepR = r + step * 0.51;
+  let candidate: Vec3 | null = null;
+  let previous = { ...p.pos };
+  for (let i = 1; i <= count; i++) {
+    const x = p.pos.x + dx * step * i, z = p.pos.z + dz * step * i;
+    const y = groundHeight(m.stage, x, z);
+    if (stageEdgeContact(m.stage, x, z, r + 0.12) ||
+        m.stage.barriers.some(b => barrierContact(x, z, sweepR, b)) ||
+        Math.abs(y - previous.y) > 0.22 ||
+        stageShotBlocked(m.stage, { ...previous, y: previous.y + 0.26 }, { x, y: y + 0.26, z }) ||
+        m.players.some(o => o !== p && o.alive && Math.abs(o.pos.y - y) < 1.1 &&
+          dist(x, z, o.pos.x, o.pos.z) <= sweepR + getChar(o.charId).radius)) break;
+    previous = { x, y, z };
+    if (i * step >= 0.35) candidate = previous;
+  }
+  return candidate;
+}
+
+function tryUtility(m: MatchState, p: SimPlayer, press: ActionPress): boolean {
+  if (!utilityUsable(m, p)) return false;
+  const from = { ...p.pos };
+  let amount: number | undefined;
+  if (p.utilityId === 'blink') {
+    const dest = blinkDestination(m, p, press);
+    if (!dest) return false;
+    p.pos = dest;
+    p.face = Math.atan2(p.pos.x - from.x, p.pos.z - from.z);
+    p.velX = p.velZ = p.vy = 0;
+    p.moveX = p.moveZ = 0;
+    p.action = 'idle';
+    p.dashing = p.guarding = false;
+  } else if (p.utilityId === 'cleanse') {
+    p.stunT = 0;
+    p.hitstun = 0;
+    p.slowT = 0;
+    p.slowMul = 0;
+    p.slowImmunityUntil = Math.max(p.slowImmunityUntil, m.worldTick + sec(CLEANSE_SLOW_IMMUNITY_SEC));
+    if (p.action === 'hit' || p.action === 'stun') {
+      p.action = 'idle';
+      p.actT = 0;
+      p.actDur = 0;
+    }
+  } else {
+    amount = Math.min(p.maxHp - p.hp, Math.max(1, Math.round(p.maxHp * UTILITY_HEAL_FRACTION)));
+    p.hp += amount;
+  }
+  p.utilityReadyTick = m.worldTick + sec(getUtility(p.utilityId).cooldownSec);
+  p.input.discard('utility');
+  ev(m, { t: 'utility', src: p.id, utilityId: p.utilityId, fromX: from.x, fromY: from.y, fromZ: from.z,
+    x: p.pos.x, y: p.pos.y, z: p.pos.z, amount });
   return true;
 }
 
@@ -1749,6 +1857,8 @@ export function stepMatch(m: MatchState): Snapshot {
   for (const p of m.players) {
     if (!p.alive) continue;
     readInput(p);
+    const utility = p.input.take('utility', m.worldTick);
+    if (utility && tryUtility(m, p, utility)) continue;
     stepStamina(p);
     if (p.hitstun > 0 || p.stunT > 0) {
       p.moveX = 0;
@@ -1770,7 +1880,9 @@ export function stepMatch(m: MatchState): Snapshot {
       continue;
     }
 
-    if (p.action === 'skill3' && p.act?.phase === 'recover' && p.input.ready('attack', m.worldTick) && airChaseTarget(m, p)) {
+    // Cooldown survives movement/skill/dodge cancels and is independent of the pose timeline.
+    const basicReady = m.worldTick >= p.attackReadyTick;
+    if (basicReady && p.action === 'skill3' && p.act?.phase === 'recover' && p.input.ready('attack', m.worldTick) && airChaseTarget(m, p)) {
       const press = p.input.take('attack', m.worldTick)!;
       p.actionSeq = press.seq;
       tryStartAttack(m, p);
@@ -1778,8 +1890,10 @@ export function stepMatch(m: MatchState): Snapshot {
     }
 
     const linkSkill = p.action === 'attack' && p.linkT > 0 && (p.input.ready('s1', m.worldTick) || p.input.ready('s2', m.worldTick) || p.input.ready('s3', m.worldTick));
-    const chainAttack = p.action === 'attack' && p.comboWindow > 0 && (p.input.ready('attack', m.worldTick) || p.input.ready('charge', m.worldTick));
-    if (canAct(p) || chainAttack || linkSkill) {
+    const chainAttack = basicReady && p.action === 'attack' && p.comboWindow > 0
+      && (p.input.ready('attack', m.worldTick) || p.input.ready('charge', m.worldTick));
+    const free = canAct(p);
+    if (free || chainAttack || linkSkill) {
       const skills = ['s1', 's2', 's3'] as const;
       const slot = ([0, 1, 2] as const).find(which => p.cd[which] <= 0 && p.input.ready(skills[which], m.worldTick));
       if (slot !== undefined) {
@@ -1789,19 +1903,21 @@ export function stepMatch(m: MatchState): Snapshot {
           continue;
         }
       }
-      const charge = p.input.take('charge', m.worldTick);
-      if (charge) {
-        p.actionSeq = charge.seq;
-        facePress(p, charge);
-        tryStartCharge(m, p);
-        continue;
-      }
-      const attack = p.input.take('attack', m.worldTick);
-      if (attack) {
-        p.actionSeq = attack.seq;
-        facePress(p, attack);
-        tryStartAttack(m, p);
-        continue;
+      if (basicReady && (free || chainAttack)) {
+        const charge = p.input.take('charge', m.worldTick);
+        if (charge) {
+          p.actionSeq = charge.seq;
+          facePress(p, charge);
+          tryStartCharge(m, p);
+          continue;
+        }
+        const attack = p.input.take('attack', m.worldTick);
+        if (attack) {
+          p.actionSeq = attack.seq;
+          facePress(p, attack);
+          tryStartAttack(m, p);
+          continue;
+        }
       }
       if (p.guarding && p.shield > 8 && (p.action === 'idle' || p.action === 'run' || p.action === 'dash' || p.action === 'guard')) {
         p.action = 'guard';
@@ -1879,6 +1995,12 @@ function buildSnapshot(m: MatchState, eventsStart: number): Snapshot {
           hits: p.act.delivery === 'melee' ? p.act.hits : 1,
         } : undefined,
         nextCombo: p.comboWindow > 0 && p.comboIndex > 0 ? Math.min(p.comboIndex + 1, ch.combo.length) : 1,
+        attackCooldown: Math.max(0, p.attackReadyTick - m.worldTick) / TICK_RATE,
+        attackCooldownTotal: p.attackCadenceTicks / TICK_RATE,
+        utilityId: p.utilityId,
+        utilityCooldown: Math.max(0, p.utilityReadyTick - m.worldTick) / TICK_RATE,
+        utilityCooldownTotal: getUtility(p.utilityId).cooldownSec,
+        utilityReady: utilityUsable(m, p),
         airChaseReady: p.action === 'skill3' && p.act?.phase === 'recover' && !!airChaseTarget(m, p),
         stamina: Math.round(p.stamina * 10) / 10,
         sprintLocked: p.sprintLock,

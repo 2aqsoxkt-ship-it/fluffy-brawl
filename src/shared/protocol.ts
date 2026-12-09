@@ -10,15 +10,17 @@ import type { StageId } from './stages.js';
 import type { MatchRules } from './rules.js';
 import type { SkillLoadout } from './loadouts.js';
 import type { SkillUpgradeSlot } from './upgrades.js';
+import type { UtilityId } from './utility.js';
 
 export type ClientMsg =
   | { t: 'hello'; token: string | null; name: string }
-  | { t: 'quick'; maxPlayers: 2 | 3; charId: CharId; loadout?: SkillLoadout }
-  | { t: 'create'; maxPlayers: 2 | 3; charId: CharId; stageId?: StageId; rules?: MatchRules; loadout?: SkillLoadout }
-  | { t: 'join'; code: string; charId: CharId; loadout?: SkillLoadout }
+  | { t: 'quick'; maxPlayers: 2 | 3; charId: CharId; loadout?: SkillLoadout; utilityId?: UtilityId }
+  | { t: 'create'; maxPlayers: 2 | 3; charId: CharId; stageId?: StageId; rules?: MatchRules; loadout?: SkillLoadout; utilityId?: UtilityId }
+  | { t: 'join'; code: string; charId: CharId; loadout?: SkillLoadout; utilityId?: UtilityId }
   | { t: 'leave' }
   | { t: 'pick'; charId: CharId; loadout?: SkillLoadout }
   | { t: 'setLoadout'; loadout: SkillLoadout }
+  | { t: 'setUtility'; utilityId: UtilityId }
   | { t: 'upgradeSkill'; slot: SkillUpgradeSlot }
   | { t: 'setSize'; maxPlayers: 2 | 3 }
   | { t: 'setStage'; stageId: StageId }
@@ -68,11 +70,12 @@ export interface SessionLike {
   id: string | null;
   name: string;
   sendInput(frame: InputFrame): void;
-  quickMatch(n: 2 | 3, charId: CharId, stageId?: StageId, loadout?: SkillLoadout): void;
-  createRoom(n: 2 | 3, charId: CharId, stageId?: StageId, rules?: MatchRules, loadout?: SkillLoadout): void;
-  joinRoom(code: string, charId: CharId, loadout?: SkillLoadout): void;
+  quickMatch(n: 2 | 3, charId: CharId, stageId?: StageId, loadout?: SkillLoadout, utilityId?: UtilityId): void;
+  createRoom(n: 2 | 3, charId: CharId, stageId?: StageId, rules?: MatchRules, loadout?: SkillLoadout, utilityId?: UtilityId): void;
+  joinRoom(code: string, charId: CharId, loadout?: SkillLoadout, utilityId?: UtilityId): void;
   pickChar(charId: CharId, loadout?: SkillLoadout): void;
   setLoadout(loadout: SkillLoadout): void;
+  setUtility(utilityId: UtilityId): void;
   upgradeSkill(slot: SkillUpgradeSlot): void;
   setSize(n: 2 | 3): void;
   setStage(stageId: StageId): void;
@@ -100,6 +103,7 @@ export function makeInput(seq: number, partial: Partial<InputFrame> = {}): Input
     swap: false,
     guard: false,
     charge: false,
+    utility: false,
     aimX: null,
     aimZ: null,
     ...partial,

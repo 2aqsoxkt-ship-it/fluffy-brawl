@@ -11,6 +11,8 @@ import type { MatchRules } from '../shared/rules.js';
 import { normalizeSkillLoadout } from '../shared/loadouts.js';
 import type { SkillLoadout } from '../shared/loadouts.js';
 import type { SkillUpgradeSlot } from '../shared/upgrades.js';
+import { normalizeUtilityId } from '../shared/utility.js';
+import type { UtilityId } from '../shared/utility.js';
 
 type Handler<K extends keyof NetEvents> = (payload: NetEvents[K]) => void;
 
@@ -163,24 +165,27 @@ export class NetSession extends Emitter implements SessionLike {
     } else {
       // A reconnect may take seconds. Never cast a stale action afterwards.
       this.queue = { ...frame, attack: false, charge: false, s1: false, s2: false, s3: false,
-        dodge: false, ult: false, swap: false, aimX: null, aimZ: null, actionMx: undefined, actionMz: undefined };
+        dodge: false, ult: false, swap: false, utility: false, aimX: null, aimZ: null, actionMx: undefined, actionMz: undefined };
     }
   }
 
-  quickMatch(n: 2 | 3, charId: CharId, _stageId?: StageId, loadout?: SkillLoadout) {
-    this.raw({ t: 'quick', maxPlayers: n, charId, loadout });
+  quickMatch(n: 2 | 3, charId: CharId, _stageId?: StageId, loadout?: SkillLoadout, utilityId?: UtilityId) {
+    this.raw({ t: 'quick', maxPlayers: n, charId, loadout, utilityId });
   }
-  createRoom(n: 2 | 3, charId: CharId, stageId?: StageId, rules?: MatchRules, loadout?: SkillLoadout) {
-    this.raw({ t: 'create', maxPlayers: n, charId, stageId, rules, loadout });
+  createRoom(n: 2 | 3, charId: CharId, stageId?: StageId, rules?: MatchRules, loadout?: SkillLoadout, utilityId?: UtilityId) {
+    this.raw({ t: 'create', maxPlayers: n, charId, stageId, rules, loadout, utilityId });
   }
-  joinRoom(code: string, charId: CharId, loadout?: SkillLoadout) {
-    this.raw({ t: 'join', code, charId, loadout });
+  joinRoom(code: string, charId: CharId, loadout?: SkillLoadout, utilityId?: UtilityId) {
+    this.raw({ t: 'join', code, charId, loadout, utilityId });
   }
   pickChar(charId: CharId, loadout?: SkillLoadout) {
     this.raw({ t: 'pick', charId, loadout });
   }
   setLoadout(loadout: SkillLoadout) {
     this.raw({ t: 'setLoadout', loadout });
+  }
+  setUtility(utilityId: UtilityId) {
+    this.raw({ t: 'setUtility', utilityId });
   }
   upgradeSkill(slot: SkillUpgradeSlot) {
     this.raw({ t: 'upgradeSkill', slot });
@@ -241,14 +246,16 @@ export class LocalSession extends Emitter implements SessionLike {
   private paused = false;
   private loadout?: SkillLoadout;
   private pendingLoadout?: SkillLoadout;
+  private utilityId: UtilityId;
 
   constructor(
     private readonly practiceBotMode: PracticeBotMode = 'active',
-    rules?: MatchRules, loadout?: SkillLoadout, private readonly trialOpponent?: CharId,
+    rules?: MatchRules, loadout?: SkillLoadout, private readonly trialOpponent?: CharId, utilityId?: UtilityId,
   ) {
     super();
     this.rules = normalizeMatchRules(rules);
     this.pendingLoadout = loadout;
+    this.utilityId = normalizeUtilityId(utilityId);
   }
 
   sendInput(frame: InputFrame) {
@@ -256,15 +263,15 @@ export class LocalSession extends Emitter implements SessionLike {
     setPlayerInput(this.match, 'local', frame);
   }
 
-  quickMatch(n: 2 | 3, charId: CharId, stageId?: StageId, loadout?: SkillLoadout) {
-    this.startLocal(n, charId, stageId, loadout);
+  quickMatch(n: 2 | 3, charId: CharId, stageId?: StageId, loadout?: SkillLoadout, utilityId?: UtilityId) {
+    this.startLocal(n, charId, stageId, loadout, utilityId);
   }
-  createRoom(n: 2 | 3, charId: CharId, stageId?: StageId, rules?: MatchRules, loadout?: SkillLoadout) {
+  createRoom(n: 2 | 3, charId: CharId, stageId?: StageId, rules?: MatchRules, loadout?: SkillLoadout, utilityId?: UtilityId) {
     if (rules !== undefined && !this.match) this.setRules(rules);
-    this.startLocal(n, charId, stageId, loadout);
+    this.startLocal(n, charId, stageId, loadout, utilityId);
   }
-  joinRoom(_code: string, charId: CharId, loadout?: SkillLoadout) {
-    this.startLocal(2, charId, undefined, loadout);
+  joinRoom(_code: string, charId: CharId, loadout?: SkillLoadout, utilityId?: UtilityId) {
+    this.startLocal(2, charId, undefined, loadout, utilityId);
   }
   pickChar(c: CharId, loadout?: SkillLoadout) {
     if (this.match) return;
@@ -274,6 +281,9 @@ export class LocalSession extends Emitter implements SessionLike {
   }
   setLoadout(loadout: SkillLoadout) {
     if (!this.match) this.pendingLoadout = loadout;
+  }
+  setUtility(utilityId: UtilityId) {
+    if (!this.match) this.utilityId = normalizeUtilityId(utilityId);
   }
   upgradeSkill(slot: SkillUpgradeSlot) {
     if (this.match?.phase !== 'fight') {
@@ -311,24 +321,25 @@ export class LocalSession extends Emitter implements SessionLike {
     this.match = null;
   }
 
-  startLocal(n: 2 | 3, charId: CharId, stageId: StageId = this.stageId, loadout?: SkillLoadout) {
+  startLocal(n: 2 | 3, charId: CharId, stageId: StageId = this.stageId, loadout?: SkillLoadout, utilityId?: UtilityId) {
     this.stop();
     this.playerCount = n;
     this.pickChar(charId, loadout);
+    if (utilityId !== undefined) this.setUtility(utilityId);
     this.stageId = stageId;
     const bots: CharId[] = ['duo', 'office', 'girl', 'duo', 'office'];
     const roster: PlayerBrief[] = [
-      { id: 'local', name: this.name, charId, loadout: this.loadout, bot: false, ready: true, online: true },
+      { id: 'local', name: this.name, charId, loadout: this.loadout, utilityId: this.utilityId, bot: false, ready: true, online: true },
     ];
     const used = new Set<CharId>([charId]);
     for (let i = 1; i < n; i += 1) {
       const other = (n === 2 ? this.trialOpponent : undefined) ?? bots.find((c) => !used.has(c)) ?? 'girl';
       used.add(other);
       const label = this.practiceBotMode === 'stationary' ? '站桩' : 'AI';
-      roster.push({ id: `bot${i}`, name: `${getChar(other).name}·${label}`, charId: other, bot: true, ready: true, online: true });
+      roster.push({ id: `bot${i}`, name: `${getChar(other).name}·${label}`, charId: other, utilityId: normalizeUtilityId(), bot: true, ready: true, online: true });
     }
     this.match = createMatch(
-      roster.map((p) => ({ id: p.id, charId: p.charId!, name: p.name, bot: !!p.bot, loadout: p.loadout })),
+      roster.map((p) => ({ id: p.id, charId: p.charId!, name: p.name, bot: !!p.bot, loadout: p.loadout, utilityId: p.utilityId })),
       Math.floor(Math.random() * 1e9),
       stageId,
       this.rules,

@@ -8,6 +8,7 @@ import './style/settings.css';
 import './style/practice-hub.css';
 
 import { assets } from './game/assets.js';
+import { TextureDetail } from './game/texture-detail.js';
 import { Showcase } from './game/showcase.js';
 import { Battle } from './game/battle.js';
 import { Sfx } from './game/sfx.js';
@@ -30,6 +31,8 @@ import { normalizeSkillLoadout } from './shared/loadouts.js';
 import type { SkillLoadout } from './shared/loadouts.js';
 import { getStage, isStageId } from './shared/stages.js';
 import type { StageId } from './shared/stages.js';
+import type { UtilityId } from './shared/utility.js';
+import { readCombatUtility, saveCombatUtility } from './ui/combat-utility-panel.js';
 
 type Mode = 'quick' | 'brawl' | 'friend' | 'solo' | 'join' | 'challenge';
 
@@ -72,6 +75,7 @@ class App {
   private maxPlayers: 2 | 3 = 2;
   private customRules = readMatchRulePreference();
   private skillLoadout = readLoadoutPreference();
+  private utilityId = readCombatUtility(localStorage);
   private charId: CharId = 'duo';
   private stageId: StageId = getStage(localStorage.getItem('fb_stage')).id;
   private practiceBotMode: PracticeBotMode = localStorage.getItem('fb_practice_bot') === 'stationary' ? 'stationary' : 'active';
@@ -81,6 +85,7 @@ class App {
   private room: RoomStateMsg | null = null;
   private last = performance.now();
   private renderBudget = new RenderBudget();
+  private textureDetail = new TextureDetail();
   private softwareWebGL = false;
   private lowPowerGpuHint = false;
   private renderWidth = 1;
@@ -99,7 +104,7 @@ class App {
       || (typeof memory === 'number' && memory > 0 && memory <= 3);
     this.renderer = new THREE.WebGLRenderer({
       canvas,
-      antialias: !isMobile && !this.lowPowerGpuHint && this.preferences.renderMode === 'auto' && window.devicePixelRatio < 2,
+      antialias: !isMobile && !this.lowPowerGpuHint && this.preferences.renderMode !== 'smooth' && window.devicePixelRatio < 2,
       powerPreference: 'high-performance',
       alpha: false,
       stencil: false,
@@ -188,6 +193,7 @@ class App {
     // 大厅与选角色不等待 GLB；收到模型后在下一帧换入骨骼模型。
     const featured = this.charId === 'duo' ? ['cat', 'dog'] as const : this.charId === 'office' ? ['office'] as const : ['girl'] as const;
     void assets.loadAll(undefined, featured).then(() => {
+      this.textureDetail.update(assets, this.preferences.renderMode === 'sharp');
       if (assets.models.size < assets.total) this.screens.toast('部分角色先用轻量外观，刷新可重试高清模型');
     }).catch(err => {
       console.error('[models]', err);
@@ -296,7 +302,10 @@ class App {
     if (previous.haptics && !this.preferences.haptics) {
       try { navigator.vibrate?.(0); } catch { /* 部分浏览器仅允许特定手势触发震动。 */ }
     }
-    if (previous.renderMode !== this.preferences.renderMode) this.onResize();
+    if (previous.renderMode !== this.preferences.renderMode) {
+      this.onResize();
+      this.textureDetail.update(assets, this.preferences.renderMode === 'sharp');
+    }
     if (previous.healthBars !== this.preferences.healthBars) $('#hud-root').dataset.healthBars = this.preferences.healthBars;
     return saveGamePreferences(this.preferences);
   }
@@ -340,6 +349,11 @@ class App {
     try { localStorage.setItem(LOADOUTS_KEY, JSON.stringify(this.skillLoadout)); } catch { /* 仅本次生效 */ }
   }
 
+  private rememberUtility(utilityId: UtilityId) {
+    this.utilityId = utilityId;
+    saveCombatUtility(localStorage, utilityId);
+  }
+
   private openSelect(mode: Mode) {
     this.mode = mode;
     this.room = null;
@@ -376,6 +390,8 @@ class App {
       ...(mode === 'solo' || mode === 'friend' ? { rules: this.customRules, rulesScope: mode === 'solo' ? 'solo' : 'prepare', onRules: (rules: MatchRules) => this.rememberRules(rules) } : {}),
       getLoadout: (id) => this.skillLoadout[id],
       onLoadout: (id, loadout) => this.rememberLoadout(id, loadout),
+      utilityId: this.utilityId,
+      onUtility: (utilityId) => this.rememberUtility(utilityId),
       confirmLabel,
       onPick: (id) => {
         this.charId = id;
@@ -425,11 +441,11 @@ class App {
       this.requestRoom('create');
     } else if (this.mode === 'brawl') {
       this.maxPlayers = 3;
-      this.net.quickMatch(3, this.charId, undefined, this.skillLoadout[this.charId]);
+      this.net.quickMatch(3, this.charId, undefined, this.skillLoadout[this.charId], this.utilityId);
       this.screens.toast('正在匹配三人乱斗…');
     } else {
       this.maxPlayers = 2;
-      this.net.quickMatch(2, this.charId, undefined, this.skillLoadout[this.charId]);
+      this.net.quickMatch(2, this.charId, undefined, this.skillLoadout[this.charId], this.utilityId);
       this.screens.toast('正在匹配对手…');
     }
   }
@@ -443,8 +459,8 @@ class App {
     }, 7000);
     this.roomRequest = { kind, code, timer };
     this.screens.setRoomRequestPending(kind === 'join' ? '正在加入…' : '正在开房…');
-    if (kind === 'join' && code) this.net.joinRoom(code, this.charId, this.skillLoadout[this.charId]);
-    else this.net.createRoom(2, this.charId, this.stageId, this.customRules, this.skillLoadout[this.charId]);
+    if (kind === 'join' && code) this.net.joinRoom(code, this.charId, this.skillLoadout[this.charId], this.utilityId);
+    else this.net.createRoom(2, this.charId, this.stageId, this.customRules, this.skillLoadout[this.charId], this.utilityId);
   }
 
   private clearRoomRequest() {
@@ -471,7 +487,7 @@ class App {
     this.mode = 'challenge';
     this.maxPlayers = 2;
     this.local?.dispose();
-    const local = new LocalSession(definition.botMode, definition.rules, this.skillLoadout[this.charId], definition.opponentCharId);
+    const local = new LocalSession(definition.botMode, definition.rules, this.skillLoadout[this.charId], definition.opponentCharId, this.utilityId);
     this.local = local;
     local.name = this.net.name;
     this.bindLocal(local);
@@ -503,7 +519,8 @@ class App {
 
   private playLocal() {
     this.local?.dispose();
-    this.local = new LocalSession(this.mode === 'solo' ? this.practiceBotMode : 'active', this.mode === 'solo' ? this.customRules : undefined, this.skillLoadout[this.charId]);
+    this.local = new LocalSession(this.mode === 'solo' ? this.practiceBotMode : 'active',
+      this.mode === 'solo' ? this.customRules : undefined, this.skillLoadout[this.charId], undefined, this.utilityId);
     this.local.name = this.net.name;
     this.bindLocal(this.local);
     this.session = this.local;
@@ -558,6 +575,10 @@ class App {
           this.rememberLoadout(c, loadout);
           this.net.setLoadout(this.skillLoadout[c]);
         },
+        onUtility: (utilityId) => {
+          this.rememberUtility(utilityId);
+          this.net.setUtility(utilityId);
+        },
         onLeave: () => {
           this.net.leave();
           this.room = null;
@@ -592,6 +613,7 @@ class App {
     this.battleStart = start;
     this.input = new TouchInput($('#controls-root'), () => this.sfx.unlock());
     this.input.setChar(this.charId);
+    this.input.setUtility(start.players.find(p => p.id === localId)?.utilityId);
     $('#scrim')?.classList.add('battle');
     this.battle = new Battle(
       $('#hud-root'),
@@ -677,7 +699,7 @@ class App {
     }
     this.screens.hideResult();
     this.disposeBattle();
-    this.net.quickMatch(this.maxPlayers, this.charId, undefined, this.skillLoadout[this.charId]);
+    this.net.quickMatch(this.maxPlayers, this.charId, undefined, this.skillLoadout[this.charId], this.utilityId);
     this.screens.toast('再来一局，正在匹配…');
   }
 
@@ -732,13 +754,14 @@ class App {
   }
 
   private applyRenderBudget() {
-    const { pixelRatio, shadows } = this.renderBudget.quality;
+    const { pixelRatio, shadows, effects } = this.renderBudget.quality;
     const gl = this.renderer.domElement;
     const w = this.renderWidth, h = this.renderHeight;
     if (this.renderer.getPixelRatio() !== pixelRatio || gl.width !== Math.floor(w * pixelRatio) || gl.height !== Math.floor(h * pixelRatio)) {
       this.renderer.setDrawingBufferSize(w, h, pixelRatio);
     }
     if (this.renderer.shadowMap.enabled !== shadows) this.renderer.shadowMap.enabled = shadows;
+    this.battle?.setParticleDensity(effects);
   }
 
   private frame(now: number) {

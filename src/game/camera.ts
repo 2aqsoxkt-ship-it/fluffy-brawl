@@ -11,15 +11,15 @@ export interface CameraSubject {
 }
 
 const ELEVATION = THREE.MathUtils.degToRad(43);
-const SIN = Math.sin(ELEVATION);
-const COS = Math.cos(ELEVATION);
+const CLOSE_ELEVATION = THREE.MathUtils.degToRad(37);
 const LEFT = 0.82;
 const RIGHT = 0.72;
 const TOP = 0.68;
 const BOTTOM = 0.48;
 
 /** Fit padded bodies using their actual X/Y view angles and near/far sides. */
-export function cameraFitDistance(subjects: readonly CameraSubject[], look: { x: number; y: number; z: number }, aspect: number, fov: number): number {
+export function cameraFitDistance(subjects: readonly CameraSubject[], look: { x: number; y: number; z: number }, aspect: number, fov: number, elevation = ELEVATION): number {
+  const sin = Math.sin(elevation), cos = Math.cos(elevation);
   const halfY = Math.tan(THREE.MathUtils.degToRad(fov * 0.5));
   const halfX = halfY * Math.max(0.1, aspect);
   let distance = 8.2;
@@ -32,8 +32,8 @@ export function cameraFitDistance(subjects: readonly CameraSubject[], look: { x:
     // Each limit is linear in the box vertex coordinates; evaluate its extreme.
     for (const y of [bottom, top]) {
       for (const zz of [z - r, z + r]) {
-        const depthOffset = -SIN * y - COS * zz;
-        const up = COS * y - SIN * zz;
+        const depthOffset = -sin * y - cos * zz;
+        const up = cos * y - sin * zz;
         distance = Math.max(distance, 0.5 - depthOffset,
           (r - x) / (halfX * LEFT) - depthOffset,
           (r + x) / (halfX * (s.local ? 0.59 : RIGHT)) - depthOffset,
@@ -45,8 +45,8 @@ export function cameraFitDistance(subjects: readonly CameraSubject[], look: { x:
   return distance;
 }
 
-export function cameraPose(look: THREE.Vector3, distance: number, output = new THREE.Vector3()): THREE.Vector3 {
-  return output.set(look.x, look.y + SIN * distance, look.z + COS * distance);
+export function cameraPose(look: THREE.Vector3, distance: number, output = new THREE.Vector3(), elevation = ELEVATION): THREE.Vector3 {
+  return output.set(look.x, look.y + Math.sin(elevation) * distance, look.z + Math.cos(elevation) * distance);
 }
 
 export class BattleCamera {
@@ -55,6 +55,7 @@ export class BattleCamera {
   private target = new THREE.Vector3();
   private drift = new THREE.Vector3();
   private distance = 12;
+  private elevation = ELEVATION;
   private pulse = 0;
   private focusId: string | null = null;
   private ready = false;
@@ -66,7 +67,7 @@ export class BattleCamera {
     this.pulse = dur;
   }
 
-  update(dt: number, subjects: readonly CameraSubject[], shake: number, snap: Snapshot | null) {
+  update(dt: number, subjects: readonly CameraSubject[], shake: number, snap: Snapshot | null, cameraEffects = true) {
     this.pulse = Math.max(0, this.pulse - dt);
     if (!subjects.length) return;
     let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity, minY = Infinity, maxY = -Infinity;
@@ -86,11 +87,16 @@ export class BattleCamera {
     if (caster) this.target.lerp(this.drift.set(caster.x, caster.y + 0.8, caster.z), Math.min(0.16, this.pulse * 0.12));
     this.look.lerp(this.target, this.ready ? 1 - Math.exp(-5 * dt) : 1);
     this.ready = true;
-    const fit = cameraFitDistance(subjects, this.look, this.camera.aspect, this.camera.fov);
-    const desired = Math.max(fit + 0.12, 9 + Math.hypot(maxX - minX, maxZ - minZ) * 0.27);
+    const spread = Math.hypot(maxX - minX, maxZ - minZ);
+    const closeness = cameraEffects ? 1 - THREE.MathUtils.smoothstep(spread, 3.2, 9) : 0;
+    const angle = THREE.MathUtils.lerp(ELEVATION, CLOSE_ELEVATION, closeness);
+    this.elevation += (angle - this.elevation) * (1 - Math.exp(-2.4 * dt));
+    // Fit and place at the same pitch. Do not rotate the stick axes around the arena.
+    const fit = cameraFitDistance(subjects, this.look, this.camera.aspect, this.camera.fov, this.elevation);
+    const desired = Math.max(fit + 0.12, 9 + spread * 0.27);
     this.distance += (desired - this.distance) * (1 - Math.exp(-3.2 * dt));
     this.distance = Math.max(this.distance, fit + 0.12);
-    cameraPose(this.look, this.distance, this.pos);
+    cameraPose(this.look, this.distance, this.pos, this.elevation);
 
     this.camera.position.copy(this.pos);
     if (shake > 0.001) {

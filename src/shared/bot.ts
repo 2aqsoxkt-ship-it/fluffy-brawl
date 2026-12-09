@@ -165,7 +165,7 @@ export class BotBrain {
         this.skillCd = 45;
         return input;
       }
-      if (this.atkCd <= 0) {
+      if (this.atkCd <= 0 && m.worldTick + 1 >= p.attackReadyTick) {
         input.charge = true;
         this.atkCd = 24;
         return input;
@@ -197,7 +197,7 @@ export class BotBrain {
       }
     }
 
-    if (d < reach + 0.25 && this.atkCd <= 0) {
+    if (d < reach + 0.25 && this.atkCd <= 0 && m.worldTick + 1 >= p.attackReadyTick) {
       input.attack = true;
       this.atkCd = 7 + Math.floor(Math.random() * 7);
     }

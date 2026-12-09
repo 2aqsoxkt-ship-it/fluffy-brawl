@@ -1,6 +1,6 @@
 import type { InputFrame } from './types.js';
 
-export const ACTION_INPUTS = ['attack', 'charge', 's1', 's2', 's3', 'dodge', 'ult', 'swap'] as const;
+export const ACTION_INPUTS = ['attack', 'charge', 's1', 's2', 's3', 'dodge', 'ult', 'swap', 'utility'] as const;
 export type ActionInput = (typeof ACTION_INPUTS)[number];
 
 export interface ActionPress {

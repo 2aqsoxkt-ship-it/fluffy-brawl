@@ -59,6 +59,9 @@ export function createStandbyModel(key: ModelKey, height: number, gradientMap: T
 export interface OfficeChair {
   base: THREE.Group;
   swivel: THREE.Group;
+  tablet: THREE.Group;
+  height: number;
+  stowed: number;
   materials: THREE.Material[];
   geometries: THREE.BufferGeometry[];
 }
@@ -74,6 +77,16 @@ export function keepChairCastersUpright(chair: OfficeChair, body: THREE.Object3D
   chair.base.position.set(0, -body.position.y, 0).applyQuaternion(chair.base.quaternion).divide(body.scale);
 }
 
+/** At rest the office cat holds the slate; when fighting it tucks into the chair's side sleeve. */
+export function poseOfficeTablet(chair: OfficeChair, stow: boolean, dt: number) {
+  const velocity = stow ? 24 : 12;
+  chair.stowed += (Number(stow) - chair.stowed) * (1 - Math.exp(-Math.max(0, dt) * velocity));
+  const f = chair.stowed, h = chair.height;
+  const mix = (a: number, b: number) => (a + (b - a) * f) * h;
+  chair.tablet.position.set(mix(0, -.307), mix(.512, .394), mix(.243, -.018));
+  chair.tablet.rotation.set(-.125 + f * .16, f * Math.PI * .5, f * .17);
+}
+
 type ChairPart = readonly [color: number, x: number, y: number, z: number, sx: number, sy: number, sz: number,
   rotX?: number, rotY?: number, rotZ?: number];
 
@@ -83,6 +96,9 @@ export function createOfficeChair(height: number, gradientMap: THREE.Texture): O
   base.name = 'OfficeChair_CasterBase';
   const swivel = new THREE.Group();
   swivel.name = 'OfficeChair_SwivelSeat';
+  const tablet = new THREE.Group();
+  tablet.name = 'OfficeChair_Tablet';
+  swivel.add(tablet);
   const material = new THREE.MeshToonMaterial({ color: 0xffffff, gradientMap, emissive: 0xffffff, emissiveIntensity: .05 });
   const box = new THREE.BoxGeometry(1, 1, 1);
   const capsule = new THREE.SphereGeometry(.5, 12, 8);
@@ -101,7 +117,7 @@ export function createOfficeChair(height: number, gradientMap: THREE.Texture): O
     mesh.computeBoundingBox();
     parent.add(mesh);
   };
-  const shell = 0x302843, padding = 0x5c4184, seam = 0x79d5cf, steel = 0x786d92, rubber = 0x252436;
+  const shell = 0x352a29, padding = 0x68483a, seam = 0xb49074, steel = 0x756b6b, rubber = 0x282626;
   const casterParts: ChairPart[] = [];
   const casterTreads: ChairPart[] = [];
   for (let j = 0; j < 5; j++) {
@@ -118,15 +134,31 @@ export function createOfficeChair(height: number, gradientMap: THREE.Texture): O
     [seam,0,.201,0,.097,.030,.097], ...casterTreads]);
   make(swivel, capsule, [
     [shell,0,.266,-.018,.606,.109,.489], [padding,0,.298,-.016,.587,.079,.462],
-    [shell,0,.590,-.264,.496,.651,.110,-.16],
-    [padding,0,.600,-.235,.455,.591,.099,-.16],
-    [seam,0,.801,-.285,.306,.062,.030,-.16],
+    [padding,0,.599,-.239,.463,.579,.102,-.16],
   ]);
   make(swivel, box, [
+    [shell,0,.600,-.279,.495,.600,.087,-.16],
+    [seam,0,.864,-.318,.373,.021,.018,-.16],
     [steel,-.253,.337,-.084,.042,.147,.047], [steel,.253,.337,-.084,.042,.147,.047],
     [shell,-.267,.413,-.042,.101,.042,.282], [shell,.267,.413,-.042,.101,.042,.282],
     [padding,-.267,.429,-.042,.089,.020,.268], [padding,.267,.429,-.042,.089,.020,.268],
     [steel,0,.423,-.223,.114,.34,.052,-.16],
+    [shell,.337,.411,.033,.132,.027,.125],
+    [shell,-.319,.348,-.022,.072,.221,.200],
   ]);
-  return { base, swivel, materials: [material], geometries: [box, capsule, wheel] };
+  make(swivel, wheel, [
+    [0x754626,.362,.463,.039,.097,.104,.097],
+    [0xdab794,.362,.447,.039,.099,.030,.099],
+    [0xc8b49e,.362,.519,.039,.106,.019,.106],
+  ]);
+  make(tablet, box, [
+    [0x5b5857,0,0,0,.447,.277,.023],
+    [0xaaa5a0,0,0,.012,.418,.248,.014],
+    [0x42424a,0,0,-.014,.420,.247,.009],
+    [0x838279,0,-.014,.021,.051,.027,.005],
+    [0x454040,-.175,.096,.021,.031,.028,.005],
+  ]);
+  const chair: OfficeChair = { base, swivel, tablet, height, stowed: 0, materials: [material], geometries: [box, capsule, wheel] };
+  poseOfficeTablet(chair, false, 0);
+  return chair;
 }

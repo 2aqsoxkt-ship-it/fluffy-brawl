@@ -1,0 +1,122 @@
+.select-utility-trigger {
+  position: absolute;
+  z-index: 3;
+  right: calc(26px + var(--safe-r));
+  bottom: calc(82px + var(--safe-b));
+  min-width: 126px;
+  min-height: 44px;
+  padding: 6px 12px;
+  border: 1px solid #7993c3;
+  border-radius: 10px;
+  background: #142039;
+  color: #e6eeff;
+  font-size: 12px;
+  letter-spacing: .025em;
+}
+.select-utility-trigger:hover, .select-utility-trigger:focus-visible {
+  background: #24365a;
+  outline: 2px solid #b7d0ff;
+  outline-offset: 2px;
+}
+.combat-utility-room-trigger { white-space: nowrap; }
+.utility-room-layer { z-index: 5; }
+.combat-utility-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 16;
+  display: grid;
+  place-items: center;
+  padding: max(9px, var(--safe-t)) max(13px, var(--safe-r)) max(9px, var(--safe-b)) max(13px, var(--safe-l));
+  background: #070b17d9;
+  pointer-events: auto;
+}
+.combat-utility-panel {
+  width: min(100%, 462px);
+  max-height: 100%;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 13px;
+  border-radius: 14px;
+  color: #f1f6ff;
+  background: #111b2c;
+  border: 1px solid #536b98;
+  box-shadow: 0 16px 46px #040713d9;
+}
+.combat-utility-panel > header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 0 0 9px;
+}
+.combat-utility-panel h2 { font-size: 18px; margin: 0 0 2px; }
+.combat-utility-panel p { font-size: 12px; margin: 0; color: #c4d2ee; }
+.combat-utility-close {
+  flex: none;
+  min-width: 44px;
+  min-height: 44px;
+  border-radius: 9px;
+  border: 1px solid #597098;
+  background: #182943;
+  color: #edf4ff;
+  font-size: 23px;
+  line-height: 1;
+}
+.combat-utility-choices { display: grid; gap: 6px; }
+.combat-utility-choices button {
+  display: grid;
+  grid-template-columns: 28px minmax(0, 1fr) auto;
+  align-items: center;
+  text-align: left;
+  min-height: 46px;
+  padding: 6px 8px;
+  column-gap: 8px;
+  border: 1px solid #394f72;
+  border-radius: 8px;
+  color: #eaf2ff;
+  background: #182943;
+}
+.combat-utility-choices button[aria-pressed="true"] { background: #233b5c; border-color: #a2bbf1; }
+.combat-utility-panel button:focus-visible { outline: 2px solid #b8d0ff; outline-offset: 1px; }
+.combat-utility-glyph {
+  width: 28px;
+  height: 28px;
+  display: grid;
+  place-items: center;
+  border-radius: 8px;
+  background: #293b60;
+  color: #c5d8ff;
+  font: 700 17px/1 var(--font);
+}
+.combat-utility-copy strong, .combat-utility-copy small { display: block; }
+.combat-utility-copy strong { font-size: 13px; }
+.combat-utility-copy small { font-size: 11px; line-height: 1.2; color: #c3d4ed; }
+.combat-utility-cd { font-size: 11px; font-weight: 700; color: #bdcdf4; white-space: nowrap; }
+@media (max-height: 310px), (max-width: 310px) {
+  .combat-utility-panel { padding: 9px; }
+  .combat-utility-panel > header { margin-bottom: 5px; }
+  .combat-utility-choices button { padding: 4px 7px; }
+  .room-with-utility {
+    width: min(470px, calc(100% - 16px - var(--safe-l) - var(--safe-r)));
+    max-height: calc(100% - 12px - var(--safe-t) - var(--safe-b));
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    padding: 9px 12px;
+    display: grid;
+    grid-template-columns: minmax(0, .9fr) minmax(0, 1.1fr);
+    align-items: center;
+    column-gap: 8px;
+  }
+  .room-with-utility > :not(.room-stage):not(.room-rule-summary) { grid-column: 1 / -1; }
+  .room-with-utility .room-head h3 { font-size: 12px; letter-spacing: .02em; }
+  .room-with-utility .code-block b { font-size: 24px; }
+  .room-with-utility .room-stage { margin-top: 2px; }
+  .room-with-utility .size-row { margin-top: 5px; }
+  .room-with-utility .slots { margin: 6px 0; }
+  .room-with-utility .slot { min-height: 47px; padding: 5px 8px; }
+  .room-with-utility .pick-row { margin-bottom: 5px; gap: 4px; }
+  .room-with-utility .room-rule-summary { margin-top: 2px; gap: 4px; font-size: 11px; }
+  .room-with-utility .room-rule-summary button { min-height: 32px; padding-inline: 6px; white-space: nowrap; }
+  .room-with-utility .room-actions { position: sticky; bottom: 0; z-index: 2; padding: 2px 0; background: #101a2e; }
+  .room-with-utility .room-actions .pill { height: 34px; padding-inline: 10px; }
+}

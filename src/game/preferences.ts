@@ -1,4 +1,4 @@
-export type RenderMode = 'auto' | 'smooth';
+export type RenderMode = 'auto' | 'sharp' | 'smooth';
 export type HealthBars = 'all' | 'self' | 'hidden';
 
 export interface GamePreferences {
@@ -39,7 +39,7 @@ export function readGamePreferences(store = storage(), reducedMotion = prefersLe
     if (typeof data.sound === 'boolean') value.sound = data.sound;
     if (typeof data.haptics === 'boolean') value.haptics = data.haptics;
     if (typeof data.cameraEffects === 'boolean') value.cameraEffects = data.cameraEffects;
-    if (data.renderMode === 'auto' || data.renderMode === 'smooth') value.renderMode = data.renderMode;
+    if (data.renderMode === 'auto' || data.renderMode === 'sharp' || data.renderMode === 'smooth') value.renderMode = data.renderMode;
     if (data.healthBars === 'all' || data.healthBars === 'self' || data.healthBars === 'hidden') value.healthBars = data.healthBars;
   } catch {
     // 无法读取时保留默认值或已读到的旧偏好，不影响游戏运行。
@@ -59,8 +59,8 @@ export function saveGamePreferences(value: GamePreferences, store = storage()): 
 
 export function renderPreferences(mode: RenderMode, mobile: boolean, devicePixelRatio: number) {
   const dpr = Number.isFinite(devicePixelRatio) && devicePixelRatio > 0 ? devicePixelRatio : 1;
-  const cap = mode === 'smooth' ? (mobile ? 1 : 1.15) : (mobile ? 1.25 : 1.75);
-  return { pixelRatio: Math.min(dpr, cap), shadows: mode === 'auto' && !mobile };
+  const cap = mode === 'smooth' ? (mobile ? 1 : 1.15) : mode === 'sharp' ? (mobile ? 1.52 : 1.90) : (mobile ? 1.25 : 1.75);
+  return { pixelRatio: Math.min(dpr, cap), shadows: mode !== 'smooth' && !mobile };
 }
 
 type GpuContext = Pick<WebGLRenderingContext, 'getExtension' | 'getParameter' | 'RENDERER'>;
@@ -85,9 +85,10 @@ interface RenderBudgetOptions {
   height: number;
 }
 
-const SCALE_STEPS = [1, 0.87, 0.76, 0.65, 0.55] as const;
+const SCALE_STEPS = [1, 1, 0.88, 0.77, 0.68] as const;
+const EFFECT_STEPS = [1, .58, .36, .32, .28] as const;
 
-/** Adapts only the WebGL drawing buffer. CSS, input coordinates and the match clock are unchanged. */
+/** Drop decorative particles and shadows first. Input and gameplay markers stay unchanged. */
 export class RenderBudget {
   private options: RenderBudgetOptions | null = null;
   private tier = 0;
@@ -109,13 +110,17 @@ export class RenderBudget {
 
   get quality() {
     const o = this.options;
-    if (!o) return { pixelRatio: 1, shadows: false };
+    if (!o) return { pixelRatio: 1, shadows: false, effects: 1 };
     const pref = renderPreferences(o.mode, o.mobile, o.dpr);
     const area = Math.max(1, o.width * o.height);
-    const budget = o.software ? 260_000 : o.lowPower ? 630_000 : o.mobile ? 770_000 : 1_950_000;
-    const preferred = Math.min(pref.pixelRatio, Math.sqrt(budget / area), o.software ? 0.80 : Infinity);
-    const pixelRatio = Math.min(preferred, Math.max(0.54, preferred * SCALE_STEPS[this.tier]));
-    return { pixelRatio: Number(pixelRatio.toFixed(3)), shadows: pref.shadows && !o.software && !o.lowPower && this.tier === 0 };
+    const sharp = o.mode === 'sharp';
+    const budget = o.software ? (sharp ? 420_000 : 260_000) : o.lowPower ? (sharp ? 950_000 : 630_000)
+      : o.mobile ? (sharp ? 950_000 : 770_000) : (sharp ? 2_680_000 : 1_950_000);
+    const preferred = Math.min(pref.pixelRatio, Math.sqrt(budget / area), o.software ? (sharp ? 1 : .80) : o.lowPower && !sharp ? 1.20 : Infinity);
+    const pixelRatio = sharp ? preferred : Math.min(preferred, Math.max(.65, preferred * SCALE_STEPS[this.tier]));
+    const effectTier = Math.max(this.tier, o.software || o.lowPower || o.mode === 'smooth' ? 1 : 0);
+    return { pixelRatio: Number(pixelRatio.toFixed(3)), shadows: pref.shadows && !o.software && !o.lowPower && this.tier === 0,
+      effects: EFFECT_STEPS[effectTier] };
   }
 
   resetSamples() {
@@ -140,7 +145,7 @@ export class RenderBudget {
       const before = this.quality;
       this.tier += 1;
       const after = this.quality;
-      return before.pixelRatio !== after.pixelRatio || before.shadows !== after.shadows;
+      return before.pixelRatio !== after.pixelRatio || before.shadows !== after.shadows || before.effects !== after.effects;
     }
     if (p75 > 20) {
       this.stableWindows = 0;

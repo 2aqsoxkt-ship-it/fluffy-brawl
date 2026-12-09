@@ -13,6 +13,8 @@ import { normalizeMatchRules } from '../src/shared/rules.js';
 import type { MatchRules } from '../src/shared/rules.js';
 import type { SkillLoadout } from '../src/shared/loadouts.js';
 import type { SkillUpgradeSlot } from '../src/shared/upgrades.js';
+import { normalizeUtilityId } from '../src/shared/utility.js';
+import type { UtilityId } from '../src/shared/utility.js';
 
 export interface Member {
   id: string;
@@ -20,6 +22,7 @@ export interface Member {
   name: string;
   charId: CharId;
   loadout?: SkillLoadout;
+  utilityId?: UtilityId;
   ready: boolean;
   bot: boolean;
   ws: WebSocket | null;
@@ -124,6 +127,7 @@ export class Room {
       name: m.name,
       charId: m.charId,
       loadout: m.loadout,
+      utilityId: normalizeUtilityId(m.utilityId),
       bot: m.bot,
       ready: m.ready,
       online: m.bot ? true : m.connected,
@@ -175,7 +179,7 @@ export class Room {
     this.phase = 'countdown';
     this.tickCount = 0;
     this.fillBots();
-    const setup = this.members.map((m) => ({ id: m.id, charId: m.charId, name: m.name, bot: m.bot, loadout: m.loadout }));
+    const setup = this.members.map((m) => ({ id: m.id, charId: m.charId, name: m.name, bot: m.bot, loadout: m.loadout, utilityId: normalizeUtilityId(m.utilityId) }));
     const m = createMatch(setup, this.seed, this.stageId, this.isPublic ? undefined : this.rules);
     this.match = m;
     this.matchStartedAt = Date.now();

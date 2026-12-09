@@ -3,7 +3,7 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { clone as cloneSkinned } from 'three/addons/utils/SkeletonUtils.js';
 import { buildAutoRig } from './rig.js';
 import { humanBonesFromSkeleton } from './humanRig.js';
-import { buildTripoRig } from './tripoRig.js';
+import { buildTripoRig, completeWhiteCatHindRig } from './tripoRig.js';
 import { createOfficeChair, createStandbyModel } from './model-standby.js';
 import type { RigBones, RigKind } from './rig.js';
 
@@ -140,6 +140,7 @@ export class Assets {
         const scale = TARGET_HEIGHT[key] / size.y;
         raw.scale.multiplyScalar(scale);
         raw.position.set(-center.x * scale, -bounds.min.y * scale, -center.z * scale);
+        if (key === 'cat') completeWhiteCatHindRig(object, TARGET_HEIGHT.cat);
         return { object, height: TARGET_HEIGHT[key], radius: Math.max(0.25, Math.max(size.x, size.z) * scale * 0.5) };
       })()]);
     } finally {

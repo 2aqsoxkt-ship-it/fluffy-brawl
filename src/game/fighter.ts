@@ -12,7 +12,7 @@ import { advanceStride, transitionWeight, turnStep } from './motion.js';
 import { sampleCombatMotion } from './choreography.js';
 import type { CombatMotionInput } from './choreography.js';
 import type { OfficeChair } from './model-standby.js';
-import { keepChairCastersUpright } from './model-standby.js';
+import { keepChairCastersUpright, poseOfficeTablet } from './model-standby.js';
 
 const MODEL_OF: Record<CharId, ModelKey[]> = {
   duo: ['cat', 'dog'],
@@ -256,7 +256,10 @@ export class FighterView {
 
     if (this.charId === 'office') {
       const chair = this.models[0]?.group.userData.officeChair as OfficeChair | undefined;
-      if (chair) keepChairCastersUpright(chair, this.body, snap.alive);
+      if (chair) {
+        keepChairCastersUpright(chair, this.body, snap.alive);
+        poseOfficeTablet(chair, act.action !== 'idle' && act.action !== 'respawn' && !locomotion, dt);
+      }
     }
 
     this.swapPulse = Math.max(0, this.swapPulse - dt);

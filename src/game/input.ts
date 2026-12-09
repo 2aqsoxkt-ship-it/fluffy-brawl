@@ -9,8 +9,12 @@ import { DODGE_MAX_CHARGES, DODGE_RECHARGE_SEC } from '../shared/constants.js';
 import { DEFAULT_STAGE, groundHeight, stageEdgeContact, stageGroundRay } from '../shared/stages.js';
 import type { StageDefinition } from '../shared/stages.js';
 import type { ActionInput } from '../shared/input-stream.js';
+import { getUtility } from '../shared/utility.js';
+import type { UtilityId } from '../shared/utility.js';
 
-export type ActionKind = 'attack' | 's1' | 's2' | 's3' | 'dodge' | 'ult' | 'swap';
+export type ActionKind = 'attack' | 's1' | 's2' | 's3' | 'dodge' | 'ult' | 'swap' | 'utility';
+
+const UTILITY_ICON: Record<UtilityId, string> = { blink: '↗', cleanse: '◇', heal: '✚' };
 
 const SKILL_CONTROLS = [
   { kind: 's1', slot: 'skill1', index: 0 },
@@ -65,6 +69,8 @@ export class TouchInput {
   private onUpgrade?: (slot: SkillUpgradeSlot) => void;
   private skillKit?: ReturnType<typeof resolveLoadout>;
   private skillKitKey = '';
+  private utilityId: UtilityId | null = null;
+  private utilityReady = false;
   private cdMaps = new Map<ActionKind, HTMLDivElement>();
   private cdTexts = new Map<ActionKind, HTMLSpanElement>();
   private holdAttack: number | null = null;
@@ -106,7 +112,8 @@ export class TouchInput {
         <button class="btn btn-s2" data-a="s2"><span class="tag"></span><span class="ico">②</span><em class="label">技能2</em><div class="cd"></div><span class="cdt"></span></button>
         <button class="btn btn-s1" data-a="s1"><span class="tag"></span><span class="ico">①</span><em class="label">技能1</em><div class="cd"></div><span class="cdt"></span></button>
         <button class="btn btn-dodge" data-a="dodge"><span class="ico">↯</span><em class="label">闪/挡</em><div class="charges"><i></i><i></i></div><div class="cd"></div><span class="cdt"></span></button>
-        <button class="btn btn-atk" data-a="attack"><span class="ico">✊</span><em class="label">普攻/蓄</em></button>
+        <button class="btn btn-atk" data-a="attack"><span class="ico">✊</span><em class="label">普攻/蓄</em><div class="cd" aria-hidden="true"></div><span class="cdt" aria-hidden="true"></span></button>
+        <button type="button" class="btn btn-utility" data-a="utility" aria-label="闪步，战术技，快捷键 F" aria-keyshortcuts="F" aria-disabled="true"><span class="utility-hint" aria-hidden="true">F</span><span class="ico" aria-hidden="true">↗</span><em class="label">闪步</em><div class="cd" aria-hidden="true"></div><span class="cdt" aria-hidden="true"></span></button>
       </div>
       <div class="aim-reticle"><div class="r-ring"></div><div class="r-dot"></div></div>
     `;
@@ -125,6 +132,12 @@ export class TouchInput {
       this.cdTexts.set(kind, el.querySelector('.cdt') as HTMLSpanElement);
       this.bindButton(el, kind);
     }
+    this.buttons.get('utility')!.addEventListener('click', e => {
+      // Enter / 空格 / 辅助技术的 click；指针输入已在 pointerdown 记录。
+      if (e.detail !== 0 || !this.enabled || !this.utilityReady) return;
+      this.onGesture();
+      this.fire('utility');
+    });
     for (const { kind, slot } of SKILL_CONTROLS) {
       const cast = this.buttons.get(kind)!;
       const meta = document.createElement('span');
@@ -165,6 +178,18 @@ export class TouchInput {
 
   setUpgradeHandler(handler: (slot: SkillUpgradeSlot) => void) { this.onUpgrade = handler; }
   setFocusLostHandler(handler: () => void) { this.onFocusLost = handler; }
+
+  setUtility(raw?: UtilityId) {
+    const utility = getUtility(raw);
+    if (this.utilityId === utility.id) return;
+    this.utilityId = utility.id;
+    const button = this.buttons.get('utility');
+    if (!button) return;
+    button.dataset.utilityId = utility.id;
+    button.querySelector('.ico')!.textContent = UTILITY_ICON[utility.id];
+    button.querySelector('.label')!.textContent = utility.name;
+    button.setAttribute('aria-label', utility.name + '，战术技，快捷键 F');
+  }
 
   private kitKey(charId: typeof this.charId, value?: SkillLoadout) {
     return charId + ':' + (value ?? DEFAULT_SKILL_LOADOUT).join(',');
@@ -272,6 +297,7 @@ export class TouchInput {
     const aimable = kind === 's1' || kind === 's2' || kind === 's3';
     el.addEventListener('pointerdown', (e) => {
       if (!this.enabled || this.activePointers.has(kind) || (aimable && this.aim)) return;
+      if (kind === 'utility' && !this.utilityReady) return;
       this.activePointers.set(kind, e.pointerId);
       e.preventDefault();
       this.onGesture();
@@ -371,6 +397,7 @@ export class TouchInput {
 
   private fire(kind: ActionInput, aim?: THREE.Vector3 | null) {
     if (this.affordable?.get(kind) === false) return;
+    if (kind === 'utility' && (!this.utilityReady || this.pending.some(press => press.kind === 'utility'))) return;
     if (!this.enabled || this.pending.length >= 12) return;
     const mv = this.moveVector();
     this.pending.push({ kind, mx: mv.x, mz: mv.z, aimX: aim?.x ?? null, aimZ: aim?.z ?? null });
@@ -411,6 +438,13 @@ export class TouchInput {
   private onKey(e: KeyboardEvent, down: boolean) {
     if (!this.enabled) return;
     const k = e.key.toLowerCase();
+    if (k === ' ' && e.target === this.buttons?.get('utility') && e.target != null) return;
+    if (k === 'f') {
+      if (e.ctrlKey || e.metaKey || e.altKey || e.isComposing || e.defaultPrevented
+          || (e.target instanceof HTMLElement && (e.target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName)))) return;
+      if (down && !e.repeat) { e.preventDefault(); this.onGesture(); this.fire('utility'); }
+      return;
+    }
     if (down) this.keys.add(k);
     else this.keys.delete(k);
     if (['arrowup', 'arrowdown', 'arrowleft', 'arrowright', ' '].includes(k)) e.preventDefault();
@@ -458,7 +492,7 @@ export class TouchInput {
       mx: mag > 0.08 ? mx : 0,
       mz: mag > 0.08 ? mz : 0,
       dash,
-      attack: false, s1: false, s2: false, s3: false, dodge: false, ult: false, swap: false, charge: false,
+      attack: false, s1: false, s2: false, s3: false, dodge: false, ult: false, swap: false, charge: false, utility: false,
       guard: this.guardHeld || this.keys.has('h'),
       aimX: p?.aimX ?? null,
       aimZ: p?.aimZ ?? null,
@@ -485,6 +519,7 @@ export class TouchInput {
     const linkOn = me.link > 0.05;
     const counterOn = me.counter > 0.05;
     const fighting = snap.phase === 'fight' && me.alive;
+    this.updateUtility(me, fighting && !snap.cinematic);
     const cooldowns = [me.cd1, me.cd2, me.cd3] as const;
     for (const { kind, index } of SKILL_CONTROLS) {
       const definition = index === 3 ? kit.ult : kit.skills[index];
@@ -513,11 +548,39 @@ export class TouchInput {
     ultBtn.classList.toggle('ready', fighting && me.energy >= 100 && this.affordable.get('ult') !== false);
     ultBtn.style.setProperty('--ep', `${Math.min(100, me.energy)}%`);
     const atk = this.buttons.get('attack')!;
+    const attackLeft = me.attackCooldown ?? 0;
+    this.setCd('attack', attackLeft, me.attackCooldownTotal ?? 0);
+    const attackLabel = attackLeft > 0 ? '普攻冷却中，按住可准备蓄力' : '普攻，长按蓄力';
+    if (atk.getAttribute('aria-label') !== attackLabel) atk.setAttribute('aria-label', attackLabel);
     atk.classList.toggle('combo', me.combo > 0 && me.action === 'attack');
     atk.classList.toggle('counter-ready', counterOn);
     this.root.classList.toggle('dim', !me.alive);
     this.charId = me.charId;
     void DODGE_MAX_CHARGES;
+  }
+
+  private updateUtility(me: PlayerSnapshot, fighting: boolean) {
+    const button = this.buttons.get('utility');
+    if (!button) return;
+    const definition = getUtility(me.utilityId);
+    this.setUtility(definition.id);
+    const available = me.utilityReady !== undefined;
+    const left = Math.max(0, me.utilityCooldown ?? 0);
+    this.utilityReady = fighting && available && me.utilityReady === true && left <= .001;
+    this.setCd('utility', left, me.utilityCooldownTotal ?? definition.cooldownSec);
+    this.syncUtilityAvailability(button);
+    const state = !available ? '本局未启用' : !fighting ? '当前不可用'
+      : left > 0 ? '冷却 ' + Math.ceil(left) + ' 秒' : this.utilityReady ? '可以使用' : '当前条件不可用';
+    const label = definition.name + '，战术技，' + state + '，快捷键 F';
+    if (button.getAttribute('aria-label') !== label) button.setAttribute('aria-label', label);
+  }
+
+  private syncUtilityAvailability(button: HTMLButtonElement | undefined = this.buttons?.get('utility')) {
+    if (!button) return;
+    const ready = this.utilityReady && this.enabled;
+    button.classList.toggle('utility-ready', ready);
+    const disabled = String(!ready);
+    if (button.getAttribute('aria-disabled') !== disabled) button.setAttribute('aria-disabled', disabled);
   }
 
   private setCd(kind: ActionKind, remain: number, total: number) {
@@ -534,6 +597,7 @@ export class TouchInput {
     this.enabled = v;
     this.root.classList.toggle('disabled', !v);
     for (const upgrade of this.upgradeButtons?.values() ?? []) upgrade.disabled = !v;
+    this.syncUtilityAvailability();
     if (!v) this.clearHeldControls();
   }
 

@@ -100,26 +100,34 @@ export function computePose(a: AnimInput): Pose {
   switch (a.action) {
     case 'idle':
     case 'respawn': {
-      const breath = Math.sin(t * 3.2) * 0.04;
-      p.y = Math.abs(Math.sin(t * 1.6)) * 0.04;
-      p.sy = 1 + breath;
-      p.sx = 1 - breath * 0.6;
-      p.sz = 1 - breath * 0.6;
       if (office) {
-        // 橘总待机：转椅悠闲左右微晃
-        p.rotY = Math.sin(t * 1.8) * 0.14;
-        p.rotZ = Math.sin(t * 1.8) * 0.04;
+        // 椅轮着地；重心缓慢从一边扶手换到另一边。
+        const lean = Math.sin(t * 1.65);
+        p.x = .017 * lean;
+        p.z = .009 * Math.cos(t * 1.65);
+        p.rotX = -.017 + .014 * lean;
+        p.rotY = .085 * lean;
+        p.rotZ = .051 * lean;
       } else if (girl) {
-        // 青岚待机：格斗架势轻快律动
-        p.y = Math.abs(Math.sin(t * 4.5)) * 0.06;
-        p.rotY = Math.sin(t * 2.2) * 0.08;
-        p.rotX = 0.06;
+        // 前后脚交替承重，不靠整体压扁来制造呼吸。
+        const pivot = Math.sin(t * 2.25);
+        p.x = .020 * pivot;
+        p.y = .012 + .009 * Math.cos(t * 2.25);
+        p.z = -.006 + .022 * pivot;
+        p.rotY = -.073 + .092 * pivot;
+        p.rotX = .063 + .02 * pivot;
+        p.rotZ = .036 * pivot;
       } else {
-        // 猫狗待机：一高一低交替轻晃
-        p.rotY = Math.sin(t * 2.2) * 0.08;
-        p.subY = Math.abs(Math.sin(t * 3.6 + 1.4)) * 0.08;
-        p.subZ = -.16 + Math.sin(t * 3.2) * 0.04;
-        p.subRotY = .10 + Math.sin(t * 2.6 + .8) * .14;
+        const watch = Math.sin(t * 2.15);
+        p.x = -.011 * watch;
+        p.y = .009 * (1 + watch);
+        p.z = .017 * watch;
+        p.rotX = .026 + .047 * Math.cos(t * 2.15);
+        p.rotY = .094 * watch;
+        p.rotZ = -.041 * watch;
+        p.subY = .019 * (1 - watch);
+        p.subZ = -.16 + .044 * Math.sin(t * 2.48 + 1.18);
+        p.subRotY = .10 + .168 * Math.sin(t * 2.6 + .8);
       }
       break;
     }
@@ -134,25 +142,30 @@ export function computePose(a: AnimInput): Pose {
         p.rotX = (a.dashing ? -0.13 : 0.075) * grip;
         p.rotZ = Math.sin(ph) * (a.dashing ? 0.067 : 0.034) * grip;
         p.rotY = Math.sin(ph) * 0.045 * grip;
+        p.x = Math.sin(ph) * .024 * grip;
+        p.z = -Math.abs(Math.cos(ph)) * .013 * grip;
       } else if (girl) {
         // 青岚：大幅前倾疾跑 + 明显踏步摆动
         const ph = a.stridePhase ?? t * (a.dashing ? 16 : 12);
         const motion = a.strideSpeed === undefined ? 1 : clamp01(a.strideSpeed / (a.dashing ? 8.5 : 6.2));
         const hop = Math.abs(Math.sin(ph));
-        p.y = hop * 0.055 * motion;
-        p.rotX = (a.dashing ? 0.28 : 0.16) * motion;
-        p.rotZ = Math.sin(ph) * 0.065 * motion;
-        p.rotY = Math.sin(ph) * 0.08 * motion;
-        p.sz = 1 + (a.dashing ? 0.07 : 0.02) * motion;
+        p.x = Math.sin(ph) * .029 * motion;
+        p.y = hop * .033 * motion;
+        p.z = Math.cos(ph * 2) * .021 * motion;
+        p.rotX = (a.dashing ? .23 : .14) * motion + Math.cos(ph * 2) * .041 * motion;
+        p.rotZ = Math.sin(ph) * .081 * motion;
+        p.rotY = -.102 * Math.sin(ph) * motion;
       } else {
         // 猫狗对角步态；脚步由实际距离推进，停步不原地弹跳。
         const ph = a.stridePhase ?? t * 11.5;
         const grip = a.strideSpeed === undefined ? 1 : clamp01(a.strideSpeed / 5.2);
         const hop = Math.abs(Math.sin(ph));
         p.y = hop * (a.dashing ? 0.063 : 0.035) * grip;
-        p.rotX = (Math.sin(ph) * 0.075 + (a.dashing ? 0.12 : 0.055)) * grip;
-        p.rotZ = Math.sin(ph) * 0.035 * grip;
-        p.sy = 1 + (hop - .5) * .04 * grip;
+        p.x = Math.sin(ph) * .018 * grip;
+        p.z = Math.cos(ph * 2) * .022 * grip;
+        p.rotX = (Math.sin(ph) * .10 + (a.dashing ? .12 : .055)) * grip;
+        p.rotZ = Math.sin(ph) * .060 * grip;
+        p.rotY = -.087 * Math.sin(ph) * grip;
         p.subX = -.61 - Math.sin(ph) * 0.035 * grip;
         p.subZ = -.16 + Math.cos(ph) * 0.05 * grip;
         p.subY = Math.abs(Math.sin(ph + 1.1)) * (a.dashing ? .078 : .048) * grip;
@@ -161,6 +174,17 @@ export function computePose(a: AnimInput): Pose {
       break;
     }
 
+    case 'air': {
+      // 真实升降来自模拟；只加看得见的收腿/找平重心，避免假跳高。
+      const phase = a.actDur > 0 ? Math.sin(Math.PI * prog) : .75;
+      p.rotX = office ? -.055 * phase : duo ? -.12 * phase : -.075 * phase;
+      p.rotZ = duo ? .10 * phase : -.07 * phase;
+      if (duo) {
+        p.subY = .042 * phase;
+        p.subZ -= .044 * phase;
+      }
+      break;
+    }
   }
 
   return p;

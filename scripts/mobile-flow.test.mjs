@@ -4,8 +4,10 @@ import { stripTypeScriptTypes } from 'node:module';
 import { test } from 'node:test';
 import vm from 'node:vm';
 import * as THREE from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { clone as cloneSkinned } from 'three/addons/utils/SkeletonUtils.js';
 import { normalizeMatchRules } from '../src/shared/rules.ts';
+import { getUtility, normalizeUtilityId } from '../src/shared/utility.ts';
 import * as stages from '../src/shared/stages.ts';
 async function loadTs(file, globals = {}, modules = {}) {
   const source = stripTypeScriptTypes(readFileSync(new URL(file, import.meta.url), 'utf8'), { mode: 'transform' });
@@ -61,7 +63,7 @@ async function mockAssets() {
     'three/addons/utils/SkeletonUtils.js': { clone: cloneSkinned },
     './rig.js': { buildAutoRig: () => {} },
     './humanRig.js': { humanBonesFromSkeleton: () => {} },
-    './tripoRig.js': { buildTripoRig: () => {} },
+    './tripoRig.js': { buildTripoRig: () => {}, completeWhiteCatHindRig: () => false },
     './model-standby.js': standby,
   });
   return { assets: new Assets(), disposeModelInstance, attempts, timers };
@@ -70,6 +72,7 @@ async function mockAssets() {
 test('overdrag remains saturated and short button presses retain their own direction and aim', async () => {
   const { TouchInput, stickVector } = await loadTs('../src/game/input.ts', {}, {
     three: THREE,
+    '../shared/utility.js': { getUtility },
     '../shared/characters.js': { getChar: () => null },
     '../shared/loadouts.js': { DEFAULT_SKILL_LOADOUT: ['base', 'base', 'base'], resolveLoadout: () => null },
     '../shared/constants.js': { DODGE_MAX_CHARGES: 2, DODGE_RECHARGE_SEC: 1 },
@@ -228,7 +231,8 @@ test('guard, brace, evade and flinch have separate readable silhouettes on all c
 });
 
 test('the office caster base stays upright as the clearly separate seat turns', async () => {
-  const { createOfficeChair, keepChairCastersUpright } = await loadTs('../src/game/model-standby.ts', {}, { three: THREE });
+  const { createOfficeChair, keepChairCastersUpright, poseOfficeTablet } = await loadTs('../src/game/model-standby.ts', {},
+    { three: THREE });
   const chair = createOfficeChair(1.38, new THREE.Texture());
   const body = new THREE.Group();
   body.add(chair.base, chair.swivel);
@@ -244,6 +248,12 @@ test('the office caster base stays upright as the clearly separate seat turns', 
   const upper = new THREE.Box3().setFromObject(chair.swivel);
   assert.ok(lower.min.y > -.008 && lower.min.y < .008);
   assert.ok(upper.max.y > 1.05 && lower.max.y > .31 && lower.max.y < .40, 'distinct casters, column and a tall backrest');
+  assert.equal(chair.tablet.parent, chair.swivel);
+  assert.ok(chair.tablet.position.z > .30, 'tablet held in front at rest');
+  poseOfficeTablet(chair, true, .18);
+  assert.ok(chair.tablet.position.x < -.39 && Math.abs(chair.tablet.position.z) < .04, 'slate moves into a side sleeve for attacks');
+  poseOfficeTablet(chair, false, .35);
+  assert.ok(chair.tablet.position.z > .30, 'tablet returns after fighting');
 });
 
 test('duo wind-up and follow-through drive actual cat and dog bones without hiding either pet', async () => {
@@ -276,14 +286,124 @@ test('duo wind-up and follow-through drive actual cat and dog bones without hidi
   const strike = { ...a, actT: timing.windup + timing.firstHit };
   poseTripoRig(cat, prep);
   poseTripoRig(dog, { ...prep, isSub: true });
-  const cq = cat.fl0.quaternion.clone(), dq = dog.fl0.quaternion.clone();
+  const cq = cat.fl0.quaternion.clone();
+  const dogFore = dog.fl0.quaternion.clone(), dogRear = dog.bl0.quaternion.clone();
   poseTripoRig(cat, strike);
   poseTripoRig(dog, { ...strike, isSub: true });
-  assert.ok(cq.angleTo(cat.fl0.quaternion) > .38);
-  assert.ok(dq.angleTo(dog.fl0.quaternion) > .89);
+  const catContact = cq.angleTo(cat.fl0.quaternion);
+  const dogBrace = dogRear.angleTo(dog.bl0.quaternion);
+  assert.ok(catContact > .70, 'white cat drives the front paw at release');
+  assert.ok(dogBrace > .42 && dogBrace > dogFore.angleTo(dog.fl0.quaternion),
+    'the assisting dog releases its rear-leg load instead of throwing both paws');
   const pose = computePose(strike);
   assert.ok(pose.subVisible && pose.subScale > .90 && pose.subX <= -.47);
-  assert.ok(pose.subZ > computePose(prep).subZ, 'partner steps through for the projectile release');
+  assert.ok(pose.subZ < computePose(prep).subZ && pose.z > computePose(prep).z + .14,
+    'white cat goes forward while the ground assist stays behind it');
+});
+
+test('the selected white-cat skin has two independent rear thigh and calf chains while mesh and bind pose are preserved', async () => {
+  const { choreography } = await loadChoreography();
+  const { buildTripoRig, completeWhiteCatHindRig, poseTripoRig } = await loadTs('../src/game/tripoRig.ts', {}, {
+    three: THREE, './choreography.js': choreography,
+  });
+  const source = readFileSync(new URL('../public/assets/models/rigged_white_cat.glb', import.meta.url));
+  const jsonLength = source.readUInt32LE(12);
+  const data = JSON.parse(source.subarray(20, 20 + jsonLength));
+  // Node has no JPEG DOM decoder. Use the actual GLB skin and mesh with only
+  // references to the unchanged embedded JPEG removed in an in-memory fixture.
+  data.textures = [];
+  data.images = [];
+  for (const mat of data.materials) delete mat.pbrMetallicRoughness.baseColorTexture;
+  const json = Buffer.from(JSON.stringify(data));
+  const size = (json.length + 3) & ~3;
+  const binary = source.subarray(20 + jsonLength);
+  const fixture = Buffer.alloc(size + 20 + binary.length, 0x20);
+  source.copy(fixture, 0, 0, 20);
+  fixture.writeUInt32LE(fixture.length, 8);
+  fixture.writeUInt32LE(size, 12);
+  json.copy(fixture, 20);
+  binary.copy(fixture, size + 20);
+  const gltf = await new GLTFLoader().parseAsync(fixture.buffer.slice(fixture.byteOffset, fixture.byteOffset + fixture.byteLength), '');
+  const wrapper = new THREE.Group();
+  gltf.scene.rotation.y = -Math.PI / 2;
+  wrapper.add(gltf.scene);
+  wrapper.updateMatrixWorld(true);
+  const bounds = new THREE.Box3().setFromObject(wrapper);
+  const scale = .74 / (bounds.max.y - bounds.min.y);
+  const center = bounds.getCenter(new THREE.Vector3());
+  gltf.scene.scale.multiplyScalar(scale);
+  gltf.scene.position.set(-center.x * scale, -bounds.min.y * scale, -center.z * scale);
+  wrapper.updateMatrixWorld(true);
+  let mesh; wrapper.traverse(node => { if (node.isSkinnedMesh) mesh = node; });
+  const old = mesh.geometry;
+  const position = old.getAttribute('position');
+  const weight = mesh.geometry.getAttribute('skinWeight');
+  const undeformed = Array.from({ length: position.count }, (_, i) => mesh.getVertexPosition(i, new THREE.Vector3()));
+  const original = buildTripoRig(mesh.skeleton, wrapper);
+  assert.equal(original.bl0.name, 'bone_15');
+  assert.equal(original.br0.name, 'bone_16');
+  assert.equal(original.br1.parent, original.br0);
+  assert.equal(original.bl1, undefined);
+  assert.notEqual(original.tail, original.bl0);
+  assert.equal(completeWhiteCatHindRig(wrapper, .74), true);
+  assert.equal(completeWhiteCatHindRig(wrapper, .74), false, 'idempotent even when assets are inspected again');
+  const rig = buildTripoRig(mesh.skeleton, wrapper);
+  assert.equal(mesh.skeleton.bones.length, data.skins[0].joints.length + 3);
+  assert.equal(rig.bl1.parent, rig.bl0);
+  assert.equal(rig.br1.parent, rig.br0);
+  assert.deepEqual(mesh.geometry.index.array, old.index.array);
+  const indices = mesh.geometry.getAttribute('skinIndex'), weights = mesh.geometry.getAttribute('skinWeight');
+  const leftCalfIndex = mesh.skeleton.bones.indexOf(rig.bl1);
+  const leftSamples = [], rightSamples = [], upperSamples = [];
+  let changedWeights = 0;
+  for (let i = 0; i < position.count; i++) {
+    const before = undeformed[i], after = mesh.getVertexPosition(i, new THREE.Vector3());
+    const p = mesh.localToWorld(new THREE.Vector3().fromBufferAttribute(position, i));
+    assert.ok(before.distanceTo(after) < .0001, `changed bind pose at ${i}`);
+    for (const k of ['position', 'normal', 'uv']) {
+      const a = old.getAttribute(k), b = mesh.geometry.getAttribute(k);
+      for (let j = 0; j < a.itemSize; j++) assert.equal(a.getComponent(i, j), b.getComponent(i, j));
+    }
+    let wf = 0;
+    for (let j = 0; j < 4; j++) {
+      if (indices.getComponent(i, j) === leftCalfIndex) wf += weights.getComponent(i, j);
+    }
+    if (wf > 0) {
+      changedWeights++;
+      assert.ok(p.x > .02 && p.y < .275 && p.z < -.05, 'new calf is limited to low, rear left vertices');
+    }
+    if (wf > .8) leftSamples.push(i);
+    if (p.x < -.04 && p.y < .11 && p.z < -.20) rightSamples.push(i);
+    if (p.y > .42) {
+      upperSamples.push(i);
+      for (let j = 0; j < 4; j++) assert.equal(weights.getComponent(i, j), weight.getComponent(i, j));
+    }
+  }
+  assert.ok(changedWeights > 200);
+  assert.ok(leftSamples.length > 100 && rightSamples.length > 100 && upperSamples.length > 100);
+  rig.bl1.rotation.x += .7;
+  wrapper.updateMatrixWorld(true);
+  const maxMotion = list => Math.max(...list.map(i => undeformed[i].distanceTo(mesh.getVertexPosition(i, new THREE.Vector3()))));
+  assert.ok(maxMotion(leftSamples) > .035);
+  assert.ok(maxMotion(rightSamples) < .0001 && maxMotion(upperSamples) < .0001,
+    'moving the rear-left calf must not move the right foot or upper body');
+  rig.bl1.rotation.x -= .7;
+  rig.bl0.rotation.x += .50;
+  wrapper.updateMatrixWorld(true);
+  assert.ok(maxMotion(leftSamples) > .035);
+  assert.ok(maxMotion(rightSamples) < .0001 && maxMotion(upperSamples) < .0001,
+    'moving the rear-left thigh must not move the right foot or pull the upper fur');
+  rig.bl0.rotation.x -= .50;
+  rig.br0.rotation.x += .50;
+  wrapper.updateMatrixWorld(true);
+  assert.ok(maxMotion(rightSamples) > .035);
+  assert.ok(maxMotion(leftSamples) < .0001 && maxMotion(upperSamples) < .0001,
+    'moving the rear-right thigh must not move the left foot or pull the upper fur');
+  const action = { action: 'run', charId: 'duo', skill: '', comboIndex: 0, alive: true, time: 0,
+    actDur: 0, actT: 0, strideSpeed: 5.2, stridePhase: Math.PI / 2 };
+  poseTripoRig(rig, action);
+  wrapper.updateMatrixWorld(true);
+  assert.ok(maxMotion(leftSamples) > .035 && maxMotion(rightSamples) > .035);
 });
 
 test('the shipped Qinglan rig follows the gait clock and animates punch and slide-kick limbs', async () => {
@@ -436,6 +556,7 @@ async function mockLocalPractice(step = () => ({ phase: 'fight' })) {
     },
     '../shared/stages.js': { DEFAULT_STAGE: { id: 'harbor' } },
     '../shared/rules.js': { normalizeMatchRules },
+    '../shared/utility.js': { normalizeUtilityId },
     '../shared/loadouts.js': { normalizeSkillLoadout: (raw) => raw ?? ['base', 'base', 'base'] },
   });
   const nextFrame = (elapsed = 34) => { now += elapsed; const frame = queued; queued = undefined; assert.ok(frame); frame(); };
@@ -498,33 +619,37 @@ test('a challenge may end synchronously inside a snapshot without another simula
   assert.equal(local.timer, null);
 });
 
-test('an ended offline three-player match replays with the same map, fighter, loadout and match rules', async () => {
+test('an ended offline three-player match replays with the same map, fighter, loadout, utility and match rules', async () => {
   const { LocalSession, nextFrame } = await mockLocalPractice(() => ({ phase: 'ended' }));
   const rules = { healthMultiplier: 1.5, lives: 3, durationSec: 60 };
   const loadout = ['alt', 'base', 'alt'];
-  const local = new LocalSession('active', rules, loadout);
+  const local = new LocalSession('active', rules, loadout, undefined, 'heal');
   const starts = [];
   local.on('matchStart', (start) => starts.push(start));
   local.quickMatch(3, 'girl', 'forge');
   assert.deepEqual(local.match.rules, rules);
   assert.deepEqual(local.match.players[0].loadout, loadout);
+  assert.equal(local.match.players[0].utilityId, 'heal');
   local.setRules({ healthMultiplier: 2, lives: 5, durationSec: 30 });
   local.setLoadout(['base', 'alt', 'base']);
+  local.setUtility('cleanse');
   assert.deepEqual(local.match.rules, rules, 'match rules are fixed once the game starts');
   nextFrame();
   assert.equal(local.match, null);
   local.rematch();
-  assert.deepEqual(starts.map(s => [s.players.length, s.players[0].charId, s.stageId, s.rules, s.players[0].loadout]), [
-    [3, 'girl', 'forge', rules, loadout], [3, 'girl', 'forge', rules, loadout],
+  assert.deepEqual(starts.map(s => [s.players.length, s.players[0].charId, s.stageId, s.rules, s.players[0].loadout, s.players[0].utilityId]), [
+    [3, 'girl', 'forge', rules, loadout, 'heal'], [3, 'girl', 'forge', rules, loadout, 'heal'],
   ]);
   assert.deepEqual(local.match.rules, rules);
   assert.deepEqual(local.match.players[0].loadout, loadout);
+  assert.equal(local.match.players[0].utilityId, 'heal');
   local.dispose();
 });
 
 test('drag aiming hits the actual crest and valley even outside the old height bracket', async () => {
   const { TouchInput } = await loadTs('../src/game/input.ts', {}, {
     three: THREE,
+    '../shared/utility.js': { getUtility },
     '../shared/characters.js': { getChar: () => null },
     '../shared/loadouts.js': { DEFAULT_SKILL_LOADOUT: ['base', 'base', 'base'], resolveLoadout: () => null },
     '../shared/constants.js': { DODGE_MAX_CHARGES: 2, DODGE_RECHARGE_SEC: 1 },
@@ -570,6 +695,7 @@ test('releasing held controls drops queued skills, cancels hold timers and frees
   const cancelled = [];
   const { TouchInput } = await loadTs('../src/game/input.ts', { clearTimeout: id => cancelled.push(id) }, {
     three: THREE,
+    '../shared/utility.js': { getUtility },
     '../shared/characters.js': { getChar: () => null },
     '../shared/loadouts.js': { DEFAULT_SKILL_LOADOUT: ['base', 'base', 'base'], resolveLoadout: () => null },
     '../shared/constants.js': { DODGE_MAX_CHARGES: 2, DODGE_RECHARGE_SEC: 1 },

@@ -16,6 +16,7 @@ import { getStage, isStageId } from '../src/shared/stages.js';
 import { parseMatchRules } from '../src/shared/rules.js';
 import { normalizeSkillLoadout } from '../src/shared/loadouts.js';
 import { isSkillUpgradeSlot } from '../src/shared/upgrades.js';
+import { isUtilityId, normalizeUtilityId } from '../src/shared/utility.js';
 
 const PORT = Number(process.env.PORT || 8787);
 const HOST = process.env.HOST || '0.0.0.0';
@@ -251,6 +252,7 @@ wss.on('connection', (ws: WebSocket) => {
         }
         if (member.ws === null) bind(member, ws);
         selectLoadout(member, msg.charId, msg.loadout);
+        member.utilityId = normalizeUtilityId(msg.utilityId ?? member.utilityId);
         member.ready = true;
         member.name = ctx.name;
         for (const r of manager.rooms.values()) {
@@ -277,6 +279,7 @@ wss.on('connection', (ws: WebSocket) => {
         if (!room.members.includes(member)) room.members.push(member);
         room.hostId = member.id;
         selectLoadout(member, msg.charId, msg.loadout);
+        member.utilityId = normalizeUtilityId(msg.utilityId ?? member.utilityId);
         member.ready = false;
         member.name = ctx.name;
         room.phase = 'select';
@@ -310,6 +313,7 @@ wss.on('connection', (ws: WebSocket) => {
         if (botIdx >= 0) target.members.splice(botIdx, 1);
         if (!target.members.includes(member)) target.members.push(member);
         selectLoadout(member, msg.charId, msg.loadout);
+        member.utilityId = normalizeUtilityId(msg.utilityId ?? member.utilityId);
         member.ready = false;
         member.name = ctx.name;
         manager.tokens.set(member.token, { id: member.id, name: member.name, room: target.code });
@@ -341,6 +345,21 @@ wss.on('connection', (ws: WebSocket) => {
           return;
         }
         member.loadout = normalizeSkillLoadout(msg.loadout, member.charId);
+        room.sendState();
+        break;
+      }
+
+      case 'setUtility': {
+        if (!member || !room || member.bot || member.ws !== ws) return;
+        if (room.phase !== 'select') {
+          send(ws, { t: 'error', code: 'UTILITY_LOCKED', msg: '开局后不能更换战术技能' });
+          return;
+        }
+        if (!isUtilityId(msg.utilityId)) {
+          send(ws, { t: 'error', code: 'INVALID_UTILITY', msg: '不支持这个战术技能' });
+          return;
+        }
+        member.utilityId = msg.utilityId;
         room.sendState();
         break;
       }
@@ -450,6 +469,7 @@ wss.on('connection', (ws: WebSocket) => {
           swap: !!f.swap,
           guard: !!f.guard,
           charge: !!f.charge,
+          utility: f.utility === true,
           aimX: typeof f.aimX === 'number' ? f.aimX : null,
           aimZ: typeof f.aimZ === 'number' ? f.aimZ : null,
         });

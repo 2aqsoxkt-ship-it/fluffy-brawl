@@ -2,6 +2,7 @@ import type { StageId } from './stages.js';
 import type { MatchRules } from './rules.js';
 import type { SkillLoadout } from './loadouts.js';
 import type { SkillUpgradeSlot } from './upgrades.js';
+import type { UtilityId } from './utility.js';
 
 export type CharId = 'duo' | 'office' | 'girl';
 export type CounterVariant = 'duo-switch' | 'duo-sling' | 'office-reverse' | 'girl-step';
@@ -52,6 +53,8 @@ export type SkillKind = 'dashStrike' | 'projectile' | 'zone' | 'spin' | 'rush';
 
 /** 普通攻击的连招派生段 */
 export interface AttackStep {
+  /** Minimum interval to the next normal/charge, measured from cast acceptance in 30 Hz world ticks. */
+  cadenceTicks: number;
   dmg: number;
   range: number;
   /** 扇形判定张角（度） */
@@ -168,6 +171,8 @@ export interface InputFrame {
   guard?: boolean;
   /** 蓄力重击（长按普攻后松手触发一次） */
   charge?: boolean;
+  /** One press of the selected utility; direction uses actionMx/actionMz. */
+  utility?: boolean;
   /** 瞄准世界坐标（技能拖拽落点），可为空 */
   aimX: number | null;
   aimZ: number | null;
@@ -197,6 +202,13 @@ export interface PlayerSnapshot {
   actionCastId?: number;
   actionTiming?: ActionTiming;
   nextCombo?: number;
+  /** Seconds left in the current normal/charge interval; a cut-in freezes this clock. */
+  attackCooldown?: number;
+  attackCooldownTotal?: number;
+  utilityId?: UtilityId;
+  utilityCooldown?: number;
+  utilityCooldownTotal?: number;
+  utilityReady?: boolean;
   /** 青岚的风刃回旋命中后，当前可接一次空中普攻。 */
   airChaseReady?: boolean;
   /** Authoritative sprint meter, 0–100. Optional for older rooms. */
@@ -280,6 +292,8 @@ export type SimEvent =
   | { id: number; t: 'cast'; src: string; skill: string; castId?: number; aimX: number; aimZ: number; warningSec?: number; warningRadius?: number }
   | { id: number; t: 'dodge'; src: string; perfect: boolean }
   | { id: number; t: 'ult'; src: string; castId?: number; skill?: string }
+  | { id: number; t: 'utility'; src: string; utilityId: UtilityId; fromX: number; fromY: number; fromZ: number;
+      x: number; y: number; z: number; amount?: number }
   | { id: number; t: 'ko'; src: string; by: string; ringout: boolean }
   | { id: number; t: 'respawn'; src: string }
   | { id: number; t: 'bounce'; src: string; x: number; z: number }
@@ -326,6 +340,7 @@ export interface PlayerBrief {
   name: string;
   charId: CharId | null;
   loadout?: SkillLoadout;
+  utilityId?: UtilityId;
   bot: boolean;
   ready: boolean;
   online: boolean;

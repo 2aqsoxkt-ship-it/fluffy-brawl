@@ -52,6 +52,7 @@ export class SettingsPanel {
               <div><label for="gs-render-mode">画面模式</label><small id="gs-render-hint">自动适配设备</small></div>
               <select id="gs-render-mode" aria-describedby="gs-render-hint" data-preference="renderMode">
                 <option value="auto">自动</option>
+                <option value="sharp">清晰</option>
                 <option value="smooth">流畅</option>
               </select>
             </div>
@@ -92,7 +93,10 @@ export class SettingsPanel {
     for (const key of Object.keys(this.switches) as ToggleKey[]) {
       this.switches[key].addEventListener('click', () => this.update({ [key]: !actions.get()[key] }));
     }
-    this.renderMode.addEventListener('change', () => this.update({ renderMode: this.renderMode.value === 'smooth' ? 'smooth' : 'auto' }));
+    this.renderMode.addEventListener('change', () => {
+      const mode = this.renderMode.value;
+      this.update({ renderMode: mode === 'smooth' || mode === 'sharp' ? mode : 'auto' });
+    });
     this.healthBars.addEventListener('change', () => {
       const value = this.healthBars.value;
       if (value === 'all' || value === 'self' || value === 'hidden') this.update({ healthBars: value });
@@ -173,7 +177,8 @@ export class SettingsPanel {
     this.healthBars.value = value.healthBars;
     this.overlay.querySelector('#gs-render-hint')!.textContent = value.renderMode === 'smooth'
       ? '降低渲染分辨率，关闭实时阴影'
-      : '自动适配设备';
+      : value.renderMode === 'sharp' ? '优先保住画面清晰度，掉帧时减阴影和粒子'
+        : '先减阴影和粒子，持续掉帧才降分辨率';
     this.overlay.querySelector('#gs-haptic-hint')!.textContent = typeof navigator.vibrate === 'function'
       ? '受击与技能反馈（设备支持时）'
       : '当前浏览器不支持震动';

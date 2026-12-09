@@ -179,6 +179,8 @@ export class Battle {
     this.input.setChar(charId);
   }
 
+  setParticleDensity(density: number) { this.fx.setParticleDensity(density); }
+
   resize(w: number, h: number) {
     this.viewW = w;
     this.viewH = h;
@@ -433,7 +435,7 @@ export class Battle {
               : new THREE.Vector3(e.x, e.y + .18, e.z);
             this.fx.combatTrace({ charId: source.charId, kind: 'whiff', position: resultPosition, face: angle });
           }
-          if (local) this.present('whiff', '挥空', 1);
+          if (local) this.present('whiff', '', 1);
           break;
         }
         case 'link': {
@@ -454,6 +456,33 @@ export class Battle {
             this.present('counter', label, 3);
             this.vibrate([10, 28, 20]);
           }
+          break;
+        }
+        case 'utility': {
+          const own = e.src === this.localId;
+          const from = new THREE.Vector3(e.fromX, e.fromY, e.fromZ);
+          const to = new THREE.Vector3(e.x, e.y, e.z);
+          const color = e.utilityId === 'blink' ? 0x92c5ff : e.utilityId === 'cleanse' ? 0xffdeae : 0x72f2a6;
+          if (e.utilityId === 'blink') {
+            if (own) {
+              this.pred = { x: e.x, z: e.z, face: this.getLocalPlayer()?.face ?? this.pred.face, init: true };
+              this.override = null;
+            }
+            // Endpoints and streak use the authoritative height on ramps.
+            this.fx.ringShock(from.clone().add(new THREE.Vector3(0, .06, 0)), .72, color, .22);
+            if (from.distanceToSquared(to) > .05) this.fx.beam(from.clone().add(new THREE.Vector3(0, .5, 0)), to.clone().add(new THREE.Vector3(0, .5, 0)), color, .15, .20);
+            if (own) this.sfx.dodge();
+          } else {
+            this.fx.glow(to.clone().add(new THREE.Vector3(0, .70, 0)), color, 1.66, .30);
+            if (own) {
+              if (e.utilityId === 'heal') this.sfx.ready();
+              else this.sfx.cast();
+            }
+          }
+          this.fx.ringShock(to.clone().add(new THREE.Vector3(0, .07, 0)), 1.05, color, .33);
+          const label = e.utilityId === 'blink' ? '闪步' : e.utilityId === 'cleanse' ? '净化' : '急救 +' + Math.round(e.amount ?? 0);
+          this.hud.float(to.add(new THREE.Vector3(0, 1.58, 0)), label, 'info');
+          if (own) this.vibrate(15);
           break;
         }
         case 'pad': {
@@ -661,6 +690,9 @@ export class Battle {
     if (!canAct && !canDodge && !canAirChase && !(me.action === 'attack' && me.link > 0 && (f.s1 || f.s2 || f.s3 || f.ult))) return;
     const kit = f.s1 || f.s2 || f.s3 || f.ult ? resolveLoadout(me.charId, me.loadout) : ch;
     const stamina = me.stamina ?? 100;
+    // A tap near the end still goes to the input buffer. Don't animate a swing
+    // that the server cannot accept until the authoritative cadence expires.
+    const attackReady = (me.attackCooldown ?? 0) <= 0;
     let act: ViewSnap['action'] | null = null;
     let skill = '';
     let dur = 0;
@@ -687,13 +719,13 @@ export class Battle {
       skill = kit.skills[2].id;
       const s = kit.skills[2];
       dur = Math.max(2, Math.round(ticks(s.windup) * (me.link > 0 ? 0.65 : 1))) + ticks(s.active) + ticks(s.recovery);
-    } else if (f.charge) {
+    } else if (f.charge && attackReady) {
       act = 'attack';
       comboIndex = 4;
       const step = ch.charge;
       dur = ticks(step.windup) + ticks(step.active) + ticks(step.recovery);
       skill = 'charge';
-    } else if (f.attack && (canAct || canAirChase)) {
+    } else if (f.attack && attackReady && (canAct || canAirChase)) {
       act = 'attack';
       comboIndex = canAirChase ? 1 : Math.min(ch.combo.length, me.nextCombo ?? 1);
       const step = ch.combo[comboIndex - 1];
@@ -971,7 +1003,7 @@ export class Battle {
       const local = p.id === this.localId;
       const display = this.views.get(p.id)?.root.position ?? p;
       return { x: display.x, y: Math.max(display.y, p.y), z: display.z, height: ch.height, radius: ch.radius, local };
-    }), this.shake, this.latest);
+    }), this.shake, this.latest, this.cb.getCameraEffects());
   }
 
   dispose() {

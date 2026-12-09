@@ -42,6 +42,7 @@ export interface TripoQuadBones {
   bl1?: THREE.Bone;
   br0?: THREE.Bone;
   br1?: THREE.Bone;
+  tail?: THREE.Bone;
 }
 
 export type TripoRig = TripoBipedBones | TripoQuadBones;
@@ -50,6 +51,130 @@ const _q = new THREE.Quaternion();
 const _q2 = new THREE.Quaternion();
 const _e = new THREE.Euler();
 const clamp01 = (v: number) => (v < 0 ? 0 : v > 1 ? 1 : v);
+const ramp = (a: number, b: number, x: number) => {
+  const t = clamp01((x - a) / (b - a));
+  return t * t * (3 - 2 * t);
+};
+const LEFT_CALF = 'tripoRearLeftCalf';
+const LEFT_THIGH = 'tripoRearLeftThigh';
+const RIGHT_THIGH = 'tripoRearRightThigh';
+
+function actualWhiteCatRear(bones: readonly THREE.Bone[]) {
+  const left = bones.find(b => b.name === 'bone_15');
+  const right = bones.find(b => b.name === 'bone_16');
+  const tail = bones.find(b => /^tripo(?:::)?1_Left_Limb_0$/.test(b.name));
+  const rightCalf = bones.find(b => /^tripo(?:::)?1_Right_Limb_0$/.test(b.name));
+  const drivenRight = bones.find(b => b.name === RIGHT_THIGH);
+  const drivenLeft = bones.find(b => b.name === LEFT_THIGH);
+  return left && right && tail && rightCalf && (rightCalf.parent === right || rightCalf.parent === drivenRight)
+    ? { left, right, tail, rightCalf, drivenLeft, drivenRight } : null;
+}
+
+/**
+ * The selected white-cat GLB labels the tail "left leg" and names the rear
+ * thighs bone_15 / bone_16. The latter has a calf, the former doesn't. Add
+ * the missing calf and independent thigh drivers: the broad vendor thigh
+ * weights on upper fur remain unchanged and don't pull with a paw step.
+ */
+export function completeWhiteCatHindRig(wrapper: THREE.Object3D, height: number) {
+  let changed = false;
+  wrapper.updateMatrixWorld(true);
+  const worldToModel = wrapper.matrixWorld.clone().invert();
+  wrapper.traverse(node => {
+    const mesh = node as THREE.SkinnedMesh;
+    if (!mesh.isSkinnedMesh || !mesh.skeleton) return;
+    const { bones, boneInverses } = mesh.skeleton;
+    const rear = actualWhiteCatRear(bones);
+    const geometry = mesh.geometry;
+    if (!rear || bones.some(b => b.name === LEFT_CALF) || !geometry.hasAttribute('skinIndex') ||
+        !geometry.hasAttribute('skinWeight') || !geometry.hasAttribute('position')) return;
+    const left = bones.indexOf(rear.left);
+    const right = bones.indexOf(rear.right);
+    const calfIndex = bones.length;
+    const leftDriver = calfIndex + 1, rightDriver = calfIndex + 2;
+    const origJoint = geometry.getAttribute('skinIndex');
+    const origWeight = geometry.getAttribute('skinWeight');
+    const pos = geometry.getAttribute('position');
+    const joint = new Uint16Array(pos.count * 4);
+    const weight = new Float32Array(pos.count * 4);
+    const point = new THREE.Vector3();
+    const meshToModel = worldToModel.clone().multiply(mesh.matrixWorld);
+    const knee = rear.rightCalf.getWorldPosition(new THREE.Vector3()).applyMatrix4(worldToModel);
+    knee.x = Math.abs(knee.x);
+    let edits = 0;
+    for (let i = 0; i < pos.count; i += 1) {
+      const offset = i * 4;
+      let leftWeight = 0;
+      let rightWeight = 0;
+      for (let k = 0; k < 4; k += 1) {
+        joint[offset + k] = origJoint.getComponent(i, k);
+        weight[offset + k] = origWeight.getComponent(i, k);
+        if (joint[offset + k] === left) leftWeight += weight[offset + k];
+        if (joint[offset + k] === right) rightWeight += weight[offset + k];
+      }
+      if (leftWeight < .005 && rightWeight < .005) continue;
+      point.fromBufferAttribute(pos, i).applyMatrix4(meshToModel);
+      const hind = (1 - ramp(height * .43, height * .55, point.y))
+        * (1 - ramp(knee.z + height * .128, knee.z + height * .37, point.z));
+      const l = hind * ramp(knee.x * .22, knee.x * .52, point.x);
+      const r = hind * ramp(knee.x * .22, knee.x * .52, -point.x);
+      const calfShare = (1 - ramp(knee.y - height * .063, knee.y + height * .075, point.y))
+        * (1 - ramp(knee.z + height * .085, knee.z + height * .22, point.z));
+      const movingLeft = l * leftWeight, movingRight = r * rightWeight;
+      if (movingLeft + movingRight < .005) continue;
+      const already: [number, number][] = [
+        [calfIndex, movingLeft * calfShare], [leftDriver, movingLeft * (1 - calfShare)], [rightDriver, movingRight],
+      ].filter((pair): pair is [number, number] => pair[1] > 1e-6);
+      for (let k = 0; k < 4; k += 1) {
+        const id = joint[offset + k], w = weight[offset + k] * (id === left ? 1 - l : id === right ? 1 - r : 1);
+        if (w > 1e-6) already.push([id, w]);
+      }
+      // Four GPU influences: keep the largest and renormalize, only in this
+      // lower leg. The added joint has the exact thigh transform at rest.
+      already.sort((a, b) => b[1] - a[1]);
+      const kept = already.slice(0, 4);
+      const total = kept.reduce((n, pair) => n + pair[1], 0);
+      if (total <= 0 || !kept.some(pair => pair[0] >= calfIndex)) continue;
+      for (let k = 0; k < 4; k += 1) {
+        joint[offset + k] = kept[k]?.[0] ?? 0;
+        weight[offset + k] = kept[k] ? kept[k][1] / total : 0;
+      }
+      edits++;
+    }
+    if (!edits) return;
+    const sameRestBone = (source: THREE.Bone, name: string) => {
+      const driver = new THREE.Bone();
+      driver.name = name;
+      driver.position.copy(source.position);
+      driver.quaternion.copy(source.quaternion);
+      driver.scale.copy(source.scale);
+      source.parent!.add(driver);
+      return driver;
+    };
+    const leftThigh = sameRestBone(rear.left, LEFT_THIGH);
+    const rightThigh = sameRestBone(rear.right, RIGHT_THIGH);
+    const calf = new THREE.Bone();
+    calf.name = LEFT_CALF;
+    calf.position.copy(rear.left.worldToLocal(wrapper.localToWorld(knee.clone())));
+    calf.updateMatrix();
+    leftThigh.add(calf);
+    // Identical parent rest matrix; the vendor's right calf keeps its local
+    // position and its original skin inverse, only inheriting the new thigh.
+    rightThigh.add(rear.rightCalf);
+    // childWorld * childInverse == thighWorld * thighInverse in bind
+    // pose, independent of normalization or where this fighter is cloned.
+    const inv = calf.matrix.clone().invert().multiply(boneInverses[left]);
+    const skinned = geometry.clone();
+    skinned.setAttribute('skinIndex', new THREE.Uint16BufferAttribute(joint, 4));
+    skinned.setAttribute('skinWeight', new THREE.Float32BufferAttribute(weight, 4));
+    mesh.geometry = skinned;
+    mesh.bind(new THREE.Skeleton([...bones, calf, leftThigh, rightThigh],
+      [...boneInverses, inv, boneInverses[left], boneInverses[right]]), mesh.bindMatrix);
+    changed = true;
+  });
+  if (changed) wrapper.updateMatrixWorld(true);
+  return changed;
+}
 
 const seatL = [-1.42, 1.55, .12] as const;
 const seatR = [-1.35, 1.50, .10] as const;
@@ -120,6 +245,7 @@ export function buildTripoRig(skeleton: THREE.Skeleton, wrapper: THREE.Object3D)
 
   if (isQuad) {
     const pickBone = (...names: string[]) => pick(...names) as THREE.Bone | undefined;
+    const rear = actualWhiteCatRear(skeleton.bones);
     return {
       kind: 'quad',
       all: skeleton.bones,
@@ -133,10 +259,11 @@ export function buildTripoRig(skeleton: THREE.Skeleton, wrapper: THREE.Object3D)
       fl1: pickBone('tripo0_Left_Limb_1', 'tripo::0_Left_Limb_1', 'tripo0_Left_Limb_2'),
       fr0: pickBone('tripo0_Right_Limb_0', 'tripo::0_Right_Limb_0', 'tripo0_Right_Limb_1', 'tripo::0_Right_Limb_1'),
       fr1: pickBone('tripo0_Right_Limb_1', 'tripo::0_Right_Limb_1', 'tripo0_Right_Limb_2', 'tripo::0_Right_Limb_2'),
-      bl0: pickBone('tripo1_Left_Limb_0', 'tripo::1_Left_Limb_0'),
-      bl1: pickBone('tripo1_Left_Limb_1', 'tripo::1_Left_Limb_1'),
-      br0: pickBone('tripo1_Right_Limb_0', 'tripo::1_Right_Limb_0'),
-      br1: pickBone('tripo1_Right_Limb_1', 'tripo::1_Right_Limb_1'),
+      bl0: rear?.drivenLeft ?? rear?.left ?? pickBone('tripo1_Left_Limb_0', 'tripo::1_Left_Limb_0'),
+      bl1: rear ? pickBone(LEFT_CALF) : pickBone('tripo1_Left_Limb_1', 'tripo::1_Left_Limb_1'),
+      br0: rear?.drivenRight ?? rear?.right ?? pickBone('tripo1_Right_Limb_0', 'tripo::1_Right_Limb_0'),
+      br1: rear?.rightCalf ?? pickBone('tripo1_Right_Limb_1', 'tripo::1_Right_Limb_1'),
+      tail: rear?.tail,
     };
   }
 
@@ -185,12 +312,17 @@ export function poseTripoRig(rig: TripoRig, a: LimbAnimInput) {
       applyModelRot(rig.fr0, fr, 0, -Math.max(0, -fr) * .12);
       applyModelRot(rig.fl1, Math.max(0, -fl) * .24, 0, 0);
       applyModelRot(rig.fr1, Math.max(0, -fr) * .24, 0, 0);
-      applyModelRot(rig.bl0, bl, 0, 0);
-      applyModelRot(rig.br0, br, 0, 0);
+      const h = cue.haunch;
+      applyModelRot(rig.bl0, bl + .24 * h[0], h[1], h[2]);
+      applyModelRot(rig.br0, br + .24 * h[0], h[1], -h[2]);
       applyModelRot(rig.bl1, Math.max(0, bl) * .41, 0, 0);
       applyModelRot(rig.br1, Math.max(0, br) * .41, 0, 0);
+      const tail = cue.tail;
+      applyModelRot(rig.tail, tail[0], tail[1], tail[2]);
     } else {
       const cue = combatBiped(motion);
+      const hip = cue.hip;
+      if (a.charId === 'girl') applyModelRot(rig.hip, hip[0], hip[1], hip[2]);
       applyModelRot(rig.spine1, ...cue.spine);
       applyModelRot(rig.spine2, cue.spine[0] * .32, cue.spine[1] * .36, cue.spine[2] * .32);
       applyModelRot(rig.head, ...cue.head);
@@ -216,6 +348,7 @@ export function poseTripoRig(rig: TripoRig, a: LimbAnimInput) {
     const tailSpeed = a.action === 'run' || a.action === 'dash' ? 16 : 7.5;
     applyModelRot(rig.spine0, 0.08, Math.sin(t * tailSpeed) * 0.32, 0);
     applyModelRot(rig.spine1, 0.14, Math.sin(t * tailSpeed + 0.6) * 0.55, 0);
+    applyModelRot(rig.tail, .12, Math.sin(t * tailSpeed + .33) * .33, 0);
 
     if (!a.alive) {
       applyModelRot(rig.head0, 0.35, 0, 0.2);

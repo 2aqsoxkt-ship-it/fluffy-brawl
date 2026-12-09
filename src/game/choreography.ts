@@ -11,6 +11,7 @@ type Leg = readonly [pitch: number, knee: number, flare?: number];
 type Paws = readonly [frontL: number, frontR: number, rearL: number, rearR: number];
 
 interface Biped {
+  hip?: V3;
   spine?: V3;
   head?: V3;
   left?: Arm;
@@ -23,6 +24,8 @@ interface Quad {
   paws?: Paws;
   spine?: V3;
   head?: V3;
+  tail?: V3;
+  haunch?: V3;
 }
 
 interface Key {
@@ -66,6 +69,8 @@ export interface CombatMotion {
   readonly amount: number;
   readonly yaw: number;
   readonly stance: Biped;
+  readonly actor: CharId;
+  readonly route?: Body;
   readonly phase: 'anticipation' | 'contact' | 'follow' | 'recovery' | 'hold';
   readonly beat: number;
 }
@@ -94,9 +99,9 @@ const stance: Record<CharId, Biped> = {
 // The keyframes are offsets from the GLB bind pose, in game-world metres and radians.
 // The four contacts are read from the silhouettes, not from body squash or global spins.
 const girlWall: Clip = {
-  prepare: { body: [-.045,-.03,-.08,-.05,.17,.07], biped: { spine: [.02,.28,.03], right: [-.18,-.24,-1.04], left: [-.52,-.20,-.80], legL: [-.10,.33,.07], legR: [.18,.22,.08] } },
-  contact: { body: [ .03,-.015,.15,.12,-.24,-.05], biped: { spine: [.05,-.27,-.04], head: [-.04,.17,0], right: [-1.21,-.08,-.08], left: [-.47,-.22,-.85], legL: [-.25,.30,.07], legR: [.20,.19,.06] } },
-  follow:  { body: [ .02,-.025,.10,.09,-.17,-.02], biped: { spine: [.06,-.20,0], right: [-.87,-.14,-.43], left: [-.41,-.24,-.71], legL: [-.20,.25,.06], legR: [.15,.18,.07] } },
+  prepare: { body: [-.065,-.046,-.073,-.08,.19,.09], biped: { hip: [.08,-.17,-.075], spine: [.04,.28,.17], right: [-.16,-.24,-1.08], left: [-.54,-.19,-.80], legL: [-.14,.46,.11], legR: [.20,.28,.14] } },
+  contact: { body: [ .035,-.013,.145,.15,-.24,-.06], biped: { hip: [-.02,.21,.095], spine: [.04,-.29,-.10], head: [-.04,.17,0], right: [-1.24,-.08,-.08], left: [-.49,-.22,-.89], legL: [-.26,.29,.07], legR: [.25,.15,.07] } },
+  follow:  { body: [ .026,-.036,.096,.106,-.11,-.02], biped: { hip: [.015,.082,.04], spine: [.06,-.17,-.05], right: [-.82,-.14,-.46], left: [-.41,-.24,-.71], legL: [-.20,.29,.08], legR: [.18,.24,.08] } },
 };
 
 const girl: Table = {
@@ -107,14 +112,15 @@ const girl: Table = {
     follow:  { body: [-.04,-.025,.085,.07,.24,.04], biped: { spine: [.04,.20,.04], left: [-.66,-.09,-.61,.28], right: [-.42,-.25,-.73] } },
   },
   third: {
-    prepare: { body: [-.055,-.05,-.03,-.07,-.24,.04], biped: { spine: [-.03,-.16,0], legR: [-.62,1.17,.08], legL: [.13,.34,.11], right: [-.24,.10,-.69] } },
-    contact: { body: [-.05,-.005,.07,-.16,.14,.17], biped: { spine: [-.15,.22,-.10], legR: [-1.32,.22,.22], legL: [.14,.37,.08], left: [-.40,.22,-.61], right: [.23,.14,-.57] } },
-    follow:  { body: [-.035,-.04,.06,-.04,.16,.08], biped: { legR: [-.68,.94,.10], legL: [.05,.44,.07], left: [-.39,-.15,-.70], right: [-.28,-.08,-.68] } },
+    prepare: { body: [.07,-.064,-.028,-.04,-.28,-.10], biped: { hip: [-.04,.18,.07], spine: [-.04,-.32,-.12], head: [0,.22,.04], legR: [-.68,1.17,.13], legL: [.13,.42,.08], right: [-.20,.18,-.74] } },
+    contact: { body: [-.08,.035,.075,-.22,.29,.19], biped: { hip: [-.08,-.28,-.15], spine: [-.15,.35,.10], head: [.12,-.20,-.09], legR: [-1.33,.18,.34], legL: [.19,.30,.12], left: [-.44,.31,-.53], right: [.27,.19,-.60] } },
+    follow:  { body: [-.03,-.061,.036,-.045,.11,.065], biped: { hip: [.06,-.13,-.08], spine: [.12,.20,.04], legR: [-.63,.94,.10], legL: [.08,.51,.10], left: [-.37,-.15,-.70], right: [-.31,-.08,-.68] } },
   },
   finish: {
-    prepare: { body: [0,-.10,-.05,-.13,-.16,0], biped: { spine: [-.14,0,0], left: [-1.36,.08,-.75], right: [-1.42,.10,-.76], legL: [-.37,.68,.09], legR: [-.03,.64,.09] } },
-    contact: { body: [0,-.09,.19,.24,.11,0], biped: { spine: [.18,.07,0], head: [-.12,0,0], left: [-.87,-.13,-.12], right: [-.97,-.12,-.18], legL: [-.40,.48,.12], legR: [.18,.55,.09] } },
-    follow:  { body: [0,-.11,.12,.15,.04,0], biped: { spine: [.12,0,0], left: [-.65,-.17,-.47], right: [-.72,-.16,-.44], legL: [-.30,.53,.10], legR: [.10,.56,.10] } },
+    // 两段高低差：压后脚，斜向上提肩出手，再由前膝接住重量。
+    prepare: { body: [-.063,-.115,-.079,-.12,-.25,.09], biped: { hip: [.09,.23,-.06], spine: [-.18,-.34,.12], left: [-1.08,.07,-1.12], right: [-1.71,.19,-.69,-.19], legL: [-.40,.78,.11], legR: [-.01,.67,.15] } },
+    contact: { body: [.062,.085,.135,.14,.27,-.13], biped: { hip: [-.13,-.20,.11], spine: [.15,.28,-.13], head: [-.19,-.16,.05], left: [-.86,-.09,-.26], right: [-1.43,.12,-.24,.29], legL: [-.49,.42,.16], legR: [.33,.58,.15] } },
+    follow:  { body: [.039,-.098,.086,.185,.13,-.065], biped: { hip: [.16,-.12,.07], spine: [.18,.15,-.06], left: [-.61,-.20,-.52], right: [-.72,-.15,-.58], legL: [-.31,.68,.12], legR: [.12,.63,.14] } },
   },
   charge: {
     prepare: { body: [0,-.075,-.10,-.13,-.25,0], biped: { spine: [-.07,-.25,.04], left: [-.65,-.15,-.79], right: [ .21,.06,-1.15], legL: [-.32,.42,.10], legR: [.20,.51,.06] } },
@@ -123,9 +129,9 @@ const girl: Table = {
   },
   // 滑铲由模拟负责实际位移。上身低，两腿一伸一收，不再原地弹跳。
   s1: {
-    prepare: { body: [0,-.08,-.08,.12,-.10,.05], biped: { spine: [.15,-.12,0], left: [-.40,-.08,-.62], right: [-.54,-.17,-.79], legL: [-.30,.70,.09], legR: [.11,.49,.09] } },
-    contact: { body: [-.03,-.21,.12,-.11,.05,.19], biped: { spine: [-.08,.10,.10], head: [.10,0,-.08], left: [-.22,.25,-.69], right: [.24,.23,-.54], legL: [.20,1.23,.15], legR: [-.92,.10,.10] } },
-    follow:  { body: [0,-.12,.08,.05,.02,.08], biped: { left: [-.38,.05,-.66], right: [-.05,.15,-.64], legL: [-.05,.82,.09], legR: [-.48,.47,.09] } },
+    prepare: { body: [.04,-.067,-.081,.11,-.14,-.065], biped: { hip: [.09,.15,.075], spine: [.15,-.21,-.15], left: [-.44,-.08,-.67], right: [-.52,-.17,-.82], legL: [-.26,.73,.13], legR: [.11,.54,.14] } },
+    contact: { body: [-.066,-.178,.107,-.14,.126,.28], biped: { hip: [-.08,-.23,-.16], spine: [-.09,.31,.13], head: [.13,-.14,-.12], left: [-.23,.33,-.69], right: [.27,.23,-.54], legL: [.23,1.27,.20], legR: [-1.04,.09,.13] } },
+    follow:  { body: [-.031,-.097,.064,.06,.05,.11], biped: { hip: [.06,-.13,-.085], spine: [.13,.15,.04], left: [-.38,.05,-.66], right: [-.05,.15,-.64], legL: [-.05,.84,.09], legR: [-.46,.48,.12] } },
   },
   // 延迟破防：先明显把出手侧往后拉，前脚支撑；命中时才跨中线扫出。
   s2: {
@@ -140,11 +146,11 @@ const girl: Table = {
     follow:  { body: [0,.025,.075,-.09,.12,.07], biped: { spine: [-.11,.14,-.04], legL: [.10,.32,.11], legR: [-.84,1.04,.12], left: [-.55,-.05,-.73], right: [-.30,.06,-.65] } },
   },
   ult: {
-    prepare: { body: [-.045,-.07,-.06,-.09,-.42,.09], biped: { spine: [-.08,-.31,.04], left: [-.95,.20,-1.30], right: [ .15,.29,-1.15], legL: [-.26,.52,.16], legR: [.14,.39,.11] } },
-    contact: { body: [.05,.05,.13,.11,.22,-.12], biped: { spine: [.09,.32,-.09], left: [-1.19,.22,-.15,.31], right: [-.25,.33,-.90], legL: [-.29,.47,.13], legR: [.24,.62,.14] } },
-    alternateContact: { body: [-.09,.105,.16,-.24,-.46,.22], biped: { spine: [-.18,-.30,.14], head: [.09,.18,-.09],
-      left: [-.36,.35,-.83], right: [-1.28,.22,-.18,-.24], legL: [.25,.41,.12], legR: [-1.22,.25,.18] } },
-    follow:  { body: [-.03,-.04,.11,.15,-.45,.07], biped: { spine: [.11,-.30,.07], left: [-.27,.33,-.91], right: [-1.16,.14,-.18,-.25], legL: [-.31,.38,.08], legR: [.08,.46,.10] } },
+    prepare: { body: [-.052,-.094,-.053,-.09,-.39,.14], biped: { hip: [.09,.28,-.12], spine: [-.08,-.34,.13], left: [-.96,.20,-1.30], right: [.18,.29,-1.15], legL: [-.30,.68,.18], legR: [.14,.45,.13] } },
+    contact: { body: [.09,-.057,.124,.12,.43,-.19], biped: { hip: [-.04,-.27,.14], spine: [.12,.36,-.12], head: [-.15,-.21,.12], left: [-1.19,.27,-.18,.33], right: [-.21,.34,-.88], legL: [-.42,.53,.18], legR: [.22,.66,.15] } },
+    alternateContact: { body: [-.086,.145,.138,-.24,-.43,.26], biped: { hip: [-.18,.28,-.15], spine: [-.20,-.38,.15], head: [.09,.21,-.11],
+      left: [-.37,.35,-.86], right: [-1.35,.24,-.16,-.29], legL: [.27,.50,.14], legR: [-1.34,.29,.25] } },
+    follow: { body: [-.029,-.096,.075,.19,-.25,.105], biped: { hip: [.14,.18,-.11], spine: [.22,-.23,.08], left: [-.32,.24,-.90], right: [-.88,.14,-.43,-.18], legL: [-.31,.59,.12], legR: [.09,.57,.14] } },
   },
 };
 
@@ -177,15 +183,23 @@ const office: Table = {
   // 身体留在椅子上，低位环转和伸臂扫，不再凌空多次翻滚。
   s1: {
     turns: 1,
-    prepare: { body: [.017,.015,-.035,-.08,-.34,.13], biped: { spine: [-.06,-.29,.13], head: [.04,.24,0], left: [-.42,-.18,-.71], right: [-.30,-.20,-.81] } },
-    contact: { body: [0,.022,.06,.09,.01,-.14], biped: { spine: [.13,.14,-.10], left: [-.63,.31,-.23], right: [-.67,.29,-.22] } },
-    follow:  { body: [0,.014,.025,.115,-.04,.16], biped: { spine: [.11,-.12,.10], left: [-.74,.26,-.22], right: [-.64,.20,-.37] } },
+    prepare: { body: [-.071,.006,-.052,-.078,-.43,.16],
+      biped: { spine: [-.08,-.31,-.17], head: [.05,.28,.08], left: [-.41,-.17,-.65], right: [-.30,-.21,-.75],
+        legL: [-1.39,1.55,.09], legR: [-1.34,1.58,.15] } },
+    contact: { body: [.063,.011,.076,.087,.15,-.22],
+      biped: { spine: [.11,.27,.15], head: [-.075,-.31,.11], left: [-.91,.43,-.26,.31], right: [-.42,.18,-.61,-.12],
+        legL: [-1.46,1.52,.155], legR: [-1.27,1.55,.14] } },
+    alternateContact: { body: [-.063,.012,-.039,.074,-.10,.20],
+      biped: { spine: [.09,-.24,-.15], head: [-.081,.31,-.08], right: [-.95,.42,-.28,.26], left: [-.43,.17,-.61,-.12],
+        legL: [-1.29,1.55,.10], legR: [-1.46,1.49,.15] } },
+    follow: { body: [.027,.004,-.023,.05,.23,.079], biped: { spine: [.12,-.23,-.08], head: [-.06,.17,.04],
+      left: [-.56,.12,-.43], right: [-.43,.15,-.61], legL: [-1.38,1.53,.14], legR: [-1.36,1.54,.08] } },
   },
   // 单手向瞄准落点甩杯。没有本体前冲或左右横扫。
   s2: {
-    prepare: { body: [.015,.00,-.04,-.10,-.25,.05], biped: { spine: [-.09,-.32,.05], head: [.05,.21,0], right: [-.40,.23,-1.04], left: [-.18,-.17,-.52] } },
-    contact: { body: [0,.00,.055,.10,.17,-.04], biped: { spine: [.16,.22,-.03], head: [.07,-.15,0], right: [-1.41,.06,-.16,.16], left: [-.24,-.26,-.57] } },
-    follow:  { body: [0,0,.035,.06,.08,-.02], biped: { spine: [.08,.13,0], right: [-.94,-.08,-.42], left: [-.23,-.19,-.51] } },
+    prepare: { body: [-.046,0,-.043,-.10,-.27,.08], biped: { spine: [-.12,.18,-.11], head: [.07,-.19,.07], right: [-.32,.29,-1.13,-.29], left: [-.28,-.17,-.51] } },
+    contact: { body: [.082,0,.053,.09,.23,-.12], biped: { spine: [.19,-.21,.12], head: [.03,.22,-.04], right: [-1.38,.15,-.18,.45], left: [-.30,-.22,-.49] } },
+    follow: { body: [.045,0,.030,.07,.12,-.06], biped: { spine: [.085,-.10,.03], right: [-.84,-.031,-.41,.21], left: [-.31,-.19,-.51] } },
   },
   // 双手推出，再由椅背吃掉后坐；与泼洒的单臂抛物动作区分。
   s3: {
@@ -194,23 +208,32 @@ const office: Table = {
     follow:  { body: [0,.007,-.05,-.22,0,0], biped: { spine: [-.14,0,0], head: [-.09,0,0], left: [-.68,-.23,-.48], right: [-.68,-.23,-.48] } },
   },
   ult: {
-    prepare: { body: [0,.035,-.08,-.31,0,0], biped: { spine: [-.20,0,0], head: [.09,0,0], left: [-.42,-.19,-.89], right: [-.42,-.19,-.89] } },
-    contact: { body: [0,.055,.12,.20,0,-.08], biped: { spine: [.16,0,-.05], head: [-.12,0,0], left: [-1.08,-.13,-.26], right: [-1.08,-.13,-.26] } },
-    alternateContact: { body: [.028,.021,.07,.12,-.36,.12], biped: { spine: [.16,-.24,.09], head: [-.09,.29,-.11],
-      left: [-.34,-.22,-.66], right: [-1.34,.25,-.15,.33] } },
-    follow:  { body: [0,.025,.10,.17,0,.12], biped: { spine: [.13,0,.08], left: [-.88,-.17,-.50], right: [-.90,-.17,-.50] } },
+    prepare: { body: [.041,.015,-.079,-.28,-.23,.16], biped: { spine: [-.20,.14,-.13], head: [.08,.17,.08],
+      left: [-.48,-.19,-.82], right: [-.42,-.16,-.93], legL: [-1.33,1.50,.13], legR: [-1.45,1.54,.15] } },
+    contact: { body: [-.081,.034,.116,.195,.17,-.19], biped: { spine: [.22,-.12,.13], head: [-.18,-.07,.10],
+      left: [-1.21,-.13,-.21,.23], right: [-.51,-.21,-.66], legL: [-1.46,1.52,.13], legR: [-1.33,1.50,.11] } },
+    alternateContact: { body: [.082,.018,.062,.15,-.32,.18], biped: { spine: [.16,.31,-.11], head: [-.09,.23,-.125],
+      left: [-.41,-.18,-.63], right: [-1.26,.23,-.19,.35], legL: [-1.34,1.59,.085], legR: [-1.43,1.47,.16] } },
+    follow: { body: [.025,.009,-.040,-.16,.07,-.07], biped: { spine: [-.11,-.07,.05], head: [.12,-.13,0],
+      left: [-.55,-.20,-.57], right: [-.66,-.16,-.62], legL: [-1.42,1.52,.11], legR: [-1.37,1.56,.11] } },
   },
 };
 const duo: Table = {
   first: {
-    prepare: { body: [.020,-.055,-.055,-.08,-.09,.05], quad: { paws: [ -.29,.14,.18,.26], head: [-.12,-.13,0] }, partner: { paws: [.05,.08,.19,.16] } },
-    contact: { body: [-.030,-.015,.13,.12,.24,-.05], quad: { paws: [-1.00,-.16,.25,.35], head: [.18,.23,0] }, sub: [-.53,.02,-.16,-.16,.84], partner: { paws: [-.29,-.15,.22,.25], head: [.10,.16,0] } },
-    follow:  { body: [-.015,-.025,.07,.08,.13,-.02], quad: { paws: [-.47,-.12,.17,.21], head: [.09,.11,0] }, sub: [-.54,.01,-.17,-.07,.84] },
+    prepare: { body: [.043,-.073,-.069,-.105,-.13,.095], quad: { paws: [-.27,.19,-.36,-.54], spine: [-.14,-.13,.095], head: [-.15,.14,-.06],
+      haunch: [-.17,.15,-.12], tail: [.18,.27,-.11] }, sub: [-.67,0,-.28,.18,.97], partner: { paws: [.08,.09,-.20,-.25], head: [-.10,-.16,0] } },
+    contact: { body: [-.047,-.018,.155,.13,.22,-.092], quad: { paws: [-1.03,-.20,.60,.37], spine: [.135,.19,-.08], head: [.20,-.14,.06],
+      haunch: [.14,-.25,.10], tail: [-.25,-.39,.11] }, sub: [-.54,.035,-.22,-.16,.97], partner: { paws: [-.32,-.25,.29,.31], head: [.11,.15,0] } },
+    follow: { body: [-.016,-.041,.070,.09,.12,.03], quad: { paws: [-.43,-.13,-.07,.14], head: [.09,-.10,-.065],
+      haunch: [-.09,-.04,-.07], tail: [-.13,-.27,-.10] }, sub: [-.58,.016,-.13,-.10,.97] },
   },
   second: {
-    prepare: { body: [-.04,-.045,-.05,-.04,.22,-.07], quad: { paws: [.08,-.48,.22,.30], head: [-.09,.27,.07] }, partner: { paws: [.12,.03,.08,.20] } },
-    contact: { body: [.04,-.012,.115,.10,-.26,.08], quad: { paws: [-.13,-1.11,.30,.34], head: [.14,-.28,-.05] }, sub: [-.48,.035,-.12,.18,.84], partner: { paws: [-.08,-.35,.23,.29] } },
-    follow:  { body: [.02,-.027,.06,.06,-.16,.04], quad: { paws: [-.09,-.51,.16,.22], head: [.08,-.13,0] }, sub: [-.55,.01,-.18,.10,.84] },
+    prepare: { body: [-.071,-.067,-.048,-.052,.29,-.12], quad: { paws: [.17,-.43,-.52,-.34], spine: [-.13,.26,-.12], head: [-.11,-.18,.091],
+      haunch: [-.14,-.26,.13], tail: [.16,-.39,.09] }, sub: [-.65,0,-.26,-.21,.97], partner: { paws: [.12,.08,-.24,-.19] } },
+    contact: { body: [.059,-.003,.12,.12,-.31,.13], quad: { paws: [-.21,-1.11,.38,.62], spine: [.12,-.32,.13], head: [.16,.24,-.065],
+      haunch: [.11,.25,-.13], tail: [-.24,.45,-.10] }, sub: [-.48,.055,-.04,.20,.97], partner: { paws: [-.11,-.41,.24,.38] } },
+    follow: { body: [.032,-.043,.051,.065,-.15,.018], quad: { paws: [-.07,-.49,.18,-.05], spine: [.025,-.11,-.01], head: [.09,.10,0],
+      tail: [-.15,.27,.08] }, sub: [-.56,.018,-.11,.11,.97] },
   },
   third: {
     prepare: { body: [-.035,-.075,-.06,-.10,.03,-.06], sub: [-.55,.01,-.29,-.10,.84], quad: { paws: [ .29,.28,.23,.30], spine: [-.13,0,0] }, partner: { paws: [-.35,-.13,.37,.23], head: [-.15,.06,.10] } },
@@ -233,17 +256,23 @@ const duo: Table = {
     contact: { body: [-.04,-.035,.15,.20,.30,-.23], sub: [-.42,.05,-.06,-.09,.84], quad: { paws: [-.66,-.59,.48,.36], spine: [.14,.14,-.12], head: [.24,-.08,.05] }, partner: { paws: [-.52,-.35,.38,.30] } },
     follow:  { body: [-.02,-.053,.09,.14,.17,-.10], sub: [-.55,.017,-.17,-.09,.84], quad: { paws: [-.34,-.30,.24,.23], head: [.12,.08,0] } },
   },
-  // 阿黄留在台面，白团先把后腿收起来，再沿发射方向蹬出。
+  // 白团领队时自己先收后腿再蹬地，阿黄在更靠后的位置稳住。
   s2: {
-    prepare: { body: [0,-.054,-.055,-.22,0,0], sub: [-.31,.10,-.10,-.08,.84], quad: { paws: [.24,.26,.44,.41], head: [-.35,0,0] }, partner: { paws: [.18,.25,.52,.51], head: [-.22,.05,0] } },
-    contact: { body: [0,-.025,.065,.23,0,0], sub: [-.08,.29,.26,.04,.72], quad: { paws: [-.35,-.38,.35,.30], head: [.38,0,0] }, partner: { paws: [-1.05,-.96,.53,.52], head: [.20,0,-.09] } },
-    follow:  { body: [0,-.030,.03,.11,.04,0], sub: [-.29,.16,.13,.10,.42], quad: { paws: [-.19,-.20,.12,.14], head: [.14,0,0] }, partner: { paws: [-.53,-.50,.26,.25] } },
+    prepare: { body: [-.041,-.063,-.064,-.15,.11,.10], sub: [-.69,.005,-.17,.18,.96], quad: { paws: [.12,.22,-.43,-.49],
+      spine: [-.17,.20,.10], head: [-.24,-.12,.035], tail: [.18,-.21,-.09] }, partner: { paws: [.17,.23,-.25,-.27], head: [-.13,-.09,.08] } },
+    contact: { body: [.041,.098,.132,.13,-.12,-.12], sub: [-.64,.007,-.28,-.08,.96], quad: { paws: [-1.10,-.77,.59,.46],
+      spine: [.14,-.23,-.13], head: [.21,.16,-.09], haunch: [.16,.23,.13], tail: [-.28,.37,.13] }, partner: { paws: [-.15,-.31,.31,.32], head: [.18,.13,.07] } },
+    follow: { body: [.018,-.031,.05,.065,-.036,.025], sub: [-.57,.031,-.105,-.04,.96], quad: { paws: [-.49,-.37,-.11,-.19],
+      spine: [.11,-.11,.03], head: [.14,.03,0], tail: [-.12,.20,-.09] }, partner: { paws: [-.45,-.37,.19,.23] } },
   },
   // 接力飞扑：领队蹬地挑空，伙伴晚半拍跨出。
   s3: {
-    prepare: { body: [0,-.09,-.105,-.20,-.13,.05], sub: [-.62,0,-.37,.10,.84], quad: { paws: [.32,.28,.45,.50], head: [-.22,0,.04] }, partner: { paws: [.26,.30,.37,.37] } },
-    contact: { body: [.055,.13,.13,-.20,.12,.11], sub: [-.44,.07,.08,-.16,.84], quad: { paws: [-1.18,-1.04,.70,.58], spine: [-.15,.12,0], head: [-.22,.10,.12] }, partner: { paws: [-.61,-.69,.62,.55], head: [.21,.13,0] } },
-    follow:  { body: [.017,.027,.10,.16,.07,.04], sub: [-.35,.15,.18,-.09,.84], quad: { paws: [-.55,-.46,.25,.35], head: [.16,0,0] }, partner: { paws: [-.94,-.86,.47,.42], head: [.18,.05,0] } },
+    prepare: { body: [-.032,-.09,-.105,-.18,-.17,.12], sub: [-.66,0,-.35,.21,.97], quad: { paws: [.34,.26,-.56,-.62],
+      spine: [-.20,-.18,.14], head: [-.20,.16,.08], haunch: [-.18,.25,-.09], tail: [.16,-.22,-.18] }, partner: { paws: [.30,.27,-.36,-.39], spine: [-.13,.23,-.08] } },
+    contact: { body: [.066,.147,.120,-.21,.16,-.11], sub: [-.61,.035,-.064,-.21,.97], quad: { paws: [-1.20,-1.08,.74,.60],
+      spine: [-.17,.14,-.13], head: [-.23,-.18,.12], haunch: [.17,-.26,.13], tail: [-.32,.32,.15] }, partner: { paws: [-.40,-.48,.35,.36], head: [.23,.19,0] } },
+    follow: { body: [.019,.010,.087,.159,.10,.071], sub: [-.49,.145,.205,-.095,.97], quad: { paws: [-.59,-.51,-.13,.06],
+      spine: [.13,.09,.06], head: [.17,-.10,-.09], tail: [-.14,-.23,-.13] }, partner: { paws: [-.96,-.85,.56,.61], head: [.22,-.17,0], tail: [-.29,.31,.14] } },
   },
   ult: {
     turns: 2,
@@ -391,6 +420,47 @@ const RHYTHM: Record<Slot, { load: number; follow: number }> = {
   ult: { load: .78, follow: .83 },
 };
 
+// Local pose arcs, not world motion. Each is zero at its two keyframes, so the
+// silhouette can dip or bank through true depth without moving a contact beat.
+// x / y / z; pitch / yaw / roll.
+const CURVE: Record<CharId, Record<Slot, Body>> = {
+  duo: {
+    first: [-.046,.007,.017, .07,.065,-.11], second: [.060,.013,.021, .08,-.11,.13],
+    third: [-.056,.034,-.014, -.08,.12,-.11], finish: [.035,.036,.016, -.12,.08,.08],
+    charge: [.042,-.018,.021, -.09,-.13,.17], s1: [-.075,-.016,.025, .08,.13,-.16],
+    s2: [.056,.013,-.008, -.08,-.09,.12], s3: [-.057,.058,-.014, -.16,.08,-.12],
+    ult: [.082,.036,-.022, .13,.13,-.19],
+  },
+  office: {
+    first: [.047,.001,.013, -.10,.07,-.09], second: [-.054,.001,.017, -.06,-.13,.10],
+    third: [-.078,.006,-.021, -.12,.15,-.14], finish: [.029,.003,.017, .09,-.10,.09],
+    charge: [-.039,.004,-.013, -.12,.07,-.11], s1: [.081,.004,-.061, -.10,.20,-.22],
+    s2: [-.052,.001,.010, -.07,-.077,.15], s3: [.037,.004,-.047, -.13,.08,-.07],
+    ult: [-.070,.008,-.029, -.12,.13,.20],
+  },
+  girl: {
+    first: [-.033,-.014,-.006, -.07,.08,-.07], second: [.061,-.024,-.022, -.08,-.20,.13],
+    third: [-.087,-.017,-.025, -.12,.19,.16], finish: [.053,.048,-.021, -.15,-.17,-.14],
+    charge: [.055,-.021,.012, -.07,-.19,-.11], s1: [-.058,-.025,-.012, .07,.20,.18],
+    s2: [.070,-.022,-.033, -.08,-.25,-.17], s3: [-.058,.057,-.035, -.13,.13,.17],
+    ult: [.074,.045,-.030, -.15,.18,-.16],
+  },
+};
+
+type Segment = 'gather' | 'deliver' | 'catch' | 'recover';
+const SEGMENT_SCALE: Record<Segment, Body> = {
+  gather: [-.56, -.46, -.62, -.55, -.57, -.49], deliver: [1, 1, 1, 1, 1, 1],
+  catch: [.82, -.52, -.55, .73, .61, .76], recover: [-.40, -.27, -.36, -.35, -.46, -.32],
+};
+function routeFor(a: CombatMotionInput, slot: Slot, segment: Segment, beat: number, equipped: boolean): Body {
+  const q = CURVE[a.charId][slot];
+  const steps = SEGMENT_SCALE[segment];
+  const mirror = (beat % 2 && (slot === 'ult' || a.charId === 'office' && slot === 's1') ? -1 : 1)
+    * (a.charId === 'office' && equipped && slot === 's1' || a.charId === 'girl' && equipped && slot === 's3' ? -1 : 1);
+  return [q[0] * steps[0] * mirror, q[1] * steps[1], q[2] * steps[2],
+    q[3] * steps[3], q[4] * steps[4] * mirror, q[5] * steps[5] * mirror];
+}
+
 const COMBOS: Slot[] = ['first', 'second', 'third', 'finish'];
 const SKILLS = ['s1', 's2', 's3'] as const;
 const KITS = new Map<string, ReturnType<typeof resolveLoadout>>();
@@ -399,12 +469,47 @@ const bounded = (x: number) => Math.min(1, Math.max(0, x));
 const smooth = (x: number) => { const q = bounded(x); return q * q * (3 - 2 * q); };
 const lerp = (a: number, b: number, x: number) => a + (b - a) * x;
 
-const dogCharge: Key = { body: [-.015,-.018,.17,.16,.15,-.12],
-  quad: { paws: [-.91,-.78,.51,.42], spine: [.16,.16,-.11], head: [.13,.05,.06] },
-  sub: [-.56,.06,.17,-.16,.97], partner: { paws: [-.67,-.42,.33,.40], head: [.18,.21,0] } };
-const dogLift: Key = { body: [.005,.055,.12,-.24,.15,.06],
-  quad: { paws: [-.79,-1.20,.77,.62], spine: [-.22,.12,.05], head: [-.12,.18,0] },
-  sub: [-.50,.24,.20,-.21,.96], partner: { paws: [-1.05,-.93,.30,.52], head: [.26,.15,0] } };
+const dogFirst: Key = { body: [-.070,-.034,.122,.15,.29,-.17],
+  quad: { paws: [-.86,-.31,.71,.42], spine: [.18,.19,-.13], head: [.16,-.21,.08],
+    haunch: [.14,-.28,.15], tail: [-.21,.34,.17] },
+  sub: [-.60,.035,-.24,-.23,.97], partner: { paws: [-.28,-.23,.34,.31], head: [.14,.14,-.04] } };
+const dogSecond: Key = { body: [.070,-.028,.139,.18,-.27,.18],
+  quad: { paws: [-.34,-.91,.40,.67], spine: [.19,-.23,.12], head: [.17,.18,-.063],
+    haunch: [.17,.26,-.14], tail: [-.23,-.35,-.17] },
+  sub: [-.55,.046,-.17,.16,.97], partner: { paws: [-.21,-.57,.35,.31], head: [.14,-.21,.07] } };
+const dogCharge: Key = { body: [-.059,-.048,.177,.18,.24,-.23],
+  quad: { paws: [-.96,-.76,.72,.49], spine: [.20,.23,-.15], head: [.15,-.21,.09],
+    haunch: [.22,-.29,.17], tail: [-.28,.31,.16] },
+  sub: [-.58,.047,.087,-.22,.97], partner: { paws: [-.63,-.42,.34,.39], head: [.17,.20,0] } };
+const dogLift: Key = { body: [.051,.092,.135,-.26,.20,-.09],
+  quad: { paws: [-.88,-1.20,.80,.62], spine: [-.23,.19,-.15], head: [-.16,-.17,.08],
+    haunch: [.16,-.27,.10], tail: [-.31,.33,.120] },
+  sub: [-.50,.19,.20,-.21,.96], partner: { paws: [-1.05,-.93,.35,.52], head: [.26,.15,0] } };
+
+// 阿黄领队时本体跟着后坐，白团才走外侧抛物。白团领队仍使用上面的自推姿态。
+const dogThrow: Clip = {
+  prepare: { body: [.058,-.073,-.075,-.23,.19,.11], sub: [-.69,.04,-.28,.25,.97],
+    quad: { paws: [.21,.36,-.43,-.54], spine: [-.18,.19,.11], head: [-.31,-.18,.05], tail: [.21,-.31,-.16] },
+    partner: { paws: [.29,.23,-.44,-.48], spine: [-.19,-.26,.105], head: [-.13,.23,-.05], tail: [.22,.28,-.07] } },
+  contact: { body: [-.046,-.029,.077,.20,-.19,-.15], sub: [-.48,.24,.22,-.12,.96],
+    quad: { paws: [-.44,-.25,.48,.53], spine: [.16,-.23,-.14], head: [.26,.19,-.07],
+      haunch: [.17,.27,.14], tail: [-.24,.31,.13] },
+    partner: { paws: [-1.12,-.88,.62,.49], spine: [.13,.19,-.12], head: [.22,-.18,.12], tail: [-.28,-.33,.13] } },
+  follow: { body: [-.020,-.053,.022,.12,-.07,-.065], sub: [-.56,.105,.102,-.09,.97],
+    quad: { paws: [-.21,-.15,-.11,.14], spine: [.12,-.12,-.08], head: [.15,.07,-.03], tail: [-.15,.19,.09] },
+    partner: { paws: [-.57,-.43,.24,.20], spine: [.08,.08,.06], head: [.15,-.13,0], tail: [-.10,-.19,-.08] } },
+};
+const dogProbe: Clip = {
+  ...dogThrow,
+  prepare: { body: [-.031,-.051,-.044,-.12,-.18,-.095], sub: [-.62,.035,-.23,-.19,.97],
+    quad: { paws: [.27,.08,-.36,-.48], spine: [-.10,-.21,-.08], head: [-.21,.22,.12], tail: [.14,.30,.12] },
+    partner: { paws: [-.36,.16,-.39,-.48], spine: [-.11,.18,.12], head: [-.11,-.20,.10], tail: [.16,-.27,-.08] } },
+  contact: { body: [.054,-.027,.068,.135,.16,.11], sub: [-.50,.171,.27,.11,.97],
+    quad: { paws: [-.25,-.47,.43,.37], spine: [.13,.18,.09], head: [.20,-.18,-.05], tail: [-.21,-.25,-.08] },
+    partner: { paws: [-1.25,-.29,.54,.43], spine: [.14,-.21,-.09], head: [.26,.15,-.09], tail: [-.21,.26,.12] } },
+};
+
+const DOG_CONTACT: Partial<Record<Slot, Key>> = { first: dogFirst, second: dogSecond, s1: dogCharge, s3: dogLift };
 
 export function combatMotionTiming(a: CombatMotionInput) {
   const skill = a.action === 'skill1' ? 0 : a.action === 'skill2' ? 1 : a.action === 'skill3' ? 2 : undefined;
@@ -452,7 +557,7 @@ export function combatMotionTiming(a: CombatMotionInput) {
 function reaction(a: CombatMotionInput): CombatMotion | null {
   const poses = REACT[a.charId];
   const result = (from: Key, to: Key, amount: number, phase: CombatMotion['phase']): CombatMotion =>
-    ({ from, to, amount, phase, yaw: 0, beat: -1, stance: stance[a.charId] });
+    ({ from, to, amount, phase, yaw: 0, beat: -1, actor: a.charId, stance: stance[a.charId] });
   if (a.action === 'guard') return result(REST, a.braced ? poses.brace : poses.guard, 1, 'hold');
   if (a.action === 'stun') return result(REST, poses.stun, .85 + .15 * Math.sin(a.actT * .55), 'hold');
   const t = a.actDur > 0 ? bounded(a.actT / a.actDur) : 0;
@@ -475,7 +580,9 @@ export function sampleCombatMotion(a: CombatMotionInput): CombatMotion | null {
   if (!timing) return reaction(a);
   const idx = SKILLS.indexOf(timing.slot as SkillSlot);
   const equipped = idx >= 0 && a.loadout?.[idx] === 'alt';
-  const clip = equipped ? VARIANTS[a.charId][SKILLS[idx]] : CLIPS[a.charId][timing.slot];
+  const dogLeads = a.charId === 'duo' && a.lead === 1;
+  const clip = dogLeads && timing.slot === 's2' ? equipped ? dogProbe : dogThrow
+    : equipped ? VARIANTS[a.charId][SKILLS[idx]] : CLIPS[a.charId][timing.slot];
   const weight = RHYTHM[timing.slot];
   const total = a.actionTiming ? timing.windup + timing.active + timing.recovery
     : a.actDur || timing.windup + timing.active + timing.recovery;
@@ -485,17 +592,16 @@ export function sampleCombatMotion(a: CombatMotionInput): CombatMotion | null {
   const t = Math.max(0, Math.min(total, a.actT));
   const yaw = TAU * (clip.turns ?? 0) * smooth((t - timing.windup) / Math.max(1, timing.active));
   const maxBeat = timing.interval > 0 ? Math.max(0, Math.min(timing.hits - 1, Math.floor((activeEnd - contactAt) / timing.interval))) : 0;
-  const first = a.charId === 'duo' && a.lead === 1 && !equipped
-    ? timing.slot === 's1' ? dogCharge : timing.slot === 's3' ? dogLift : clip.contact
-    : clip.contact;
+  const first = dogLeads && !equipped ? DOG_CONTACT[timing.slot] ?? clip.contact : clip.contact;
   const second = clip.alternateContact ?? (timing.slot === 'ult' && a.charId !== 'office' ? clip.follow : first);
   const atBeat = (n: number) => n % 2 ? second : first;
-  const out = (from: Key, to: Key, progress: number, phase: CombatMotion['phase'], beat = -1): CombatMotion =>
-    ({ from, to, amount: smooth(progress), yaw, phase, beat, stance: stance[a.charId] });
-  if (t < prepAt) return out(REST, clip.prepare, t / Math.max(.001, prepAt), 'anticipation');
+  const out = (from: Key, to: Key, progress: number, phase: CombatMotion['phase'], beat = -1, segment?: Segment): CombatMotion =>
+    ({ from, to, amount: smooth(progress), yaw, phase, beat, actor: a.charId, stance: stance[a.charId],
+      route: segment ? routeFor(a, timing.slot, segment, Math.max(0, beat), equipped) : undefined });
+  if (t < prepAt) return out(REST, clip.prepare, t / Math.max(.001, prepAt), 'anticipation', -1, 'gather');
   if (t < contactAt) {
     return out(clip.prepare, first, (t - prepAt) / Math.max(.001, contactAt - prepAt),
-      contactAt - t < .5 ? 'contact' : 'anticipation', contactAt - t < .5 ? 0 : -1);
+      contactAt - t < .5 ? 'contact' : 'anticipation', contactAt - t < .5 ? 0 : -1, 'deliver');
   }
   const beat = maxBeat ? Math.min(maxBeat, Math.floor((t - contactAt) / timing.interval)) : 0;
   const since = t - contactAt - beat * timing.interval;
@@ -506,13 +612,13 @@ export function sampleCombatMotion(a: CombatMotionInput): CombatMotion | null {
     // The between-beat coil is shared by both hands/partners; the side changes
     // at the next actual contact without switching silhouettes between frames.
     return since < reset
-      ? out(atBeat(beat), clip.prepare, (since - hold) / Math.max(.001, reset - hold), 'follow', beat)
-      : out(clip.prepare, atBeat(beat + 1), (since - reset) / (timing.interval - reset), 'anticipation', beat + 1);
+      ? out(atBeat(beat), clip.prepare, (since - hold) / Math.max(.001, reset - hold), 'follow', beat, 'catch')
+      : out(clip.prepare, atBeat(beat + 1), (since - reset) / (timing.interval - reset), 'anticipation', beat + 1, 'deliver');
   }
   const last = contactAt + beat * timing.interval;
   const followAt = last + Math.max(hold, (total - last) * weight.follow * .56);
-  if (t < followAt) return out(atBeat(beat), clip.follow, (since - hold) / Math.max(.001, followAt - last - hold), 'follow', beat);
-  return out(clip.follow, REST, (t - followAt) / Math.max(.001, total - followAt), 'recovery', beat);
+  if (t < followAt) return out(atBeat(beat), clip.follow, (since - hold) / Math.max(.001, followAt - last - hold), 'follow', beat, 'catch');
+  return out(clip.follow, REST, (t - followAt) / Math.max(.001, total - followAt), 'recovery', beat, 'recover');
 }
 
 export function combatBody(s: CombatMotion, out: {
@@ -521,12 +627,20 @@ export function combatBody(s: CombatMotion, out: {
 }) {
   const a = s.from.body ?? BODY_REST, b = s.to.body ?? BODY_REST, k = s.amount;
   const u = s.from.sub ?? SUB_REST, v = s.to.sub ?? SUB_REST;
-  out.x = lerp(a[0], b[0], k); out.y = lerp(a[1], b[1], k); out.z = lerp(a[2], b[2], k);
-  out.rotX = lerp(a[3], b[3], k); out.rotY = lerp(a[4], b[4], k) + s.yaw; out.rotZ = lerp(a[5], b[5], k);
+  const curve = s.route ?? BODY_REST, through = 4 * k * (1 - k);
+  out.x = lerp(a[0], b[0], k) + curve[0] * through;
+  out.y = lerp(a[1], b[1], k) + curve[1] * through;
+  out.z = lerp(a[2], b[2], k) + curve[2] * through;
+  out.rotX = lerp(a[3], b[3], k) + curve[3] * through;
+  out.rotY = lerp(a[4], b[4], k) + s.yaw + curve[4] * through;
+  out.rotZ = lerp(a[5], b[5], k) + curve[5] * through;
   // The partner must stay recognisable even in the projectile animation:
   // never shrink it into the projectile or place it inside the lead model.
-  out.subX = Math.min(-.47, lerp(u[0], v[0], k)); out.subY = lerp(u[1], v[1], k); out.subZ = lerp(u[2], v[2], k);
-  out.subRotY = lerp(u[3], v[3], k); out.subScale = Math.max(.94, lerp(u[4], v[4], k));
+  out.subX = Math.min(-.47, lerp(u[0], v[0], k) - .41 * curve[0] * through);
+  out.subY = lerp(u[1], v[1], k) - .22 * curve[1] * through;
+  out.subZ = lerp(u[2], v[2], k) - .78 * curve[2] * through;
+  out.subRotY = lerp(u[3], v[3], k) - .59 * curve[4] * through;
+  out.subScale = Math.max(.94, lerp(u[4], v[4], k));
 }
 
 const blend3 = (a: V3, b: V3, k: number): V3 => [lerp(a[0], b[0], k), lerp(a[1], b[1], k), lerp(a[2], b[2], k)];
@@ -537,7 +651,14 @@ const blendLeg = (a: Leg, b: Leg, k: number): Required<Leg> =>
 
 export function combatBiped(s: CombatMotion) {
   const a = s.from.biped, b = s.to.biped, r = s.stance, k = s.amount;
+  const hip = (key: Key, frame?: Biped): V3 => {
+    if (s.actor !== 'girl') return ZERO;
+    if (frame?.hip) return frame.hip;
+    const body = key.body ?? BODY_REST, spine = frame?.spine ?? ZERO;
+    return [.17 * body[3], -.48 * spine[1] + .18 * body[4], -.31 * body[5]];
+  };
   return {
+    hip: blend3(hip(s.from, a), hip(s.to, b), k),
     spine: blend3(a?.spine ?? ZERO, b?.spine ?? ZERO, k),
     head: blend3(a?.head ?? ZERO, b?.head ?? ZERO, k),
     left: blendArm(a?.left ?? r.left ?? ARM_REST, b?.left ?? r.left ?? ARM_REST, k),
@@ -551,5 +672,14 @@ export function combatQuad(s: CombatMotion, partner: boolean) {
   const a = partner ? s.from.partner : s.from.quad, b = partner ? s.to.partner : s.to.quad;
   const l = a?.paws ?? PAWS_REST, r = b?.paws ?? PAWS_REST, k = s.amount;
   const paws: Paws = [lerp(l[0], r[0], k), lerp(l[1], r[1], k), lerp(l[2], r[2], k), lerp(l[3], r[3], k)];
-  return { paws, spine: blend3(a?.spine ?? ZERO, b?.spine ?? ZERO, k), head: blend3(a?.head ?? ZERO, b?.head ?? ZERO, k) };
+  const tail = (key: Key, q?: Quad): V3 => q?.tail ?? [-(q?.paws?.[2] ?? 0) * .23,
+    -.74 * (q?.head?.[1] ?? 0) - .34 * (partner ? key.sub?.[3] ?? 0 : key.body?.[4] ?? 0),
+    -.56 * (q?.spine?.[2] ?? 0) - .27 * (key.body?.[5] ?? 0)];
+  const haunch = (key: Key, q?: Quad): V3 => q?.haunch ?? [
+    -.38 * (q?.spine?.[0] ?? 0) + .15 * ((q?.paws?.[2] ?? 0) + (q?.paws?.[3] ?? 0)),
+    -.42 * (q?.head?.[1] ?? 0) + .39 * (partner ? key.sub?.[3] ?? 0 : key.body?.[4] ?? 0),
+    -.46 * (q?.spine?.[2] ?? 0) + .14 * ((q?.paws?.[2] ?? 0) - (q?.paws?.[3] ?? 0)),
+  ];
+  return { paws, spine: blend3(a?.spine ?? ZERO, b?.spine ?? ZERO, k), head: blend3(a?.head ?? ZERO, b?.head ?? ZERO, k),
+    tail: blend3(tail(s.from, a), tail(s.to, b), k), haunch: blend3(haunch(s.from, a), haunch(s.to, b), k) };
 }
