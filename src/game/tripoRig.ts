@@ -51,6 +51,18 @@ const _q2 = new THREE.Quaternion();
 const _e = new THREE.Euler();
 const clamp01 = (v: number) => (v < 0 ? 0 : v > 1 ? 1 : v);
 
+const seatL = [-1.42, 1.55, .12] as const;
+const seatR = [-1.35, 1.50, .10] as const;
+function poseSeat(rig: TripoBipedBones, l: readonly [number, number, number] = seatL,
+  r: readonly [number, number, number] = seatR) {
+  applyModelRot(rig.thighL, l[0], 0, l[2]);
+  applyModelRot(rig.thighR, r[0], 0, -r[2]);
+  applyModelRot(rig.calfL, l[1], 0, 0);
+  applyModelRot(rig.calfR, r[1], 0, 0);
+  applyModelRot(rig.footL, -(l[0] + l[1]) * .4, 0, 0);
+  applyModelRot(rig.footR, -(r[0] + r[1]) * .4, 0, 0);
+}
+
 function captureRest(all: THREE.Object3D[], wrapper: THREE.Object3D) {
   wrapper.updateMatrixWorld(true);
   for (const b of all) {
@@ -165,11 +177,14 @@ export function poseTripoRig(rig: TripoRig, a: LimbAnimInput) {
       applyModelRot(rig.spine0, ...cue.spine);
       applyModelRot(rig.spine1, cue.spine[0] * .38, cue.spine[1] * .6, cue.spine[2] * .38);
       applyModelRot(rig.head0, ...cue.head);
+      // Counter-rotate the muzzle slightly so each animal keeps watching the
+      // target while its chest and forepaws commit to a different direction.
+      applyModelRot(rig.head1, -cue.head[0] * .24, -cue.head[1] * .31, -cue.head[2] * .28);
       const [fl, fr, bl, br] = cue.paws;
       applyModelRot(rig.fl0, fl, 0, Math.max(0, -fl) * .12);
       applyModelRot(rig.fr0, fr, 0, -Math.max(0, -fr) * .12);
-      applyModelRot(rig.fl1, Math.max(0, -fl) * .34, 0, 0);
-      applyModelRot(rig.fr1, Math.max(0, -fr) * .34, 0, 0);
+      applyModelRot(rig.fl1, Math.max(0, -fl) * .24, 0, 0);
+      applyModelRot(rig.fr1, Math.max(0, -fr) * .24, 0, 0);
       applyModelRot(rig.bl0, bl, 0, 0);
       applyModelRot(rig.br0, br, 0, 0);
       applyModelRot(rig.bl1, Math.max(0, bl) * .41, 0, 0);
@@ -183,7 +198,9 @@ export function poseTripoRig(rig: TripoRig, a: LimbAnimInput) {
       applyModelRot(rig.armR, cue.right[0], -cue.right[3], -cue.right[1]);
       applyModelRot(rig.foreArmL, cue.left[2], 0, 0);
       applyModelRot(rig.foreArmR, cue.right[2], 0, 0);
-      if (a.charId !== 'office') {
+      if (a.charId === 'office') {
+        poseSeat(rig, cue.legL, cue.legR);
+      } else {
         applyModelRot(rig.thighL, cue.legL[0], 0, cue.legL[2]);
         applyModelRot(rig.thighR, cue.legR[0], 0, -cue.legR[2]);
         applyModelRot(rig.calfL, cue.legL[1], 0, 0);
@@ -260,6 +277,7 @@ export function poseTripoRig(rig: TripoRig, a: LimbAnimInput) {
   }
 
   // 双足 Tripo 骨架（青岚少女 / 卡通橘猫）
+  if (a.charId === 'office') poseSeat(rig);
   if (!a.alive) {
     applyModelRot(rig.spine1, 0.35, 0, 0);
     applyModelRot(rig.head, 0.3, 0.25, 0);

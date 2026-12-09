@@ -4,6 +4,26 @@ import type { SkillLoadout } from './loadouts.js';
 import type { SkillUpgradeSlot } from './upgrades.js';
 
 export type CharId = 'duo' | 'office' | 'girl';
+export type CounterVariant = 'duo-switch' | 'duo-sling' | 'office-reverse' | 'girl-step';
+export type CastOutcome = 'hit' | 'blocked' | 'whiff' | 'interrupted';
+
+export interface UltimateCinematic {
+  ownerId: string;
+  charId: CharId;
+  skill: string;
+  framesLeft: number;
+  totalFrames: number;
+}
+
+export interface ActionTiming {
+  windup: number;
+  active: number;
+  recovery: number;
+  /** Active-phase ticks; for ranged skills this is dispatch, not impact. */
+  firstHit: number;
+  repeat: number;
+  hits?: number;
+}
 
 export interface Vec3 {
   x: number;
@@ -174,6 +194,8 @@ export interface PlayerSnapshot {
   actDur: number;
   /** Input command that started this action; absent on older servers. */
   actionSeq?: number;
+  actionCastId?: number;
+  actionTiming?: ActionTiming;
   nextCombo?: number;
   /** 青岚的风刃回旋命中后，当前可接一次空中普攻。 */
   airChaseReady?: boolean;
@@ -253,10 +275,11 @@ export type SimEvent =
       kbx: number;
       kbz: number;
       skill: string;
+      castId?: number;
     }
-  | { id: number; t: 'cast'; src: string; skill: string; aimX: number; aimZ: number; warningSec?: number; warningRadius?: number }
+  | { id: number; t: 'cast'; src: string; skill: string; castId?: number; aimX: number; aimZ: number; warningSec?: number; warningRadius?: number }
   | { id: number; t: 'dodge'; src: string; perfect: boolean }
-  | { id: number; t: 'ult'; src: string }
+  | { id: number; t: 'ult'; src: string; castId?: number; skill?: string }
   | { id: number; t: 'ko'; src: string; by: string; ringout: boolean }
   | { id: number; t: 'respawn'; src: string }
   | { id: number; t: 'bounce'; src: string; x: number; z: number }
@@ -264,10 +287,11 @@ export type SimEvent =
   | { id: number; t: 'fence'; x: number; z: number; angle: number }
   | { id: number; t: 'swap'; src: string; lead: number }
   | { id: number; t: 'perfect'; src: string }
-  | { id: number; t: 'block'; src: string; dst: string; x: number; y: number; z: number }
-  | { id: number; t: 'guardbreak'; src: string; dst: string; x: number; y: number; z: number }
+  | { id: number; t: 'block'; src: string; dst: string; x: number; y: number; z: number; castId?: number; skill?: string }
+  | { id: number; t: 'guardbreak'; src: string; dst: string; x: number; y: number; z: number; castId?: number; skill?: string }
   | { id: number; t: 'link'; src: string; skill: string }
-  | { id: number; t: 'counter'; src: string }
+  | { id: number; t: 'counter'; src: string; dst?: string; castId?: number; variant?: CounterVariant }
+  | { id: number; t: 'outcome'; src: string; castId: number; skill: string; result: CastOutcome; dst?: string; x?: number; y?: number; z?: number }
   | { id: number; t: 'upgradeChip'; src: string; x: number; y: number; z: number }
   | { id: number; t: 'upgrade'; src: string; slot: SkillUpgradeSlot; level: 2 }
   | { id: number; t: 'pad'; src: string; x: number; z: number }
@@ -282,6 +306,7 @@ export interface BoostSnapshot {
 
 export interface Snapshot {
   tick: number;
+  cinematic?: UltimateCinematic;
   phase: SimPhase;
   timeLeft: number;
   countdown: number;

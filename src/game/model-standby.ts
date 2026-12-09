@@ -20,12 +20,11 @@ const kits: Record<ModelKey, readonly Part[]> = {
     [gold,-.20,.14,.13,.124,.14,.13],[gold,.20,.14,.13,.124,.14,.13],[gold,0,.52,-.44,.104,.18,.12],
   ],
   office: [
-    [boot,0,.10,0,.31,.10,.24],[0x825abe,0,.27,-.14,.29,.20,.23],
-    [0x634092,0,.52,-.03,.285,.28,.21],[gold,0,.78,.08,.24,.18,.19],
+    [0x634092,0,.50,.035,.255,.24,.19],[gold,0,.78,.08,.24,.18,.19],
     [gold,-.145,.906,.03,.079,.108,.064],[gold,.145,.906,.03,.079,.108,.064],
     [eye,-.095,.80,.25,.039,.031,.025],[eye,.095,.80,.25,.039,.031,.025],
     [white,0,.736,.245,.11,.054,.049], [gold,-.264,.5,.115,.085,.092,.113],[gold,.264,.5,.115,.085,.092,.113],
-    [0xe5d8c5,.27,.58,.205,.055,.053,.052],[boot,-.14,.282,.22,.11,.072,.16],[boot,.14,.282,.22,.11,.072,.16],
+    [0xe5d8c5,.27,.58,.205,.055,.053,.052],[boot,-.13,.335,.22,.11,.075,.17],[boot,.13,.335,.22,.11,.075,.17],
   ],
   girl: [
     [hair,0,.87,-.038,.182,.125,.125],[skin,0,.835,.045,.131,.126,.119],
@@ -55,4 +54,79 @@ export function createStandbyModel(key: ModelKey, height: number, gradientMap: T
   mesh.computeBoundingBox();
   mesh.castShadow = true;
   return mesh;
+}
+
+export interface OfficeChair {
+  base: THREE.Group;
+  swivel: THREE.Group;
+  materials: THREE.Material[];
+  geometries: THREE.BufferGeometry[];
+}
+
+/** The swivel follows the seated fighter; the caster assembly remains upright below it. */
+export function keepChairCastersUpright(chair: OfficeChair, body: THREE.Object3D, upright: boolean) {
+  if (!upright) {
+    chair.base.position.set(0, 0, 0);
+    chair.base.quaternion.identity();
+    return;
+  }
+  chair.base.quaternion.copy(body.quaternion).invert();
+  chair.base.position.set(0, -body.position.y, 0).applyQuaternion(chair.base.quaternion).divide(body.scale);
+}
+
+type ChairPart = readonly [color: number, x: number, y: number, z: number, sx: number, sy: number, sz: number,
+  rotX?: number, rotY?: number, rotZ?: number];
+
+/** The detailed GLB is the cat alone. Its seat and caster base are independent rigid groups. */
+export function createOfficeChair(height: number, gradientMap: THREE.Texture): OfficeChair {
+  const base = new THREE.Group();
+  base.name = 'OfficeChair_CasterBase';
+  const swivel = new THREE.Group();
+  swivel.name = 'OfficeChair_SwivelSeat';
+  const material = new THREE.MeshToonMaterial({ color: 0xffffff, gradientMap, emissive: 0xffffff, emissiveIntensity: .05 });
+  const box = new THREE.BoxGeometry(1, 1, 1);
+  const capsule = new THREE.SphereGeometry(.5, 12, 8);
+  const wheel = new THREE.CylinderGeometry(.5, .5, 1, 12);
+  const pos = new THREE.Vector3(), scale = new THREE.Vector3(), q = new THREE.Quaternion();
+  const rot = new THREE.Euler(), matrix = new THREE.Matrix4(), color = new THREE.Color();
+  const make = (parent: THREE.Group, geometry: THREE.BufferGeometry, parts: readonly ChairPart[]) => {
+    const mesh = new THREE.InstancedMesh(geometry, material, parts.length);
+    mesh.castShadow = true;
+    parts.forEach(([rgb, x, y, z, sx, sy, sz, rx = 0, ry = 0, rz = 0], i) => {
+      pos.set(x * height, y * height, z * height); scale.set(sx * height, sy * height, sz * height);
+      q.setFromEuler(rot.set(rx, ry, rz)); matrix.compose(pos, q, scale);
+      mesh.setMatrixAt(i, matrix); mesh.setColorAt(i, color.setHex(rgb));
+    });
+    mesh.computeBoundingSphere();
+    mesh.computeBoundingBox();
+    parent.add(mesh);
+  };
+  const shell = 0x302843, padding = 0x5c4184, seam = 0x79d5cf, steel = 0x786d92, rubber = 0x252436;
+  const casterParts: ChairPart[] = [];
+  const casterTreads: ChairPart[] = [];
+  for (let j = 0; j < 5; j++) {
+    const a = Math.PI * 2 * j / 5;
+    const x = Math.sin(a), z = Math.cos(a);
+    casterParts.push([shell, x * .125, .056, z * .125, .076, .042, .270, 0, a, 0]);
+    const tx = z * .021, tz = -x * .021;
+    casterTreads.push([rubber, x * .229 + tx, .032, z * .229 + tz, .069,.032,.069, 0, a, Math.PI * .5],
+      [rubber, x * .229 - tx, .032, z * .229 - tz, .069,.032,.069, 0, a, Math.PI * .5],
+      [steel, x * .232, .039, z * .232, .041,.061,.041, 0, a, Math.PI * .5]);
+  }
+  make(base, box, casterParts);
+  make(base, wheel, [[steel,0,.159,0,.081,.222,.081], [padding,0,.067,0,.116,.076,.116],
+    [seam,0,.201,0,.097,.030,.097], ...casterTreads]);
+  make(swivel, capsule, [
+    [shell,0,.266,-.018,.606,.109,.489], [padding,0,.298,-.016,.587,.079,.462],
+    [shell,0,.590,-.264,.496,.651,.110,-.16],
+    [padding,0,.600,-.235,.455,.591,.099,-.16],
+    [seam,0,.801,-.285,.306,.062,.030,-.16],
+  ]);
+  make(swivel, box, [
+    [steel,-.253,.337,-.084,.042,.147,.047], [steel,.253,.337,-.084,.042,.147,.047],
+    [shell,-.267,.413,-.042,.101,.042,.282], [shell,.267,.413,-.042,.101,.042,.282],
+    [padding,-.267,.429,-.042,.089,.020,.268], [padding,.267,.429,-.042,.089,.020,.268],
+    [steel,0,.423,-.223,.114,.34,.052,-.16],
+  ]);
+  return { base, swivel, materials: [material], geometries: [box, capsule, wheel] };
 }

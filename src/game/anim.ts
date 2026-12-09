@@ -1,7 +1,7 @@
 import type { ActionKind, CharId } from '../shared/types.js';
 import type { SkillLoadout } from '../shared/loadouts.js';
 import { combatBody, sampleCombatMotion } from './choreography.js';
-import type { CombatMotion } from './choreography.js';
+import type { CombatMotion, CombatMotionInput } from './choreography.js';
 
 export interface AnimInput {
   action: ActionKind;
@@ -18,6 +18,8 @@ export interface AnimInput {
   loadout?: SkillLoadout;
   alive: boolean;
   hitstun: number;
+  braced?: boolean;
+  actionTiming?: CombatMotionInput['actionTiming'];
   stridePhase?: number;
   strideSpeed?: number;
   motion?: CombatMotion | null;
@@ -43,7 +45,6 @@ export interface Pose {
   subVisible: boolean;
 }
 
-const TAU = Math.PI * 2;
 const clamp01 = (t: number) => Math.max(0, Math.min(1, t));
 
 export function restPose(): Pose {
@@ -57,11 +58,11 @@ export function restPose(): Pose {
     sx: 1,
     sy: 1,
     sz: 1,
-    subX: -0.58,
-    subZ: -0.26,
+    subX: -0.61,
+    subZ: -0.16,
     subY: 0,
-    subRotY: 0,
-    subScale: 0.86,
+    subRotY: .10,
+    subScale: .96,
     mainVisible: true,
     subVisible: true,
   };
@@ -79,9 +80,6 @@ export function computePose(a: AnimInput): Pose {
   const girl = a.charId === 'girl';
   p.subVisible = duo;
   p.mainVisible = true;
-  if (duo) {
-    p.subScale = 0.84;
-  }
 
   const prog = a.actDur > 0 ? clamp01(a.actT / a.actDur) : 0;
 
@@ -89,7 +87,7 @@ export function computePose(a: AnimInput): Pose {
     p.rotZ = Math.min(Math.PI * 0.52, prog * 2.4) * (a.lead === 0 ? 1 : -1);
     p.y = -0.14;
     p.sy = 0.92;
-    p.subVisible = false;
+    p.subVisible = duo;
     return p;
   }
 
@@ -120,8 +118,8 @@ export function computePose(a: AnimInput): Pose {
         // 猫狗待机：一高一低交替轻晃
         p.rotY = Math.sin(t * 2.2) * 0.08;
         p.subY = Math.abs(Math.sin(t * 3.6 + 1.4)) * 0.08;
-        p.subZ = -0.26 + Math.sin(t * 3.2) * 0.04;
-        p.subRotY = Math.sin(t * 2.6 + 0.8) * 0.14;
+        p.subZ = -.16 + Math.sin(t * 3.2) * 0.04;
+        p.subRotY = .10 + Math.sin(t * 2.6 + .8) * .14;
       }
       break;
     }
@@ -155,73 +153,14 @@ export function computePose(a: AnimInput): Pose {
         p.rotX = (Math.sin(ph) * 0.075 + (a.dashing ? 0.12 : 0.055)) * grip;
         p.rotZ = Math.sin(ph) * 0.035 * grip;
         p.sy = 1 + (hop - .5) * .04 * grip;
-        p.subX = -0.58 - Math.sin(ph) * 0.035 * grip;
-        p.subZ = -0.26 + Math.cos(ph) * 0.05 * grip;
+        p.subX = -.61 - Math.sin(ph) * 0.035 * grip;
+        p.subZ = -.16 + Math.cos(ph) * 0.05 * grip;
         p.subY = Math.abs(Math.sin(ph + 1.1)) * (a.dashing ? .078 : .048) * grip;
-        p.subRotY = Math.sin(ph) * .062 * grip;
+        p.subRotY = .10 + Math.sin(ph) * .062 * grip;
       }
       break;
     }
 
-    case 'guard': {
-      // 稳固格挡压低重心
-      p.sy = 0.92;
-      p.sx = 1.06;
-      p.sz = 1.06;
-      p.rotX = -0.08;
-      break;
-    }
-
-    case 'stun': {
-      // 破防眩晕：左右大晃
-      p.rotZ = Math.sin(t * 14) * 0.32;
-      p.rotX = -0.22 + Math.cos(t * 10) * 0.12;
-      p.y = Math.abs(Math.sin(t * 7)) * 0.05;
-      break;
-    }
-
-    case 'hit': {
-      const k = Math.max(0, 1 - prog);
-      p.rotX = -0.68 * k;
-      p.y = Math.sin(prog * Math.PI) * 0.18 * k;
-      p.x = Math.sin(t * 48) * 0.12 * k;
-      p.rotZ = Math.sin(t * 42) * 0.28 * k;
-      p.sy = 1 - 0.18 * k;
-      p.sx = 1 + 0.14 * k;
-      p.sz = 1 + 0.14 * k;
-      break;
-    }
-
-    case 'dodge': {
-      if (office) {
-        // 橘总闪避：丝滑 360° 椅子甩尾漂移
-        p.rotY = prog * TAU;
-        p.rotZ = 0.38 * Math.sin(prog * Math.PI);
-        p.y = Math.sin(prog * Math.PI) * 0.16;
-      } else {
-        // 少女 & 猫狗闪避：完整 360° 腾空前空翻
-        p.rotX = prog * TAU;
-        p.y = Math.sin(prog * Math.PI) * 0.48;
-        p.sy = 0.88;
-        p.sz = 1.16;
-      }
-      p.subVisible = duo;
-      if (duo) {
-        p.subX = -0.58;
-        p.subZ = -0.26;
-        p.subY = Math.sin(prog * Math.PI) * 0.45;
-        p.subRotY = prog * TAU;
-      }
-      break;
-    }
-
-    case 'ko': {
-      p.rotZ = 1.48 * Math.min(1, prog * 1.5) * (a.lead === 0 ? 1 : -1);
-      p.rotX = 0.35 * Math.min(1, prog * 1.5);
-      p.y = -0.1;
-      p.subVisible = false;
-      break;
-    }
   }
 
   return p;

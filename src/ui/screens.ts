@@ -397,6 +397,11 @@ export class Screens {
       .join('');
     const skills = this.layer.querySelector('.skill-mini') as HTMLDivElement;
     const nums = ['①', '②', '③'];
+    const counterHelp: Record<CharId, string> = {
+      duo: '白团领队时，阿黄接力挑空；阿黄领队时，白团从侧面甩开对手。',
+      office: '转椅回击能破防，并让对手减速。',
+      girl: '擦身反斩会侧移半步，打完不留在原地。',
+    };
     const resolved = resolveLoadout(id, this.opts?.getLoadout?.(id));
     const skillRows = resolved.skills
       .map((s, idx) => {
@@ -429,6 +434,11 @@ export class Screens {
     const ch = getChar(this.charId);
     const resolved = resolveLoadout(ch.id, this.opts?.getLoadout?.(ch.id));
     const nums = ['①', '②', '③'];
+    const counterHelp: Record<CharId, string> = {
+      duo: '白团领队时，阿黄接力挑空；阿黄领队时，白团从侧面甩开对手。',
+      office: '转椅回击能破防，并让对手减速。',
+      girl: '擦身反斩会侧移半步，打完不留在原地。',
+    };
     const upgrades = ['命中后，可用闪避取消收招。', '命中留下标记，再用普攻击中可打断对手。', '命中后获得一次架势保护，抵抗下次非大招命中的硬直。'];
     const layer = document.createElement('div');
     layer.className = 'skill-guide-overlay';
@@ -442,8 +452,9 @@ export class Screens {
             <p>${escapeHtml(s.desc)}</p><p class="skill-guide-level"><b>升到 Lv2</b> ${escapeHtml(upgrades[i])}</p>
             <div class="skill-guide-tags">${s.tags.map(tag => `<span>${escapeHtml(tag)}</span>`).join('')}</div>
           </article>`).join('')}
-          <article class="skill-guide-ult"><h3><span>✦</span> ${escapeHtml(resolved.ult.name)} <small>满能量 · ${resolved.ult.staminaCost} 体力</small></h3><p>${escapeHtml(resolved.ult.desc)}</p><p class="skill-guide-level"><b>升到 Lv2</b> 开大时解除减速，短时间免受减速。</p></article>
+          <article class="skill-guide-ult"><h3><span>✦</span> ${escapeHtml(resolved.ult.name)} <small>满能量 · ${resolved.ult.staminaCost} 体力</small></h3><p>${escapeHtml(resolved.ult.desc)}</p><p class="skill-guide-level"><b>升到 Lv2</b> 开大时解除减速，短时间免受减速。</p><p class="skill-guide-level">大招开始时全场暂停半秒，画面恢复后仍可闪避。</p></article>
         </div>
+        <div class="skill-guide-routes"><h3>专属反击</h3><p><b>完美闪避后</b> 用普攻或近身招式命中。${escapeHtml(counterHelp[ch.id])}</p></div>
         ${ch.routes.length ? `<div class="skill-guide-routes"><h3>连招参考</h3>${ch.routes.map(route => `<p><b>${escapeHtml(route.name)}</b> ${escapeHtml(route.seq)}</p>`).join('')}</div>` : ''}
       </section>
     `;

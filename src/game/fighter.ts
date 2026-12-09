@@ -10,6 +10,9 @@ import { getChar } from '../shared/characters.js';
 import type { SkillLoadout } from '../shared/loadouts.js';
 import { advanceStride, transitionWeight, turnStep } from './motion.js';
 import { sampleCombatMotion } from './choreography.js';
+import type { CombatMotionInput } from './choreography.js';
+import type { OfficeChair } from './model-standby.js';
+import { keepChairCastersUpright } from './model-standby.js';
 
 const MODEL_OF: Record<CharId, ModelKey[]> = {
   duo: ['cat', 'dog'],
@@ -27,6 +30,9 @@ export interface ViewSnap {
   actT: number;
   actDur: number;
   actionSeq?: number;
+  actionCastId?: number;
+  actionTiming?: CombatMotionInput['actionTiming'];
+  braced?: boolean;
   skill: string;
   loadout?: SkillLoadout;
   comboIndex: number;
@@ -120,7 +126,7 @@ export class FighterView {
       if (this.models[i]) disposeModelInstance(this.models[i].group);
       const ch = getChar(this.charId);
       const g = assets.instance(key, { color: ch.color, tint: this.isLocal ? 0.12 : 0.06, outline: true });
-      if (this.charId === 'duo') g.position.set(i === 0 ? 0.22 : -0.58, 0, i === 0 ? 0.08 : -0.26);
+      if (this.charId === 'duo') g.position.set(i === 0 ? .24 : -.61, 0, i === 0 ? .08 : -.16);
       this.body.add(g);
       this.modelSources[i] = model;
       this.models[i] = { group: g, mats: g.userData.materials ?? [], rigs: g.userData.rigs ?? [] };
@@ -157,14 +163,15 @@ export class FighterView {
     const ground = snap.groundY ?? 0;
     const locomotion = act.alive && (act.action === 'run' || act.action === 'dash');
     const initialized = this.motionState !== '';
-    const key = act.action + ':' + act.skill + ':' + (act.actionSeq ?? '') + ':' + (this.charId === 'duo' ? snap.lead : 0);
+    const key = act.action + ':' + act.skill + ':' + (act.actionCastId ?? act.actionSeq ?? '') + ':'
+      + (this.charId === 'duo' ? snap.lead : 0) + ':' + (act.action === 'guard' && !!act.braced);
     if (this.motionState !== key) {
       for (const p of this.tween) { p.pos.copy(p.node.position); p.rot.copy(p.node.quaternion); p.scale.copy(p.node.scale); }
       this.transitionTime = 0;
       this.transitionDuration = !initialized ? 0
         : locomotion || act.action === 'idle' ? .105
-          : act.action === 'hit' || act.action === 'ko' ? .035
-            : act.action === 'attack' ? .045 : .06;
+          : act.action === 'hit' || act.action === 'ko' ? .020
+            : act.action === 'attack' ? .035 : .052;
       this.motionState = key;
     } else this.transitionTime += dt;
     const distance = initialized ? Math.hypot(snap.x - this.root.position.x, snap.z - this.root.position.z) : 0;
@@ -183,6 +190,8 @@ export class FighterView {
       comboIndex: snap.comboIndex,
       skill: snap.skill,
       loadout: snap.loadout,
+      braced: snap.braced,
+      actionTiming: snap.actionTiming,
       stridePhase: this.stride.phase,
       strideSpeed: this.stride.speed,
       alive: snap.alive,
@@ -196,7 +205,6 @@ export class FighterView {
     this.body.scale.set(pose.sx, pose.sy, pose.sz);
 
     const leadIdx = this.charId === 'duo' ? snap.lead : 0;
-    const visualLead = this.charId === 'duo' && anim.skill === 'duo_s2' ? 1 : leadIdx;
     if (this.charId === 'duo') {
       if (leadIdx !== this.lastLead) {
         this.swapPulse = 0.3;
@@ -204,17 +212,17 @@ export class FighterView {
       }
       this.led = leadIdx;
       this.models.forEach((m, i) => {
-        const isLead = i === visualLead;
-        m.group.position.set(isLead ? 0.22 : pose.subX, isLead ? 0 : pose.subY, isLead ? 0.08 : pose.subZ);
+        const isLead = i === leadIdx;
+        m.group.position.set(isLead ? .24 : pose.subX, isLead ? 0 : pose.subY, isLead ? .08 : pose.subZ);
         m.group.rotation.set(0, isLead ? 0 : pose.subRotY, 0);
         m.group.scale.setScalar(isLead ? 1 : pose.subScale);
-        m.group.visible = isLead || (pose.subVisible && snap.alive);
+        m.group.visible = isLead || pose.subVisible;
       });
     }
 
     // 驱动真实骨骼（手脚关节摆动、四足奔跑、摇尾巴、头部点头、转椅滚轮自转）
     this.models.forEach((m, i) => {
-      const isSub = this.charId === 'duo' && i !== visualLead;
+      const isSub = this.charId === 'duo' && i !== leadIdx;
       for (const rig of m.rigs) {
         updateRigBones(rig, {
           action: anim.action,
@@ -228,6 +236,10 @@ export class FighterView {
           isSub,
           stridePhase: anim.stridePhase,
           strideSpeed: anim.strideSpeed,
+          lead: anim.lead,
+          braced: anim.braced,
+          actionTiming: anim.actionTiming,
+          loadout: anim.loadout,
           motion: anim.motion,
         });
       }
@@ -240,6 +252,11 @@ export class FighterView {
         p.node.quaternion.slerp(p.rot, 1 - weight);
         p.node.scale.lerp(p.scale, 1 - weight);
       }
+    }
+
+    if (this.charId === 'office') {
+      const chair = this.models[0]?.group.userData.officeChair as OfficeChair | undefined;
+      if (chair) keepChairCastersUpright(chair, this.body, snap.alive);
     }
 
     this.swapPulse = Math.max(0, this.swapPulse - dt);

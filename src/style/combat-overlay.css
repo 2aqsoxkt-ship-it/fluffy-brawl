@@ -1,0 +1,264 @@
+/* The overlay does not own input, camera, combat timing, or any canvas. */
+.combat-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 43;
+  overflow: hidden;
+  pointer-events: none;
+  font-family: var(--font, system-ui, sans-serif);
+  color: #f4f8ff;
+}
+.combat-overlay *,
+.combat-overlay *::before,
+.combat-overlay *::after { pointer-events: none; }
+.combat-overlay [hidden] { display: none !important; }
+
+.co-injury {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(90deg, #973b4d72, transparent 13%, transparent 87%, #973b4d72),
+    linear-gradient(0deg, #7f233144, transparent 16%);
+}
+
+.co-cinematic {
+  --co-tone: #ffe289;
+  --co-second: #9ff2f2;
+  --co-shadow: #382415;
+  --co-party: #b9f6ee;
+  --co-beat: 0;
+  --co-cine-opacity: 1;
+  position: absolute;
+  inset: 0;
+  isolation: isolate;
+  overflow: hidden;
+  opacity: var(--co-cine-opacity);
+}
+.co-cinematic[data-char="office"] {
+  --co-tone: #ffc776;
+  --co-second: #fff2ad;
+  --co-shadow: #422313;
+}
+.co-cinematic[data-char="girl"] {
+  --co-tone: #a3f8fc;
+  --co-second: #d5c2ff;
+  --co-shadow: #21194e;
+}
+.co-cinematic[data-party="opponent"] { --co-party: #ffb4a5; }
+.co-cinematic[data-party="ally"] { --co-party: #e8f3aa; }
+
+.co-veil,
+.co-film-frame,
+.co-art { position: absolute; inset: 0; width: 100%; height: 100%; }
+
+.co-veil {
+  background: radial-gradient(ellipse at 58% 48%, #14263f3b 0%, #141a3180 55%, var(--co-shadow) 100%),
+    linear-gradient(0deg, #081220d9, #111b3980 25%, #09132726 50%, #111b3973 76%, #081220e0);
+}
+.co-cinematic[data-char="office"] .co-veil {
+  background: radial-gradient(ellipse at 56% 56%, #4c251035 1%, #32201576 54%, #28160ee8 100%),
+    linear-gradient(135deg, #0a0f16d4, #100c0e75 38%, #1910127b 69%, #030716d6);
+}
+.co-cinematic[data-char="girl"] .co-veil {
+  background: radial-gradient(ellipse at 50% 49%, #16263e55, #13224572 52%, #1c1547ed 100%),
+    linear-gradient(120deg, #080f28ef, #11294768 42%, #1331397b 74%, #0d102fe8);
+}
+
+.co-art { overflow: visible; transform-origin: 51% 49%; opacity: .91; }
+.co-art > g { display: none; }
+.co-cinematic[data-char="duo"] .co-art-duo,
+.co-cinematic[data-char="office"] .co-art-office,
+.co-cinematic[data-char="girl"] .co-art-girl { display: inline; }
+.co-cinematic[data-char="duo"] .co-art {
+  transform: rotate(calc(-4deg + 8deg * var(--co-beat))) scale(calc(1.02 + .044 * var(--co-beat)));
+}
+.co-cinematic[data-char="office"] .co-art {
+  transform: translateX(calc(-1.5% + 3% * var(--co-beat))) scale(1.05);
+}
+.co-cinematic[data-char="girl"] .co-art {
+  transform: translate(calc(-1.3% + 2.6% * var(--co-beat)), calc(1.5% - 3% * var(--co-beat))) scale(1.07);
+}
+.co-art-main { stroke: var(--co-tone); stroke-width: 7; stroke-linecap: round; }
+.co-art-tail { stroke: var(--co-tone); stroke-opacity: .22; stroke-width: 30; stroke-linecap: round; }
+.co-art-pair { stroke: var(--co-second); stroke-width: 5; stroke-linecap: round; stroke-opacity: .83; }
+.co-art-soft { stroke: var(--co-second); stroke-opacity: .36; stroke-width: 2.3; }
+.co-art-emblems { fill: var(--co-tone); fill-opacity: .62; }
+.co-art-office .co-art-pair { fill: var(--co-second); stroke: none; }
+.co-grid { stroke: var(--co-tone); stroke-width: 1.4; stroke-opacity: .16; }
+.co-alarm-panels { fill: var(--co-tone); fill-opacity: .18; }
+.co-blade-body { fill: var(--co-tone); fill-opacity: .12; }
+
+.co-film-frame {
+  border-block: max(2px, calc(1.6 * var(--vh, 1vh))) solid #040912c9;
+  box-shadow: inset 0 1px #efd8a97a, inset 0 -1px #9fdfff68;
+}
+.co-cinematic[data-party="opponent"] .co-film-frame {
+  box-shadow: inset 0 1px #eda68ab3, inset 0 -1px #f2a08aad;
+}
+
+.co-caption {
+  position: absolute;
+  left: 50%;
+  top: 48%;
+  width: min(83%, 715px);
+  transform: translate(-50%, -50%) scale(calc(.988 + .028 * var(--co-beat)));
+  box-sizing: border-box;
+  padding: clamp(12px, calc(3.4 * var(--vh, 1vh)), 25px) clamp(15px, calc(4 * var(--vw, 1vw)), 40px);
+  text-align: left;
+  background: linear-gradient(100deg, #0a1026f2 0%, #111a30ea 59%, #19203eb8 87%, #20274512);
+  border-left: 3px solid var(--co-tone);
+  border-bottom: 1px solid #526f88;
+  border-bottom: 1px solid color-mix(in srgb, var(--co-tone) 61%, transparent);
+  box-shadow: 0 10px 28px #05091466;
+}
+.co-micro,
+.co-credit {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  font-size: clamp(9px, calc(1.6 * var(--vw, 1vw)), 14px);
+  font-weight: 750;
+  letter-spacing: .10em;
+}
+.co-cine-party {
+  padding: 2px 6px;
+  border: 1px solid currentColor;
+  border-radius: 4px;
+  color: var(--co-party);
+  line-height: 1.15;
+  white-space: nowrap;
+}
+.co-cine-ordinal { color: #c0d3ed; font-family: var(--mono, monospace); font-size: .83em; }
+.co-skill {
+  margin: .22em 0 .18em;
+  max-width: 100%;
+  color: #fff7e9;
+  font-size: clamp(23px, calc(6.2 * var(--vw, 1vw)), 60px);
+  font-weight: 900;
+  letter-spacing: .02em;
+  line-height: 1.13;
+  overflow-wrap: anywhere;
+}
+.co-credit { color: #d9e6ff; }
+.co-stamp { color: var(--co-tone); }
+.co-actor { overflow: hidden; text-overflow: ellipsis; max-width: 59%; white-space: nowrap; }
+.co-track {
+  position: absolute;
+  left: 0;
+  right: 18%;
+  bottom: -1px;
+  height: 2px;
+  background: #bbd1ed1f;
+}
+.co-track i {
+  display: block;
+  width: 100%;
+  height: 100%;
+  transform: scaleX(var(--co-beat));
+  transform-origin: 0 50%;
+  background: var(--co-tone);
+}
+.co-seal {
+  position: absolute;
+  right: clamp(10px, calc(6 * var(--vw, 1vw)), 76px);
+  top: clamp(10px, calc(12 * var(--vh, 1vh)), 78px);
+  width: clamp(38px, calc(10 * var(--vh, 1vh)), 83px);
+  aspect-ratio: 1;
+  display: grid;
+  place-items: center;
+  color: var(--co-tone);
+  background: #0d162f91;
+  border: 1px solid currentColor;
+  border-radius: 36%;
+  box-shadow: 0 0 0 4px #10203973;
+  font-size: clamp(17px, calc(5 * var(--vh, 1vh)), 42px);
+  font-weight: 900;
+  transform: rotate(10deg);
+}
+.co-cinematic[data-char="office"] .co-seal { border-radius: 8%; transform: rotate(-7deg); }
+.co-cinematic[data-char="girl"] .co-seal { border-radius: 44% 5% 44% 5%; transform: rotate(8deg); }
+.co-release .co-caption { opacity: .72; }
+.co-release .co-art { opacity: .74; }
+
+.co-readouts { position: absolute; inset: 0; }
+.co-cinematic:not([hidden]) ~ .co-readouts { opacity: .28; }
+.co-outcome {
+  --co-accent: #7ff5e6;
+  --co-bg: #0d3238ef;
+  --co-note-opacity: 1;
+  --co-note-rise: 1;
+  position: absolute;
+  top: calc(32 * var(--vh, 1vh));
+  left: max(12px, calc(2.2 * var(--vw, 1vw)));
+  display: grid;
+  grid-template-columns: 20px minmax(0, auto);
+  place-items: center stretch;
+  min-width: 85px;
+  max-width: min(32%, 240px);
+  min-height: 38px;
+  gap: 3px;
+  padding: 4px 8px;
+  color: #f1f7ff;
+  background: var(--co-bg);
+  border: 1px solid var(--co-accent);
+  border-radius: 7px;
+  box-shadow: 0 5px 13px #060c17aa;
+  opacity: var(--co-note-opacity);
+  transform: translateX(calc(-4px + 4px * var(--co-note-rise)));
+}
+.co-outcome[data-party="opponent"] { right: max(12px, calc(2.2 * var(--vw, 1vw))); left: auto; }
+.co-outcome[data-party="ally"] { top: calc(49 * var(--vh, 1vh)); }
+
+.co-outcome[data-kind="whiff"] {
+  --co-accent: #bdc9df;
+  --co-bg: #1b2236ef;
+  border-style: dashed;
+  border-radius: 18px;
+}
+.co-outcome[data-kind="damage"] {
+  --co-accent: #ff9a83;
+  --co-bg: #4e2027f2;
+  border-left-width: 5px;
+  border-radius: 3px 9px 9px 3px;
+}
+.co-outcome[data-kind="block"] { --co-accent: #a8d6ff; --co-bg: #17304cef; }
+.co-outcome[data-kind="counter"] { --co-accent: #ffe28e; --co-bg: #49352af2; }
+
+.co-glyph {
+  align-self: center;
+  justify-self: center;
+  color: var(--co-accent);
+  font: 900 16px / 1 var(--mono, monospace);
+}
+.co-outcome-text {
+  min-width: 0;
+  align-self: center;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 5px;
+  line-height: 1.2;
+}
+.co-outcome-text small { flex-basis: 100%; color: #ccdcea; font-size: 9px; }
+.co-outcome-text strong { color: var(--co-accent); font-size: 14px; font-weight: 900; white-space: nowrap; }
+.co-outcome-text em {
+  color: #f4f8ff;
+  font: normal 750 11px / 1.22 var(--font, sans-serif);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
+  white-space: nowrap;
+}
+.co-outcome-text em:empty { display: none; }
+
+.combat-overlay[data-reduced] .co-cinematic .co-art { transform: none; opacity: .68; }
+.combat-overlay[data-reduced] .co-caption { transform: translate(-50%, -50%); }
+.combat-overlay[data-reduced] .co-outcome { transform: none; }
+.combat-overlay[data-reduced] :is(.co-injury, .co-track) { display: none !important; }
+
+@media (prefers-reduced-motion: reduce) {
+  .combat-overlay .co-cinematic .co-art { transform: none; opacity: .68; }
+  .combat-overlay .co-caption { transform: translate(-50%, -50%); }
+  .combat-overlay .co-outcome { transform: none; }
+  .combat-overlay :is(.co-injury, .co-track) { display: none !important; }
+}

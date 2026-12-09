@@ -140,7 +140,7 @@ test('all 27 authored clips follow active timing and return without a pose jump'
       const timing = choreography.combatMotionTiming(base);
       base.actDur = timing.windup + timing.active + timing.recovery;
       const center = (time) => computePose({ ...base, actT: time });
-      const atContact = timing.windup + Math.min(.68, timing.active * .43);
+      const atContact = timing.windup + timing.firstHit;
       const reading = center(atContact);
       signatures.add(JSON.stringify([reading.x, reading.y, reading.z, reading.rotX, reading.rotY, reading.rotZ]));
       for (const pivot of [.71 * timing.windup, atContact, timing.windup + .86 * timing.active]) {
@@ -169,9 +169,121 @@ test('alternate abilities retain their family motion and use the equipped timing
   const alt = choreography.combatMotionTiming(variant);
   assert.equal(alt.slot, base.slot);
   assert.ok(alt.active < base.active && alt.recovery < base.recovery);
-  const frame = choreography.sampleCombatMotion({ ...variant, actT: alt.windup + .61, actDur: alt.windup + alt.active + alt.recovery });
+  const frame = choreography.sampleCombatMotion({ ...variant, actT: alt.windup + alt.firstHit, actDur: alt.windup + alt.active + alt.recovery });
   const pose = choreography.combatBiped(frame);
   assert.ok(pose.legR[0] < -.80 && pose.legL[1] > 1.10, 'variant must still be a low slide with one leg folded');
+});
+
+test('the nine equipped alternatives change the contact silhouette, not just frame speed', async () => {
+  const { chars, choreography } = await loadChoreography();
+  const { computePose } = await loadTs('../src/game/anim.ts', {}, { './choreography.js': choreography });
+  for (const c of chars.CHARS) {
+    for (const [i, s] of c.skills.entries()) {
+      const loadout = ['base', 'base', 'base'];
+      loadout[i] = 'alt';
+      const first = { charId: c.id, action: 'skill' + (i + 1), skill: s.id, loadout: undefined,
+        comboIndex: 1, actT: 0, actDur: 0, alive: true };
+      const sampled = [first, { ...first, loadout }].map(input => {
+        const timing = choreography.combatMotionTiming(input);
+        const motion = choreography.sampleCombatMotion({ ...input, actT: timing.windup + timing.firstHit });
+        assert.equal(motion.phase, 'contact', s.id);
+        return [computePose({ ...input, motion }),
+          c.id === 'duo' ? choreography.combatQuad(motion, false) : choreography.combatBiped(motion)];
+      });
+      assert.notDeepEqual(sampled[0][0], sampled[1][0], s.id);
+      assert.notDeepEqual(sampled[0][1], sampled[1][1], s.id);
+    }
+  }
+});
+
+test('server contact beats are exact, capped at scheduled hits and stay continuous', async () => {
+  const { choreography } = await loadChoreography();
+  const a = { action: 'ult', skill: 'girl_ult', charId: 'girl', comboIndex: 1, alive: true,
+    actDur: 31, actionTiming: { windup: 4, active: 22, recovery: 5, firstHit: 5, repeat: 6, hits: 2 } };
+  const pose = at => choreography.sampleCombatMotion({ ...a, actT: at });
+  for (const [tick, beat] of [[9, 0], [15, 1]]) {
+    const current = pose(tick);
+    assert.equal(current.phase, 'contact');
+    assert.equal(current.beat, beat);
+    assert.ok(Math.abs(choreography.combatBiped(pose(tick - .00001)).right[0]
+      - choreography.combatBiped(current).right[0]) < 0.0001);
+  }
+  assert.notDeepEqual(choreography.combatBiped(pose(9)), choreography.combatBiped(pose(15)));
+  assert.equal(pose(21).beat, 1, 'no third contact after the server hit cap');
+  assert.equal(pose(31).phase, 'recovery');
+});
+
+test('guard, brace, evade and flinch have separate readable silhouettes on all characters', async () => {
+  const { chars, choreography } = await loadChoreography();
+  const { computePose } = await loadTs('../src/game/anim.ts', {}, { './choreography.js': choreography });
+  for (const c of chars.CHARS) {
+    const signatures = ['guard', 'brace', 'dodge', 'hit', 'stun'].map(kind => {
+      const input = { action: kind === 'brace' ? 'guard' : kind, braced: kind === 'brace', charId: c.id,
+        comboIndex: 1, skill: '', actT: kind === 'hit' ? 1 : 6, actDur: 12, time: 0, alive: true };
+      const p = computePose(input);
+      return JSON.stringify([p.x, p.y, p.z, p.rotX, p.rotY, p.rotZ]);
+    });
+    assert.equal(new Set(signatures).size, signatures.length, c.id);
+  }
+});
+
+test('the office caster base stays upright as the clearly separate seat turns', async () => {
+  const { createOfficeChair, keepChairCastersUpright } = await loadTs('../src/game/model-standby.ts', {}, { three: THREE });
+  const chair = createOfficeChair(1.38, new THREE.Texture());
+  const body = new THREE.Group();
+  body.add(chair.base, chair.swivel);
+  body.position.set(.04, .04, -.12);
+  body.rotation.set(.14, 1.17, -.12);
+  keepChairCastersUpright(chair, body, true);
+  body.updateMatrixWorld(true);
+  const ident = new THREE.Quaternion();
+  assert.ok(chair.base.getWorldQuaternion(new THREE.Quaternion()).angleTo(ident) < .0001);
+  assert.ok(chair.swivel.getWorldQuaternion(new THREE.Quaternion()).angleTo(ident) > 1);
+  assert.ok(Math.abs(chair.base.getWorldPosition(new THREE.Vector3()).y) < .0001);
+  const lower = new THREE.Box3().setFromObject(chair.base);
+  const upper = new THREE.Box3().setFromObject(chair.swivel);
+  assert.ok(lower.min.y > -.008 && lower.min.y < .008);
+  assert.ok(upper.max.y > 1.05 && lower.max.y > .31 && lower.max.y < .40, 'distinct casters, column and a tall backrest');
+});
+
+test('duo wind-up and follow-through drive actual cat and dog bones without hiding either pet', async () => {
+  const { choreography } = await loadChoreography();
+  const { buildTripoRig, poseTripoRig } = await loadTs('../src/game/tripoRig.ts', {}, {
+    three: THREE, './choreography.js': choreography,
+  });
+  const { computePose } = await loadTs('../src/game/anim.ts', {}, { './choreography.js': choreography });
+  function actualRig(filename) {
+    const bytes = readFileSync(new URL('../public/assets/models/' + filename, import.meta.url));
+    const data = JSON.parse(bytes.subarray(20, 20 + bytes.readUInt32LE(12)));
+    const nodes = data.nodes.map(n => {
+      const b = new THREE.Bone();
+      b.name = n.name || '';
+      if (n.translation) b.position.fromArray(n.translation);
+      if (n.rotation) b.quaternion.fromArray(n.rotation);
+      if (n.scale) b.scale.fromArray(n.scale);
+      return b;
+    });
+    data.nodes.forEach((node, i) => { for (const child of node.children ?? []) nodes[i].add(nodes[child]); });
+    const wrapper = new THREE.Group();
+    for (const i of data.scenes[0].nodes) wrapper.add(nodes[i]);
+    return buildTripoRig(new THREE.Skeleton(data.skins[0].joints.map(i => nodes[i])), wrapper);
+  }
+  const cat = actualRig('rigged_white_cat.glb');
+  const dog = actualRig('rigged_yellow_dog.glb');
+  const a = { action: 'skill2', charId: 'duo', skill: 'duo_s2', comboIndex: 1, actT: 0, actDur: 0, time: 0, lead: 0, alive: true };
+  const timing = choreography.combatMotionTiming(a);
+  const prep = { ...a, actT: timing.windup * .64 };
+  const strike = { ...a, actT: timing.windup + timing.firstHit };
+  poseTripoRig(cat, prep);
+  poseTripoRig(dog, { ...prep, isSub: true });
+  const cq = cat.fl0.quaternion.clone(), dq = dog.fl0.quaternion.clone();
+  poseTripoRig(cat, strike);
+  poseTripoRig(dog, { ...strike, isSub: true });
+  assert.ok(cq.angleTo(cat.fl0.quaternion) > .38);
+  assert.ok(dq.angleTo(dog.fl0.quaternion) > .89);
+  const pose = computePose(strike);
+  assert.ok(pose.subVisible && pose.subScale > .90 && pose.subX <= -.47);
+  assert.ok(pose.subZ > computePose(prep).subZ, 'partner steps through for the projectile release');
 });
 
 test('the shipped Qinglan rig follows the gait clock and animates punch and slide-kick limbs', async () => {
@@ -207,14 +319,14 @@ test('the shipped Qinglan rig follows the gait clock and animates punch and slid
   const punch = { ...run, action: 'attack', skill: 'combo1' };
   const punchTiming = choreography.combatMotionTiming(punch);
   punch.actDur = punchTiming.windup + punchTiming.active + punchTiming.recovery;
-  poseTripoRig(rig, { ...punch, actT: punchTiming.windup * .71 });
+  poseTripoRig(rig, { ...punch, actT: punchTiming.windup * .55 });
   const arm = rig.armR.quaternion.clone();
-  poseTripoRig(rig, { ...punch, actT: punchTiming.windup + .66 });
+  poseTripoRig(rig, { ...punch, actT: punchTiming.windup + punchTiming.firstHit });
   assert.ok(angle(arm, rig.armR.quaternion) > 1.0);
   const kick = { ...run, action: 'skill1', skill: 'girl_s1' };
   const kickTiming = choreography.combatMotionTiming(kick);
   kick.actDur = kickTiming.windup + kickTiming.active + kickTiming.recovery;
-  poseTripoRig(rig, { ...kick, actT: kickTiming.windup + .66 });
+  poseTripoRig(rig, { ...kick, actT: kickTiming.windup + kickTiming.firstHit });
   const thigh = rig.thighR.quaternion.clone();
   poseTripoRig(rig, { ...kick, actT: kick.actDur });
   assert.ok(angle(thigh, rig.thighR.quaternion) > .98);

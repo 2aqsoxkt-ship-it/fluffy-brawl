@@ -1,5 +1,17 @@
 import * as THREE from 'three';
 import { radialTexture, glowSprite } from './assets.js';
+import type { CharId } from '../shared/types.js';
+
+export type CombatTraceKind = 'swing' | 'hit' | 'guard' | 'whiff' | 'damage' | 'ultimate';
+
+export interface CombatTrace {
+  charId: CharId;
+  kind: CombatTraceKind;
+  position: THREE.Vector3;
+  /** atan2(x, z), matching a fighter's +Z-facing model. */
+  face: number;
+  heavy?: boolean;
+}
 
 interface Item {
   obj: THREE.Object3D;
@@ -14,6 +26,103 @@ const shared = {
   ring: new THREE.RingGeometry(0.4, 0.62, 32, 1),
   sphere: new THREE.SphereGeometry(0.22, 8, 6),
 };
+
+type TracePoint = readonly [x: number, y: number, z: number];
+interface Ribbon { path: TracePoint[]; width: number; tapered?: boolean; dashed?: boolean }
+
+const traceGeometry = new Map<string, THREE.BufferGeometry>();
+const traceColours: Record<CharId, number> = { duo: 0xffdc80, office: 0xffa761, girl: 0x9af5ff };
+const TRACE_SPEC: Record<CombatTraceKind, { seconds: number; opacity: number; scale: number }> = {
+  swing: { seconds: .17, opacity: .42, scale: .84 },
+  hit: { seconds: .30, opacity: .91, scale: 1.02 },
+  guard: { seconds: .32, opacity: .83, scale: .95 },
+  whiff: { seconds: .23, opacity: .60, scale: .96 },
+  damage: { seconds: .30, opacity: .82, scale: .92 },
+  ultimate: { seconds: .50, opacity: .91, scale: 1.95 },
+};
+
+function arcPoints(x: number, z: number, r: number, from: number, to: number, count: number, lift = .08): TracePoint[] {
+  return Array.from({ length: count + 1 }, (_, i) => {
+    const k = i / count;
+    const a = from + (to - from) * k;
+    return [x + Math.cos(a) * r, .025 + Math.sin(k * Math.PI) * lift, z + Math.sin(a) * r];
+  });
+}
+
+function stroke(path: TracePoint[], width: number, tapered = false): Ribbon { return { path, width, tapered }; }
+
+function combatRibbons(charId: CharId, kind: CombatTraceKind): Ribbon[] {
+  const officeLead = () => stroke([[-1.02,.03,.16],[-.56,.12,.66],[-.20,.16,.59],[.17,.12,.99],[.72,.05,.77],[1.04,.02,.42]], .096);
+  let motif: Ribbon[];
+  if (charId === 'duo') {
+    // Offset loops and short claw ends: reads as two paws, rather than one generic swipe.
+    motif = [
+      stroke(arcPoints(-.43,.03,.62,.18,2.87,12,.09),.129,true),
+      stroke(arcPoints(.43,-.08,.62,.27,3.07,12,.12),.119,true),
+      stroke(arcPoints(-.48,.11,.46,.53,2.61,8,.18),.042,true),
+      stroke(arcPoints(.46,.01,.45,.41,2.68,8,.20),.040,true),
+    ];
+  } else if (charId === 'office') {
+    motif = [
+      officeLead(),
+      stroke([[-.82,.025,.06],[-.48,.08,.42],[-.11,.11,.34],[.25,.09,.77],[.68,.025,.58]], .047),
+      stroke([[-.79,.13,.44],[-.50,.15,.77],[-.22,.16,.71]], .063),
+    ];
+  } else {
+    motif = [
+      stroke(arcPoints(0,-.12,1.17,.06,3.04,21,.12),.186,true),
+      stroke(arcPoints(.09,-.14,.92,.22,2.58,15,.185),.068,true),
+      stroke(arcPoints(.04,-.05,.72,.26,2.02,10,.25),.028,true),
+    ];
+  }
+  if (kind === 'swing') return motif.slice(0, 2).map(r => ({ ...r, width: r.width * .41 }));
+  if (kind === 'whiff') return motif.slice(0, 3).map(r => ({ ...r, dashed: true, width: r.width * .73 }));
+  if (kind === 'guard') {
+    const shield: TracePoint[] = [
+      [-.52,.05,.37],[-.67,.18,.65],[-.34,.28,.88],[0,.34,.99],[.34,.28,.88],[.67,.18,.65],[.52,.05,.37],
+    ];
+    return [stroke(shield,.096), ...motif.slice(0, 2).map(r => ({ ...r, width: r.width * .57 }))];
+  }
+  if (kind === 'damage' || kind === 'hit') {
+    motif.push(
+      stroke([[-.13,.06,.33],[-.49,.20,.74]],.052,true),
+      stroke([[.16,.04,.40],[.45,.22,.91]],.059,true),
+    );
+  }
+  if (kind === 'ultimate') {
+    motif.push(stroke(arcPoints(0,-.05,1.26,.11,3.06,19,.16),.061,true));
+  }
+  return motif;
+}
+
+function geometryForTrace(charId: CharId, kind: CombatTraceKind) {
+  const key = charId + ':' + kind;
+  const existing = traceGeometry.get(key);
+  if (existing) return existing;
+  const positions: number[] = [];
+  for (const { path, width, tapered, dashed } of combatRibbons(charId, kind)) {
+    for (let i = 0; i + 1 < path.length; i += 1) {
+      if (dashed && i % 4 === 2) continue;
+      const a = path[i], b = path[i + 1];
+      const dx = b[0] - a[0], dz = b[2] - a[2];
+      const len = Math.hypot(dx, dz);
+      if (len < 1e-5) continue;
+      const nx = -dz / len, nz = dx / len;
+      const aw = width * (tapered ? .18 + .82 * Math.sin(Math.PI * i / (path.length - 1)) : 1) * .5;
+      const bw = width * (tapered ? .18 + .82 * Math.sin(Math.PI * (i + 1) / (path.length - 1)) : 1) * .5;
+      const l = [a[0] + nx * aw, a[1], a[2] + nz * aw];
+      const r = [a[0] - nx * aw, a[1], a[2] - nz * aw];
+      const lt = [b[0] + nx * bw, b[1], b[2] + nz * bw];
+      const rt = [b[0] - nx * bw, b[1], b[2] - nz * bw];
+      positions.push(...l, ...r, ...lt, ...r, ...rt, ...lt);
+    }
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.computeBoundingSphere();
+  traceGeometry.set(key, geo);
+  return geo;
+}
 
 export class Fx {
   group = new THREE.Group();
@@ -51,6 +160,29 @@ export class Fx {
   clear() {
     for (const it of this.items) this.kill(it);
     this.items.length = 0;
+  }
+
+  /** Keeps the supplied world height on ramps, ledges, jump hits and launches. */
+  combatTrace({ charId, kind, position, face, heavy = false }: CombatTrace): THREE.Group {
+    const look = TRACE_SPEC[kind];
+    const color = kind === 'swing' ? 0xd3e1e9 : kind === 'guard' ? 0xa6e3ff
+      : kind === 'whiff' ? 0xbcc8da : kind === 'damage' ? 0xff8e72 : traceColours[charId];
+    const mat = new THREE.MeshBasicMaterial({ color, transparent: true, opacity: look.opacity,
+      side: THREE.DoubleSide, depthWrite: false });
+    const mesh = new THREE.Mesh(geometryForTrace(charId, kind), mat);
+    mesh.renderOrder = 4;
+    const group = new THREE.Group();
+    group.name = `combat-trace/${charId}/${kind}`;
+    group.position.copy(position);
+    group.rotation.y = Number.isFinite(face) ? face : 0;
+    const baseScale = look.scale * (heavy ? 1.13 : 1);
+    group.scale.setScalar(baseScale);
+    group.add(mesh);
+    this.add(group, look.seconds + (heavy ? .04 : 0), (o, k) => {
+      o.scale.setScalar(baseScale * (1 + k * .19));
+      mat.opacity = look.opacity * (1 - Math.max(0, (k - .21) / .79));
+    }, () => mat.dispose());
+    return group;
   }
 
   groundWarning(

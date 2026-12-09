@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { combatBiped, combatQuad, sampleCombatMotion } from './choreography.js';
-import type { CombatMotion } from './choreography.js';
+import type { CombatMotion, CombatMotionInput } from './choreography.js';
 import type { ActionKind, CharId } from '../shared/types.js';
 import { poseHumanRig } from './humanRig.js';
 import type { HumanBones } from './humanRig.js';
@@ -184,6 +184,10 @@ export interface LimbAnimInput {
   comboIndex: number;
   skill: string;
   alive: boolean;
+  lead?: number;
+  braced?: boolean;
+  loadout?: CombatMotionInput['loadout'];
+  actionTiming?: CombatMotionInput['actionTiming'];
   isSub?: boolean;
   stridePhase?: number;
   strideSpeed?: number;

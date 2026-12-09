@@ -24,7 +24,7 @@ import {
   STAMINA_REGEN_DELAY_SEC,
   STAMINA_REARM,
 } from './constants.js';
-import { getChar } from './characters.js';
+import { COUNTER_REPLIES, counterReplyFor, getChar } from './characters.js';
 import { DEFAULT_MATCH_RULES, normalizeMatchRules } from './rules.js';
 import type { MatchRules } from './rules.js';
 import { normalizeSkillLoadout, resolveLoadout } from './loadouts.js';
@@ -39,18 +39,34 @@ import type { ActionPress } from './input-stream.js';
 import type {
   ActionKind,
   AttackStep,
+  CastOutcome,
   CharId,
+  CounterVariant,
   InputFrame,
   SimEvent,
   SkillDef,
   Snapshot,
   UltDef,
+  UltimateCinematic,
   Vec3,
 } from './types.js';
 
 const sec = (s: number) => Math.max(1, Math.round(s * TICK_RATE));
 
+export const ULTIMATE_CINEMATIC_FRAMES = 15;
+
+interface CastResolution {
+  readonly id: number;
+  readonly src: string;
+  readonly skill: string;
+  released: boolean;
+  lastPoint: Vec3;
+  blocked?: { dst: string; point: Vec3 };
+}
+
 interface ChargeBudget {
+  cast: CastResolution;
+  counter?: { variant: CounterVariant; serial: number };
   remaining: number;
   allowed: boolean;
   level: 1 | 2;
@@ -171,6 +187,7 @@ export interface SimPlayer {
   linkT: number;
   airFollow: { target: string; until: number } | null;
   counterT: number;
+  counterSerial: number;
   comboIndex: number;
   comboWindow: number;
   comboCount: number;
@@ -213,7 +230,11 @@ export interface BoostState {
 }
 
 export interface MatchState {
+  /** Monotonic transport clock. World time does not advance during a cut-in. */
   tick: number;
+  worldTick: number;
+  cinematic: UltimateCinematic | null;
+  pendingCasts: Map<number, CastResolution>;
   phase: 'countdown' | 'fight' | 'ended';
   timeLeftTicks: number;
   players: SimPlayer[];
@@ -279,6 +300,7 @@ function mkPlayer(setup: MatchSetupPlayer, idx: number, total: number, stage: St
     linkT: 0,
     airFollow: null,
     counterT: 0,
+    counterSerial: 0,
     comboIndex: 0,
     comboWindow: 0,
     comboCount: 0,
@@ -327,6 +349,9 @@ export function createMatch(setup: MatchSetupPlayer[], seed = Date.now(), stageI
   const players = setup.map((p, i) => mkPlayer(p, i, setup.length, stage, rules));
   return {
     tick: 0,
+    worldTick: 0,
+    cinematic: null,
+    pendingCasts: new Map(),
     phase: 'countdown',
     timeLeftTicks: sec(rules.durationSec),
     players,
@@ -353,7 +378,7 @@ export function setPlayerInput(m: MatchState, id: string, inp: InputFrame | null
   const p = m.players.find((x) => x.id === id);
   if (!p) return;
   if (!inp) p.input.reset();
-  else p.input.receive(inp, m.tick, m.phase === 'fight' && p.alive);
+  else p.input.receive(inp, m.worldTick, m.phase === 'fight' && p.alive);
 }
 
 export function getPlayer(m: MatchState, id: string) {
@@ -469,6 +494,9 @@ interface ActionData {
 }
 
 function startAction(m: MatchState, p: SimPlayer, kind: ActionKind, d: ActionData, comboIndex = 0) {
+  const cast: CastResolution = { id: m.nextId++, src: p.id, skill: d.skillId, released: false, lastPoint: { ...p.pos } };
+  m.pendingCasts.set(cast.id, cast);
+  const eligible = p.counterT > 0 && kind !== 'ult' && (d.delivery === undefined || d.delivery === 'melee');
   p.action = kind;
   p.actT = 0;
   p.actDur = d.windup + d.active + d.recovery;
@@ -500,7 +528,8 @@ function startAction(m: MatchState, p: SimPlayer, kind: ActionKind, d: ActionDat
     linked: !!d.linked,
     skill: d.skill,
     delivery: d.delivery ?? 'melee',
-    charge: { remaining: ULT_ACTION_GAIN_CAP, allowed: kind !== 'ult', connected: false,
+    charge: { cast, counter: eligible ? { variant: counterReplyFor(p.charId, p.lead), serial: p.counterSerial } : undefined,
+      remaining: ULT_ACTION_GAIN_CAP, allowed: kind !== 'ult', connected: false,
       level: kind === 'skill1' ? p.skillLevels[0] : kind === 'skill2' ? p.skillLevels[1]
         : kind === 'skill3' ? p.skillLevels[2] : kind === 'ult' ? p.skillLevels[3] : 1 },
   };
@@ -570,6 +599,44 @@ function lungeStep(p: SimPlayer) {
   }
 }
 
+function reportOutcome(m: MatchState, cast: CastResolution, result: CastOutcome, dst?: string, point = cast.lastPoint) {
+  if (!m.pendingCasts.delete(cast.id)) return;
+  ev(m, { t: 'outcome', src: cast.src, skill: cast.skill, castId: cast.id, result, dst,
+    x: point.x, y: point.y, z: point.z });
+}
+
+/** Ranged casts resolve at effect expiry, even when their caster recovered or was KO'd. */
+function flushCastOutcomes(m: MatchState) {
+  if (m.pendingCasts.size === 0) return;
+  const live = new Set<number>();
+  for (const p of m.players) if (p.act?.phase === 'windup' || p.act?.phase === 'active') live.add(p.act.charge.cast.id);
+  for (const p of m.projs) live.add(p.charge.cast.id);
+  for (const z of m.zones) live.add(z.charge.cast.id);
+  for (const cast of m.pendingCasts.values()) {
+    const unfinished = live.has(cast.id);
+    if (unfinished && m.phase !== 'ended') continue;
+    if (cast.blocked) reportOutcome(m, cast, 'blocked', cast.blocked.dst, cast.blocked.point);
+    else reportOutcome(m, cast, cast.released && !unfinished ? 'whiff' : 'interrupted');
+  }
+}
+
+function sidestepCounter(m: MatchState, p: SimPlayer, dirX: number, dirZ: number) {
+  const floor = groundHeight(m.stage, p.pos.x, p.pos.z);
+  const r = getChar(p.charId).radius;
+  if (p.pos.y - floor > 0.35) return;
+  for (const s of [1, -1]) {
+    const target = clampStageMove(m.stage, p.pos.x - dirZ * 0.94 * s, p.pos.z + dirX * 0.94 * s, r);
+    const y = groundHeight(m.stage, target.x, target.z);
+    if (dist(p.pos.x, p.pos.z, target.x, target.z) < 0.55 || Math.abs(y - floor) > 0.55 ||
+        stageShotBlocked(m.stage, chest(p), { ...target, y: y + getChar(p.charId).height * 0.62 }) ||
+        m.players.some(o => o !== p && o.alive && Math.abs(o.pos.y - y) < 0.8 &&
+          dist(o.pos.x, o.pos.z, target.x, target.z) < r + getChar(o.charId).radius)) continue;
+    p.pos = { ...target, y };
+    break;
+  }
+  p.invuln = Math.max(p.invuln, sec(0.13));
+}
+
 function applyHit(
   m: MatchState,
   src: SimPlayer,
@@ -590,6 +657,7 @@ function applyHit(
     if (dst.perfectT > 0 && dst.action === 'dodge') {
       dst.perfectT = 0;
       dst.counterT = sec(COUNTER_WINDOW_SEC);
+      dst.counterSerial += 1;
       ev(m, { t: 'perfect', src: dst.id });
       if (src.act) src.act.t = Math.max(0, src.act.t - 8);
     }
@@ -597,15 +665,11 @@ function applyHit(
   }
   if (dst.action === 'dodge') return;
 
-  // 完美闪避反击强化：伤害 +35% 且必带破防与重击
-  const isCounter = src.counterT > 0;
-  if (isCounter) {
-    src.counterT = 0;
-    dmg = Math.round(dmg * 1.35);
-    heavy = true;
-    breaker = true;
-    ev(m, { t: 'counter', src: src.id });
-  }
+  const counter = src.counterT > 0 && charge.counter?.serial === src.counterSerial
+    ? charge.counter.variant : undefined;
+  const reply = counter ? COUNTER_REPLIES[counter] : undefined;
+  const castId = charge.cast.id;
+  breaker ||= !!reply?.breaker;
 
   // 格挡判定：非破防技命中格挡时减伤 80% 并消耗护盾；破防技或护盾归零直接破盾眩晕
   if (dst.action === 'guard' && dst.shield > 0) {
@@ -622,24 +686,53 @@ function applyHit(
       dst.actDur = dst.stunT;
       dst.velX += dirX * 5.2;
       dst.velZ += dirZ * 5.2;
-      ev(m, { t: 'guardbreak', src: src.id, dst: dst.id, x: dst.pos.x, y: dst.pos.y + 0.9, z: dst.pos.z });
+      ev(m, { t: 'guardbreak', src: src.id, dst: dst.id, x: dst.pos.x, y: dst.pos.y + 0.9, z: dst.pos.z, castId, skill: skillId });
       dmg = Math.max(1, Math.round(dmg * 0.6));
     } else {
       const chip = Math.max(1, Math.round(dmg * 0.2));
       dst.hp = Math.max(1, dst.hp - chip);
       dst.velX += dirX * 2.2;
       dst.velZ += dirZ * 2.2;
-      ev(m, { t: 'block', src: src.id, dst: dst.id, x: dst.pos.x, y: dst.pos.y + 0.8, z: dst.pos.z });
+      const point = { x: dst.pos.x, y: dst.pos.y + 0.8, z: dst.pos.z };
+      charge.cast.blocked ??= { dst: dst.id, point };
+      ev(m, { t: 'block', src: src.id, dst: dst.id, ...point, castId, skill: skillId });
       return;
     }
   }
 
-  const marked = dst.marked?.by === src.id && dst.marked.until >= m.tick && /^combo[1-4]$/.test(skillId);
+  // A dodge arms a newly committed close-range reply. Misses and regular
+  // blocks do not spend the window; a confirmed reply changes the fight once.
+  if (counter && reply) {
+    src.counterT = 0;
+    dmg = Math.round(dmg * reply.damageMul);
+    kb *= reply.knockbackMul;
+    launch = Math.max(launch, reply.launch);
+    hitstun = Math.max(hitstun, sec(reply.hitstunSec));
+    heavy = true;
+    if (counter === 'duo-switch' || counter === 'duo-sling') {
+      const nextLead = counter === 'duo-switch' ? 1 : 0;
+      if (src.lead !== nextLead) {
+        src.lead = nextLead;
+        ev(m, { t: 'swap', src: src.id, lead: nextLead });
+      }
+      if (counter === 'duo-sling') {
+        [dirX, dirZ] = [dirX * 0.56 - dirZ * 0.83, dirZ * 0.56 + dirX * 0.83];
+      }
+    } else if (counter === 'office-reverse' && m.worldTick >= dst.slowImmunityUntil) {
+      dst.slowT = Math.max(dst.slowT, sec(0.85));
+      dst.slowMul = Math.max(dst.slowMul, 0.32);
+    } else if (counter === 'girl-step') {
+      sidestepCounter(m, src, dirX, dirZ);
+    }
+    ev(m, { t: 'counter', src: src.id, dst: dst.id, castId, variant: counter });
+  }
+
+  const marked = dst.marked?.by === src.id && dst.marked.until >= m.worldTick && /^combo[1-4]$/.test(skillId);
   if (marked) {
     dst.marked = null;
     hitstun = Math.max(hitstun, sec(0.38));
   }
-  const braced = dst.braceUntil > m.tick && !skillId.endsWith('_ult');
+  const braced = dst.braceUntil > m.worldTick && !skillId.endsWith('_ult');
   if (braced) dst.braceUntil = 0;
   const armor = braced || (!!dst.act?.armor && (!marked || dst.act.kind === 'ult'));
   const scale = Math.max(0.55, 1 - src.comboCount * 0.05);
@@ -654,15 +747,15 @@ function applyHit(
   if (charge.allowed) {
     const gain = Math.min(charge.remaining, Math.max(1, Math.round(real * ULT_DAMAGE_GAIN)));
     charge.remaining -= gain;
-    src.energy = Math.min(ULT_COST, src.energy + gain + (isCounter ? ULT_COUNTER_HIT_GAIN : 0));
+    src.energy = Math.min(ULT_COST, src.energy + gain + (counter ? ULT_COUNTER_HIT_GAIN : 0));
   }
-  if (skillId === 'girl_s3' && launch > 0) src.airFollow = { target: dst.id, until: m.tick + sec(0.75) };
-  if (charge.level === 2 && skillId.endsWith('_s2')) dst.marked = { by: src.id, until: m.tick + sec(3.25) };
-  if (charge.level === 2 && skillId.endsWith('_s3') && src.alive) src.braceUntil = m.tick + sec(3);
+  if (skillId === 'girl_s3' && launch > 0) src.airFollow = { target: dst.id, until: m.worldTick + sec(0.75) };
+  if (charge.level === 2 && skillId.endsWith('_s2')) dst.marked = { by: src.id, until: m.worldTick + sec(3.25) };
+  if (charge.level === 2 && skillId.endsWith('_s3') && src.alive) src.braceUntil = m.worldTick + sec(3);
   if (src.action === 'attack') {
     src.linkT = sec(LINK_WINDOW_SEC);
   }
-  dst.lastHitTick = m.tick;
+  dst.lastHitTick = m.worldTick;
   dst.lastHitBy = src.id;
   dst.hitDir = { x: dirX, z: dirZ };
 
@@ -700,6 +793,10 @@ function applyHit(
     kbx: dirX * impulse,
     kbz: dirZ * impulse,
     skill: skillId,
+    castId,
+  });
+  reportOutcome(m, charge.cast, 'hit', dst.id, {
+    x: dst.pos.x, y: dst.pos.y + getChar(dst.charId).height * 0.62, z: dst.pos.z,
   });
 
   if (dst.hp <= 0) knockOut(m, dst, src.id, false);
@@ -903,7 +1000,7 @@ function tryStartCharge(m: MatchState, p: SimPlayer) {
 }
 
 function airChaseTarget(m: MatchState, p: SimPlayer): SimPlayer | null {
-  if (!p.airFollow || m.tick > p.airFollow.until) return null;
+  if (!p.airFollow || m.worldTick > p.airFollow.until) return null;
   const o = m.players.find(o => o.id === p.airFollow?.target);
   if (!o?.alive || dist(p.pos.x, p.pos.z, o.pos.x, o.pos.z) > 3.9
       || o.pos.y - groundHeight(m.stage, o.pos.x, o.pos.z) < 0.45
@@ -1031,6 +1128,7 @@ function tryStartSkill(m: MatchState, p: SimPlayer, which: 0 | 1 | 2, press: Act
     t: 'cast',
     src: p.id,
     skill: s.id,
+    castId: p.act?.charge.cast.id,
     aimX: data.aim ? data.aim.x : p.pos.x + Math.sin(p.face) * 3,
     aimZ: data.aim ? data.aim.z : p.pos.z + Math.cos(p.face) * 3,
     warningSec: s.id === 'office_s3' && data.aim ? (data.windup + projectileTicks(s, dist(p.pos.x, p.pos.z, data.aim.x, data.aim.z))) * DT : undefined,
@@ -1072,7 +1170,7 @@ function tryStartUlt(m: MatchState, p: SimPlayer): boolean {
   if (p.skillLevels[3] === 2) {
     p.slowT = 0;
     p.slowMul = 0;
-    p.slowImmunityUntil = m.tick + sec(0.65);
+    p.slowImmunityUntil = m.worldTick + sec(0.65);
   }
   const target = nearestEnemy(m, p, 14);
   if (target) p.face = Math.atan2(target.pos.x - p.pos.x, target.pos.z - p.pos.z);
@@ -1082,11 +1180,32 @@ function tryStartUlt(m: MatchState, p: SimPlayer): boolean {
   p.comboWindow = 0;
   p.invuln = sec(0.55);
   p.falling = false;
-  ev(m, { t: 'ult', src: p.id });
+  m.cinematic = { ownerId: p.id, charId: p.charId, skill: ult.id,
+    framesLeft: ULTIMATE_CINEMATIC_FRAMES, totalFrames: ULTIMATE_CINEMATIC_FRAMES };
+  ev(m, { t: 'ult', src: p.id, castId: p.act?.charge.cast.id, skill: ult.id });
   return true;
 }
 
+/** Commit at the tick boundary before anyone moves, ages a clock or resolves a hit. */
+function beginUltimateCinematic(m: MatchState): boolean {
+  if (m.players.some(p => p.action === 'ult')) return false;
+  const inputTick = m.worldTick + 1; // Same expiry boundary as other actions.
+  for (let offset = 0; offset < m.players.length; offset++) {
+    const p = m.players[(m.worldTick + offset) % m.players.length];
+    if (!p.alive || p.hitstun > 0 || p.stunT > 0 || p.energy < ULT_COST || p.stamina + 1e-8 < p.kit.ult.staminaCost) continue;
+    if (p.dodgeCharges > 0 && canDodgeCancel(p) && p.input.ready('dodge', inputTick)) continue;
+    if (!canAct(p) && !(p.action === 'attack' && p.linkT > 0)) continue;
+    const press = p.input.take('ult', inputTick);
+    if (!press || !tryStartUlt(m, p)) continue;
+    p.actionSeq = press.seq;
+    return true;
+  }
+  return false;
+}
+
 function meleeCheck(m: MatchState, p: SimPlayer, a: ActiveAction) {
+  a.charge.cast.released = true;
+  a.charge.cast.lastPoint = { ...p.pos };
   for (const o of m.players) {
     if (o.id === p.id || !o.alive) continue;
     const d = dist(p.pos.x, p.pos.z, o.pos.x, o.pos.z);
@@ -1125,6 +1244,7 @@ function strikeProjectile(m: MatchState, pr: Proj, o: SimPlayer, launch: number)
 function spawnSkill(m: MatchState, p: SimPlayer, a: ActiveAction) {
   const s = a.skill;
   if (!s) return;
+  a.charge.cast.released = true;
   if (s.kind === 'projectile') {
     const tx = a.aim ? a.aim.x : p.pos.x + Math.sin(p.face) * 6;
     const tz = a.aim ? a.aim.z : p.pos.z + Math.cos(p.face) * 6;
@@ -1158,6 +1278,7 @@ function spawnSkill(m: MatchState, p: SimPlayer, a: ActiveAction) {
   } else if (s.kind === 'zone') {
     const tx = a.aim ? a.aim.x : p.pos.x + Math.sin(p.face) * 3.5;
     const tz = a.aim ? a.aim.z : p.pos.z + Math.cos(p.face) * 3.5;
+    a.charge.cast.lastPoint = { x: tx, y: groundHeight(m.stage, tx, tz) + 0.30, z: tz };
     m.zones.push({
       id: m.nextId++,
       kind: 'coffee',
@@ -1221,6 +1342,7 @@ function stepProjectiles(m: MatchState) {
     }
     if (direct || blocked || k >= 1) {
       pr.done = true;
+      pr.charge.cast.lastPoint = { x: pr.x, y: pr.y, z: pr.z };
       ev(m, { t: 'boom', x: pr.x, y: pr.y, z: pr.z, r: blocked ? 0.45 : pr.radius, kind: pr.kind });
     }
   }
@@ -1241,7 +1363,7 @@ function stepZones(m: MatchState) {
       if (o.id === z.owner || !o.alive) continue;
       if (!inZone(m, z, o)) continue;
       const d = dist(z.x, z.z, o.pos.x, o.pos.z);
-      if (m.tick >= o.slowImmunityUntil) {
+      if (m.worldTick >= o.slowImmunityUntil) {
         o.slowT = Math.max(o.slowT, sec(0.35));
         o.slowMul = z.slow;
       }
@@ -1560,7 +1682,16 @@ export function stepMatch(m: MatchState): Snapshot {
   }
 
   if (m.phase === 'ended') return buildSnapshot(m, eventsStart);
-
+  if (m.cinematic) {
+    const left = m.cinematic.framesLeft - 1;
+    m.cinematic = left > 0 ? { ...m.cinematic, framesLeft: left } : null;
+    if (m.cinematic) return buildSnapshot(m, eventsStart);
+  }
+  if (beginUltimateCinematic(m)) {
+    flushCastOutcomes(m);
+    return buildSnapshot(m, eventsStart);
+  }
+  m.worldTick += 1;
   m.timeLeftTicks = Math.max(0, m.timeLeftTicks - 1);
   stepUpgrades(m);
 
@@ -1625,13 +1756,13 @@ export function stepMatch(m: MatchState): Snapshot {
       continue;
     }
 
-    if (p.charId === 'duo' && canAct(p) && p.input.take('swap', m.tick)) {
+    if (p.charId === 'duo' && canAct(p) && p.input.take('swap', m.worldTick)) {
       p.lead = p.lead === 0 ? 1 : 0;
       ev(m, { t: 'swap', src: p.id, lead: p.lead });
     }
 
     // 闪避最高优先级：普攻或技能期间随时可以闪避取消（只要还有闪避格数）
-    const dodge = p.dodgeCharges > 0 && canDodgeCancel(p) ? p.input.take('dodge', m.tick) : undefined;
+    const dodge = p.dodgeCharges > 0 && canDodgeCancel(p) ? p.input.take('dodge', m.worldTick) : undefined;
     if (dodge) {
       p.actionSeq = dodge.seq;
       p.act = null;
@@ -1639,38 +1770,33 @@ export function stepMatch(m: MatchState): Snapshot {
       continue;
     }
 
-    if (p.action === 'skill3' && p.act?.phase === 'recover' && p.input.ready('attack', m.tick) && airChaseTarget(m, p)) {
-      const press = p.input.take('attack', m.tick)!;
+    if (p.action === 'skill3' && p.act?.phase === 'recover' && p.input.ready('attack', m.worldTick) && airChaseTarget(m, p)) {
+      const press = p.input.take('attack', m.worldTick)!;
       p.actionSeq = press.seq;
       tryStartAttack(m, p);
       continue;
     }
 
-    const linkSkill = p.action === 'attack' && p.linkT > 0 && (p.input.ready('s1', m.tick) || p.input.ready('s2', m.tick) || p.input.ready('s3', m.tick) || (p.energy >= ULT_COST && p.input.ready('ult', m.tick)));
-    const chainAttack = p.action === 'attack' && p.comboWindow > 0 && (p.input.ready('attack', m.tick) || p.input.ready('charge', m.tick));
+    const linkSkill = p.action === 'attack' && p.linkT > 0 && (p.input.ready('s1', m.worldTick) || p.input.ready('s2', m.worldTick) || p.input.ready('s3', m.worldTick));
+    const chainAttack = p.action === 'attack' && p.comboWindow > 0 && (p.input.ready('attack', m.worldTick) || p.input.ready('charge', m.worldTick));
     if (canAct(p) || chainAttack || linkSkill) {
-      const ult = p.energy >= ULT_COST ? p.input.take('ult', m.tick) : undefined;
-      if (ult && tryStartUlt(m, p)) {
-        p.actionSeq = ult.seq;
-        continue;
-      }
       const skills = ['s1', 's2', 's3'] as const;
-      const slot = ([0, 1, 2] as const).find(which => p.cd[which] <= 0 && p.input.ready(skills[which], m.tick));
+      const slot = ([0, 1, 2] as const).find(which => p.cd[which] <= 0 && p.input.ready(skills[which], m.worldTick));
       if (slot !== undefined) {
-        const press = p.input.take(skills[slot], m.tick)!;
+        const press = p.input.take(skills[slot], m.worldTick)!;
         if (tryStartSkill(m, p, slot, press)) {
           p.actionSeq = press.seq;
           continue;
         }
       }
-      const charge = p.input.take('charge', m.tick);
+      const charge = p.input.take('charge', m.worldTick);
       if (charge) {
         p.actionSeq = charge.seq;
         facePress(p, charge);
         tryStartCharge(m, p);
         continue;
       }
-      const attack = p.input.take('attack', m.tick);
+      const attack = p.input.take('attack', m.worldTick);
       if (attack) {
         p.actionSeq = attack.seq;
         facePress(p, attack);
@@ -1713,12 +1839,14 @@ export function stepMatch(m: MatchState): Snapshot {
     m.winner = sorted[0].id;
   }
 
+  flushCastOutcomes(m);
   return buildSnapshot(m, eventsStart);
 }
 
 function buildSnapshot(m: MatchState, eventsStart: number): Snapshot {
   return {
     tick: m.tick,
+    cinematic: m.cinematic ? { ...m.cinematic } : undefined,
     phase: m.phase,
     timeLeft: m.timeLeftTicks / TICK_RATE,
     countdown: Math.max(0, COUNTDOWN - Math.floor(m.tick / TICK_RATE)),
@@ -1742,6 +1870,14 @@ function buildSnapshot(m: MatchState, eventsStart: number): Snapshot {
         actT: p.actT,
         actDur: p.act ? p.act.windup + p.act.active + p.act.recovery : p.actDur,
         actionSeq: p.act || p.action === 'dodge' ? p.actionSeq : undefined,
+        actionCastId: p.act?.charge.cast.id,
+        actionTiming: p.act ? {
+          windup: p.act.windup, active: p.act.active, recovery: p.act.recovery,
+          firstHit: p.act.kind === 'ult' ? 6 : p.act.delivery === 'melee' && p.act.hits > 1 && p.act.interval > 0 ? p.act.interval : 1,
+          repeat: p.act.kind === 'ult' ? Math.max(1, p.act.interval)
+            : p.act.delivery === 'melee' && p.act.hits > 1 ? p.act.interval : 0,
+          hits: p.act.delivery === 'melee' ? p.act.hits : 1,
+        } : undefined,
         nextCombo: p.comboWindow > 0 && p.comboIndex > 0 ? Math.min(p.comboIndex + 1, ch.combo.length) : 1,
         airChaseReady: p.action === 'skill3' && p.act?.phase === 'recover' && !!airChaseTarget(m, p),
         stamina: Math.round(p.stamina * 10) / 10,
@@ -1752,7 +1888,7 @@ function buildSnapshot(m: MatchState, eventsStart: number): Snapshot {
         upgradeTokens: p.upgradeTokens,
         skillLevels: [...p.skillLevels],
         canDodgeCancel: canDodgeCancel(p),
-        braced: p.braceUntil > m.tick,
+        braced: p.braceUntil > m.worldTick,
         hitstun: p.hitstun,
         invuln: p.invuln,
         slow: p.slowT > 0 ? p.slowMul : 0,

@@ -4,7 +4,7 @@ import { clone as cloneSkinned } from 'three/addons/utils/SkeletonUtils.js';
 import { buildAutoRig } from './rig.js';
 import { humanBonesFromSkeleton } from './humanRig.js';
 import { buildTripoRig } from './tripoRig.js';
-import { createStandbyModel } from './model-standby.js';
+import { createOfficeChair, createStandbyModel } from './model-standby.js';
 import type { RigBones, RigKind } from './rig.js';
 
 export type ModelKey = 'cat' | 'dog' | 'office' | 'girl';
@@ -56,6 +56,15 @@ export interface ModelInfo {
   object: THREE.Object3D;
   height: number;
   radius: number;
+}
+
+function attachOfficeChair(group: THREE.Group, key: ModelKey) {
+  if (key !== 'office') return;
+  const chair = createOfficeChair(TARGET_HEIGHT.office, toonGradient());
+  group.add(chair.base, chair.swivel);
+  group.userData.officeChair = chair;
+  group.userData.materials.push(...chair.materials);
+  group.userData.ownedGeometries.push(...chair.geometries);
 }
 
 export class Assets {
@@ -152,6 +161,7 @@ export class Assets {
       group.userData.ownedGeometries = [mesh.geometry];
       group.userData.standby = true;
       group.add(mesh);
+      attachOfficeChair(group, key);
       return group;
     }
     // 蒙皮网格必须用 SkeletonUtils.clone，普通 clone 不会重绑骨架，骨骼会跟着原件走
@@ -216,6 +226,7 @@ export class Assets {
     group.userData.materials = mats;
     group.userData.rigs = rigs;
     group.userData.ownedGeometries = ownedGeometries;
+    attachOfficeChair(group, key);
     return group;
   }
 }

@@ -1,4 +1,17 @@
-import type { CharacterDef, SkillDef, CharId } from './types.js';
+import type { CharacterDef, SkillDef, CharId, CounterVariant } from './types.js';
+
+/** 接近中的反击：每种方式只作用于一次确认命中。 */
+export const COUNTER_REPLIES = {
+  'duo-switch':   { damageMul: 1.18, knockbackMul: 0.70, launch: 5.8, hitstunSec: 0.28, breaker: false },
+  'duo-sling':    { damageMul: 1.25, knockbackMul: 1.24, launch: 0, hitstunSec: 0.26, breaker: false },
+  'office-reverse': { damageMul: 1.20, knockbackMul: 1.20, launch: 0, hitstunSec: 0.38, breaker: true },
+  'girl-step':    { damageMul: 1.32, knockbackMul: 0.64, launch: 0, hitstunSec: 0.24, breaker: false },
+} as const;
+
+export function counterReplyFor(charId: CharId, lead: number): CounterVariant {
+  if (charId === 'duo') return lead === 0 ? 'duo-switch' : 'duo-sling';
+  return charId === 'office' ? 'office-reverse' : 'girl-step';
+}
 
 const skill = (s: Partial<SkillDef> & Pick<SkillDef, 'id' | 'name' | 'icon' | 'cd' | 'kind'>): SkillDef => ({
   windup: 0.1,

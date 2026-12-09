@@ -12,12 +12,17 @@ import { assets, disposeModelInstance, glowSprite } from './assets.js';
 import { getChar } from '../shared/characters.js';
 import { resolveLoadout } from '../shared/loadouts.js';
 import { dashSpeedMultiplier, moveSpeedFactor } from '../shared/sim.js';
-import type { InputFrame, MatchStartMsg, PlayerBrief, PlayerSnapshot, SimEvent, Snapshot } from '../shared/types.js';
+import type { CharId, InputFrame, MatchStartMsg, PlayerBrief, PlayerSnapshot, SimEvent, Snapshot } from '../shared/types.js';
 import type { SessionLike } from '../shared/protocol.js';
 import { clampStageMove, DEFAULT_STAGE, groundHeight, stageEdgeContact } from '../shared/stages.js';
 import type { StageDefinition } from '../shared/stages.js';
 import { continueActionTime, sameAction, sampleAction } from './motion.js';
+import { combatMotionTiming } from './choreography.js';
+import { CombatOverlay } from './combat-overlay.js';
+import { COUNTER_NAMES, StrikeRead } from './combat-presentation.js';
 import type { ActionTime } from './motion.js';
+
+type BattlePose = ViewSnap & Pick<PlayerSnapshot, 'actionTiming' | 'actionCastId' | 'braced'>;
 
 const INTERP_ONLINE = 0.07;
 const INTERP_LOCAL = 0.034;
@@ -48,6 +53,14 @@ export class Battle {
   private session: SessionLike;
   private cb: BattleCallbacks;
   private sfx: Sfx;
+  private combatOverlay: CombatOverlay;
+  private strikeRead = new StrikeRead();
+  private cutin: { key: string; charId: CharId; ownerId: string } | null = null;
+  private badgeRank = 0;
+  private badgeUntil = 0;
+  private poseHeld = false;
+  private poseClock = 0;
+  private poseKey: string | null = null;
   private roster: PlayerBrief[] = [];
   private buffer: { recv: number; snap: Snapshot }[] = [];
   private latest: Snapshot | null = null;
@@ -92,6 +105,8 @@ export class Battle {
     this.session = session;
     this.sfx = sfx;
     this.cb = cb;
+    this.combatOverlay = new CombatOverlay(fxHost.parentElement ?? fxHost);
+    this.combatOverlay.setReducedMotion(!this.cb.getCameraEffects());
     this.input = input;
     this.input.stage = stage;
     this.input.setFocusLostHandler(() => this.sendReleasedInput());
@@ -191,10 +206,13 @@ export class Battle {
   }
 
   onSnapshot(snap: Snapshot) {
+    if (this.latest && snap.tick <= this.latest.tick) return;
     const recv = performance.now() / 1000;
     this.buffer.push({ recv, snap });
     while (this.buffer.length > 12) this.buffer.shift();
     this.latest = snap;
+    this.syncCinematic(snap);
+    this.readStrikeBeats(snap);
     this.hud.update(snap, this.localId);
     this.input.update(snap, this.localId);
     this.consumeEvents(snap.events);
@@ -221,35 +239,110 @@ export class Battle {
     }
   }
 
+  private present(kind: 'hit' | 'whiff' | 'damage' | 'block' | 'counter', label: string, rank: number) {
+    if (rank < this.badgeRank && this.time < this.badgeUntil) return;
+    this.badgeRank = rank;
+    this.badgeUntil = this.time + (rank >= 3 ? 0.32 : 0.15);
+    this.combatOverlay.showOutcome({ kind, party: 'self', label });
+  }
+
+  private resolveAudioSkill(p: PlayerSnapshot, skill: string) {
+    const index = getChar(p.charId).skills.findIndex(entry => entry.id === skill);
+    return index >= 0 && p.loadout?.[index] === 'alt' ? skill + ':alt' : skill;
+  }
+
+  private syncCinematic(snap: Snapshot) {
+    const cinema = snap.cinematic;
+    if (cinema && cinema.framesLeft > 0) {
+      const actor = snap.players.find(p => p.id === cinema.ownerId);
+      const key = cinema.ownerId + ':' + cinema.skill;
+      if (this.cutin?.key !== key) {
+        if (this.cutin) this.sfx.endUltimate(this.cutin.key);
+        this.cutin = { key, charId: cinema.charId, ownerId: cinema.ownerId };
+        this.override = null;
+        this.localAction = null;
+        const me = this.getLocalPlayer();
+        if (me) this.pred = { x: me.x, z: me.z, face: me.face, init: true };
+        this.sfx.ultimate(cinema.charId, 'freeze', cinema.ownerId === this.localId, key);
+        if (this.cb.getCameraEffects()) this.camCtl.cinematic(cinema.ownerId, Math.min(.9, cinema.totalFrames * TICK + .15));
+      }
+      this.combatOverlay.showCinematic({
+        party: cinema.ownerId === this.localId ? 'self' : 'opponent',
+        charId: cinema.charId,
+        skill: resolveLoadout(cinema.charId, actor?.loadout).ult.name,
+        actor: getChar(cinema.charId).name,
+        progress: 1 - cinema.framesLeft / Math.max(1, cinema.totalFrames),
+      });
+      return;
+    }
+    const done = this.cutin;
+    if (!done) return;
+    this.cutin = null;
+    this.combatOverlay.hideCinematic(true);
+    const own = done.ownerId === this.localId;
+    this.sfx.ultimate(done.charId, 'release', own, done.key);
+    const actor = snap.players.find(player => player.id === done.ownerId);
+    if (actor) this.fx.combatTrace({
+      charId: done.charId, kind: 'ultimate', position: new THREE.Vector3(actor.x, actor.y + .42, actor.z), face: actor.face, heavy: true,
+    });
+    if (own) this.vibrate([24, 35, 35]);
+  }
+
+  private readStrikeBeats(snap: Snapshot) {
+    if (snap.phase !== 'fight' || this.cutin) return;
+    for (const p of snap.players) {
+      const timing = p.actionTiming ?? combatMotionTiming({
+        charId: p.charId, skill: p.skill, action: p.action,
+        comboIndex: this.comboPoseIndex(p), loadout: p.loadout, actT: p.actT, actDur: p.actDur, alive: p.alive,
+      });
+      const phase = this.strikeRead.sample({
+        id: p.id, skill: p.skill, action: p.action, seq: p.actionSeq, castId: p.actionCastId,
+        frame: p.actT, releaseAt: (timing?.windup ?? 0) + (timing?.firstHit ?? 0),
+      });
+      if (!phase) continue;
+      this.sfx.skill(p.charId, this.resolveAudioSkill(p, p.skill), phase, p.id === this.localId);
+      if (phase === 'release') {
+        const reach = p.action === 'attack' ? .55 : .8;
+        const pos = new THREE.Vector3(p.x + Math.sin(p.face) * reach, p.y + .55, p.z + Math.cos(p.face) * reach);
+        this.fx.combatTrace({ charId: p.charId, kind: 'swing', position: pos, face: p.face, heavy: p.skill === 'charge' });
+      }
+    }
+  }
+
   private consumeEvents(events: SimEvent[]) {
     const v3 = new THREE.Vector3();
     const ground = (x: number, z: number) => groundHeight(this.stage, x, z);
     for (const e of events) {
       switch (e.t) {
         case 'hit': {
-          const dst = this.views.get(e.dst);
-          const src = this.views.get(e.src);
-          const srcChar = this.latest?.players.find((p) => p.id === e.src);
-          const color = getChar(srcChar?.charId ?? 'girl').color;
-          dst?.hitFlash(1);
-          v3.set(e.x, e.y, e.z);
-          this.fx.hitSpark(v3, new THREE.Color(color).getHex(), e.heavy);
-          this.fx.slash(new THREE.Vector3(e.x, ground(e.x, e.z) + 0.2, e.z), Math.atan2(e.kbx, e.kbz), new THREE.Color(color).getHex(), e.heavy ? 1.9 : 1.4, 0.22);
-          this.hud.float(v3, String(e.dmg), e.heavy ? 'crit' : 'dmg');
-          this.sfx.hit(e.heavy);
+          const source = this.latest?.players.find(p => p.id === e.src);
+          const charId = source?.charId ?? 'girl';
           const localIsDst = e.dst === this.localId;
           const localIsSrc = e.src === this.localId;
+          this.views.get(e.dst)?.hitFlash(localIsDst ? .92 : .72);
+          v3.set(e.x, e.y, e.z);
+          this.fx.combatTrace({
+            charId, kind: localIsDst ? 'damage' : 'hit', position: v3,
+            face: Math.hypot(e.kbx, e.kbz) > .01 ? Math.atan2(e.kbx, e.kbz) : (source?.face ?? 0),
+            heavy: e.heavy,
+          });
+          this.hud.float(v3, (localIsDst ? '−' : '') + e.dmg, e.heavy && !localIsDst ? 'crit' : 'dmg');
+          this.sfx.impact(localIsDst ? 'take' : localIsSrc ? 'deal' : 'other', {
+            charId, skill: source ? this.resolveAudioSkill(source, e.skill) : e.skill,
+            heavy: e.heavy, combo: e.combo, local: localIsDst || localIsSrc,
+          });
           if (localIsDst) {
-            this.shake = Math.max(this.shake, e.heavy ? 0.6 : 0.32);
-            this.hitstop = Math.max(this.hitstop, 0.085);
-            this.hud.damageVignette();
-            this.vibrate(e.heavy ? 45 : 22);
-            this.hud.flash(0.35);
+            this.present('damage', '−' + e.dmg, 4);
+            this.shake = Math.max(this.shake, e.heavy ? 0.66 : 0.33);
+            this.hitstop = Math.max(this.hitstop, e.heavy ? .092 : .05);
+            if (this.cb.getCameraEffects()) this.hud.damageVignette();
+            this.vibrate(e.heavy ? [24, 18, 28] : 20);
           } else if (localIsSrc) {
-            this.shake = Math.max(this.shake, e.heavy ? 0.38 : 0.18);
-            this.hitstop = Math.max(this.hitstop, e.heavy ? 0.075 : 0.045);
-            this.vibrate(e.heavy ? 30 : 12);
-            this.fovKick = Math.max(this.fovKick, e.heavy ? 3.2 : 1.6);
+            this.present('hit', (e.heavy ? '重击 · ' : '') + e.dmg, 2);
+            this.shake = Math.max(this.shake, e.heavy ? .36 : .16);
+            this.hitstop = Math.max(this.hitstop, e.heavy ? .075 : .043);
+            this.vibrate(e.heavy ? 26 : 10);
+            this.fovKick = Math.max(this.fovKick, e.heavy ? 2.8 : 1.1);
             this.hud.combo(e.combo);
           }
           break;
@@ -278,14 +371,13 @@ export class Battle {
           const ch = getChar(st.charId);
           const color = ch.color;
           const sk = resolveLoadout(st.charId, st.loadout).skills.find((x) => x.id === e.skill);
-          this.sfx.cast();
-          v3.set(st.x, ground(st.x, st.z) + 0.1, st.z);
-          this.fx.ringShock(v3, 1.4, new THREE.Color(color).getHex(), 0.3);
+          v3.set(st.x, ground(st.x, st.z) + .25, st.z);
+          if (sk?.breaker) this.fx.glow(v3, new THREE.Color(color).getHex(), .9, .18);
           if (sk) {
             this.hud.float(new THREE.Vector3(st.x, st.y + ch.height + 0.55, st.z), `${sk.icon} ${sk.name}`, 'info');
           }
           if (st.charId === 'office' && e.skill === 'office_s2') {
-            this.fx.glow(new THREE.Vector3(e.aimX, ground(e.aimX, e.aimZ) + 0.4, e.aimZ), 0xffb066, 2.4, 0.3);
+            this.fx.glow(new THREE.Vector3(e.aimX, ground(e.aimX, e.aimZ) + 0.24, e.aimZ), 0xffb066, 1.4, 0.25);
           }
           if (e.skill === 'office_s3' && e.warningSec && e.warningRadius) {
             this.placeLobWarning(e.src, e.aimX, e.aimZ, e.warningRadius, performance.now() / 1000, e.warningSec);
@@ -296,21 +388,52 @@ export class Battle {
           break;
         }
         case 'block': {
+          const source = this.latest?.players.find(p => p.id === e.src);
+          const guard = this.latest?.players.find(p => p.id === e.dst);
+          const local = e.dst === this.localId || e.src === this.localId;
           v3.set(e.x, e.y, e.z);
-          this.fx.ringShock(v3, 1.1, 0x6cf5ff, 0.22);
+          this.fx.combatTrace({ charId: guard?.charId ?? 'girl', kind: 'guard', position: v3, face: guard?.face ?? 0 });
           this.hud.float(v3, '格挡', 'info');
-          this.sfx.ui();
-          if (e.dst === this.localId) this.vibrate(14);
+          this.sfx.impact('block', { charId: guard?.charId, skill: e.skill ?? source?.skill, local });
+          if (e.dst === this.localId) {
+            this.present('block', '格挡成功', 3);
+            this.vibrate(13);
+          } else if (e.src === this.localId) this.present('block', '对手挡住', 2);
           break;
         }
         case 'guardbreak': {
+          const source = this.latest?.players.find(p => p.id === e.src);
+          const local = e.dst === this.localId || e.src === this.localId;
           v3.set(e.x, e.y, e.z);
-          this.fx.auraBurst(v3, 0xffd166, 2.1);
-          this.hud.float(v3, '破防!', 'crit');
-          this.sfx.hit(true);
-          this.shake = Math.max(this.shake, 0.52);
-          this.hitstop = Math.max(this.hitstop, 0.09);
-          if (e.dst === this.localId || e.src === this.localId) this.vibrate(45);
+          this.fx.combatTrace({ charId: source?.charId ?? 'office', kind: 'guard', position: v3, face: source?.face ?? 0, heavy: true });
+          this.hud.float(v3, '破防', 'crit');
+          this.sfx.impact('guardbreak', { charId: source?.charId, skill: e.skill ?? source?.skill, local, heavy: true });
+          if (local) {
+            const self = e.dst === this.localId;
+            this.present(self ? 'damage' : 'hit', self ? '护盾被击破' : '击破护盾', 5);
+            this.shake = Math.max(this.shake, 0.46);
+            this.hitstop = Math.max(this.hitstop, 0.085);
+            this.vibrate([17, 22, 26]);
+          }
+          break;
+        }
+        case 'outcome': {
+          if (e.result !== 'whiff' && e.result !== 'interrupted') break;
+          const source = this.latest?.players.find(p => p.id === e.src);
+          const local = e.src === this.localId;
+          if (e.result === 'interrupted') {
+            if (local) this.present('damage', '出招被打断', 3);
+            break;
+          }
+          if (source) {
+            this.sfx.skill(source.charId, this.resolveAudioSkill(source, e.skill), 'whiff', local);
+            const angle = source.face;
+            const resultPosition = e.x === undefined || e.y === undefined || e.z === undefined
+              ? new THREE.Vector3(source.x + Math.sin(angle) * .85, source.y + .49, source.z + Math.cos(angle) * .85)
+              : new THREE.Vector3(e.x, e.y + .18, e.z);
+            this.fx.combatTrace({ charId: source.charId, kind: 'whiff', position: resultPosition, face: angle });
+          }
+          if (local) this.present('whiff', '挥空', 1);
           break;
         }
         case 'link': {
@@ -321,10 +444,15 @@ export class Battle {
           break;
         }
         case 'counter': {
-          const st = this.latest?.players.find((p) => p.id === e.src);
-          if (st) {
-            this.hud.float(new THREE.Vector3(st.x, st.y + 1.7, st.z), '完美反击!', 'crit');
-            if (e.src === this.localId) this.hud.flash(0.3);
+          const st = this.latest?.players.find(p => p.id === e.src);
+          if (!st) break;
+          const own = e.src === this.localId;
+          const label = e.variant ? COUNTER_NAMES[e.variant] : '反制成功';
+          this.hud.float(new THREE.Vector3(st.x, st.y + 1.65, st.z), label, 'crit');
+          this.sfx.impact('counter', { charId: st.charId, skill: st.skill, local: own || e.dst === this.localId, heavy: true });
+          if (own) {
+            this.present('counter', label, 3);
+            this.vibrate([10, 28, 20]);
           }
           break;
         }
@@ -347,26 +475,20 @@ export class Battle {
           break;
         }
         case 'ult': {
-          const st = this.latest?.players.find((p) => p.id === e.src);
+          // Older room snapshots have no cinematic clock; keep a brief sound/trace as fallback.
+          if (this.cutin) break;
+          const st = this.latest?.players.find(p => p.id === e.src);
           if (!st) break;
-          const ch = getChar(st.charId);
-          this.hud.cinematic(resolveLoadout(st.charId, st.loadout).ult.name, ch.color2, 1.6);
-          this.hud.flash(0.5);
-          this.sfx.ult();
-          this.camCtl.cinematic(e.src, 1.5);
-          v3.set(st.x, ground(st.x, st.z) + 0.4, st.z);
-          this.fx.auraBurst(v3, new THREE.Color(ch.color2).getHex(), 3);
-          this.vibrate([0, 40, 30, 80]);
+          this.sfx.ultimate(st.charId, 'release', st.id === this.localId);
+          this.fx.combatTrace({ charId: st.charId, kind: 'ultimate',
+            position: new THREE.Vector3(st.x, st.y + .42, st.z), face: st.face, heavy: true });
           break;
         }
         case 'perfect': {
-          this.slowmo = 0.65;
           if (e.src === this.localId) {
-            this.hud.banner('PERFECT DODGE', '子弹时间', 1.0);
-            this.hud.flash(0.35);
-            this.vibrate(20);
-          } else {
-            this.hud.float(new THREE.Vector3(0, 0, 0), 'PERFECT', 'crit');
+            this.slowmo = .16;
+            this.present('counter', '完美闪避 · 可反制', 3);
+            this.vibrate(15);
           }
           this.sfx.dodge();
           break;
@@ -385,10 +507,11 @@ export class Battle {
         case 'boom': {
           const color = e.kind === 'coffee' ? 0xc98a4b : 0xffd166;
           v3.set(e.x, e.y, e.z);
-          this.fx.hitSpark(v3, color, true);
-          this.fx.ringShock(new THREE.Vector3(e.x, ground(e.x, e.z) + 0.06, e.z), e.r, color, 0.45);
-          this.hud.flash(0.2);
-          this.sfx.hit(true);
+          this.fx.glow(v3, color, 1.4, .23);
+          this.fx.combatTrace({ charId: 'office', kind: 'swing',
+            position: new THREE.Vector3(e.x, ground(e.x, e.z) + .12, e.z), face: 0, heavy: true });
+          // 环境落地不是人物命中：伤害音与标记只由 hit 事件触发。
+          this.sfx.cast();
           break;
         }
         case 'swap': {
@@ -426,11 +549,12 @@ export class Battle {
   update(dtRaw: number, now: number) {
     this.time += dtRaw;
     const dt = Math.min(0.05, dtRaw);
-    this.hitstop = Math.max(0, this.hitstop - dt);
-    this.slowmo = Math.max(0, this.slowmo - dt);
-
-    const scale = this.hitstop > 0 ? 0 : this.slowmo > 0 ? 0.35 : 1;
-    const sdt = dt * scale;
+    const shot = this.cutin?.key ?? null;
+    const held = shot !== null || this.hitstop > 0;
+    const sdt = held ? 0 : this.slowmo > 0 ? dt * .65 : dt;
+    this.poseClock += sdt;
+    this.combatOverlay.setReducedMotion(!this.cb.getCameraEffects());
+    this.combatOverlay.update(dt);
 
     // 网络输入 30Hz
     this.inputAcc += dt;
@@ -440,7 +564,7 @@ export class Battle {
       // Dispatch button presses on the next display frame, even between held-input ticks.
       if (periodic || this.input.hasPendingPress) do {
         const frame = this.input.buildFrame(++this.seq);
-        this.predictAction(frame);
+        if (!this.cutin) this.predictAction(frame);
         this.session.sendInput(frame);
       } while (this.input.hasPendingPress);
     }
@@ -448,23 +572,31 @@ export class Battle {
     const snap = this.latest;
     if (!snap) return;
 
-    this.updatePrediction(dt);
-    this.updateViews(sdt, now);
-    this.updateProjectiles(sdt, now);
+    if (!this.cutin) this.updatePrediction(dt);
+    if (!held || !this.poseHeld || this.poseKey !== shot) {
+      // At impact draw the received contact pose once; do not resample newer frames while held.
+      this.updateViews(sdt, now, held);
+      this.updateProjectiles(sdt, this.poseClock);
+    }
+    this.poseHeld = held;
+    this.poseKey = shot;
     this.updateLobWarnings(snap, now);
-    this.updateZones(dt);
+    this.updateZones(sdt);
     this.arena.setBoosts(snap.boosts);
     this.arena.setUpgradePickups(snap.upgradePickups);
-    this.arena.update(sdt, now);
-    this.fx.update(sdt);
+    this.arena.update(sdt, this.poseClock);
+    // Sparks and confirmation text keep moving while bodies are visually held.
+    this.fx.update(dt);
+    this.hitstop = Math.max(0, this.hitstop - dt);
+    this.slowmo = Math.max(0, this.slowmo - dt);
 
     for (const [id, t] of this.fallViews) {
       const v = this.views.get(id);
       if (v) {
-        const k = t + dt;
+        const k = t + sdt;
         this.fallViews.set(id, k);
         v.root.position.y = groundHeight(this.stage, v.root.position.x, v.root.position.z) - k * k * 26;
-        v.root.rotation.x += dt * 4;
+        v.root.rotation.x += sdt * 4;
         if (k > 1.2) {
           v.root.visible = false;
           this.fallViews.delete(id);
@@ -625,7 +757,7 @@ export class Battle {
     }
   }
 
-  private updateViews(dt: number, now: number) {
+  private updateViews(dt: number, now: number, exact = false) {
     const snap = this.latest;
     if (!snap) return;
     const isLocalMode = this.localId === 'local';
@@ -633,8 +765,10 @@ export class Battle {
     for (const p of snap.players) {
       const v = this.views.get(p.id);
       if (!v) continue;
-      let base: ViewSnap;
-      if (p.id === this.localId && this.pred.init) {
+      let base: BattlePose;
+      if (exact) {
+        base = { ...p, comboIndex: this.comboPoseIndex(p) };
+      } else if (p.id === this.localId && this.pred.init) {
         const elapsedTicks = Math.min(1, Math.max(0, (now - (this.buffer.at(-1)?.recv ?? now)) * 30));
         const preview = this.override;
         const mv = this.input.moveVector();
@@ -654,13 +788,15 @@ export class Battle {
           z: this.pred.z,
           face: this.pred.face,
           comboIndex: preview?.comboIndex ?? this.comboPoseIndex(p),
+          actionTiming: preview ? undefined : p.actionTiming,
+          actionCastId: preview ? undefined : p.actionCastId,
         };
       } else {
         base = this.sampleAt(renderTime, p.id) ?? { ...p, comboIndex: this.comboPoseIndex(p) };
       }
       base.groundY = groundHeight(this.stage, base.x, base.z);
       if (base.alive) base.y = Math.max(base.y, base.groundY);
-      v.update(base, dt, now);
+      v.update(base, dt, this.poseClock);
       if (this.fallViews.has(p.id)) v.root.position.y = base.groundY - (this.fallViews.get(p.id)! ** 2) * 26;
     }
   }
@@ -671,7 +807,7 @@ export class Battle {
     return p.comboIndex || 1;
   }
 
-  private sampleAt(t: number, id: string): ViewSnap | null {
+  private sampleAt(t: number, id: string): BattlePose | null {
     const buf = this.buffer;
     if (buf.length === 0) return null;
     let i = -1;
@@ -692,6 +828,7 @@ export class Battle {
     const q = pb ?? pa;
     const face = pa.face + shortAngle(q.face - pa.face) * k;
     const use = sampleAction(pa, q, k);
+    const actionSource = sameAction(use, q) ? q : pa;
     return {
       x: pa.x + (q.x - pa.x) * k,
       y: pa.y + (q.y - pa.y) * k,
@@ -700,6 +837,9 @@ export class Battle {
       action: use.action,
       actT: use.actT,
       actionSeq: use.actionSeq,
+      actionTiming: actionSource.actionTiming,
+      actionCastId: actionSource.actionCastId,
+      braced: q.braced,
       comboIndex: this.comboPoseIndex(use),
       actDur: use.actDur,
       lead: use.lead,
@@ -839,6 +979,9 @@ export class Battle {
       clearTimeout(this.endTimer);
       this.endTimer = null;
     }
+    this.sfx.endUltimate();
+    this.strikeRead.clear();
+    this.combatOverlay.dispose();
     this.hud.destroy();
     for (const v of this.views.values()) v.dispose();
     this.views.clear();

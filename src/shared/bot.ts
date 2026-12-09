@@ -41,7 +41,8 @@ export class BotBrain {
       aimX: null,
       aimZ: null,
     };
-    if (!p || !p.alive || m.phase !== 'fight') return blank;
+    // Cut-ins freeze reaction timers as well as the world; no hidden bot decisions.
+    if (!p || !p.alive || m.phase !== 'fight' || m.cinematic) return blank;
 
     if (this.atkCd > 0) this.atkCd -= 1;
     if (this.skillCd > 0) this.skillCd -= 1;
