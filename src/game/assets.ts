@@ -186,7 +186,7 @@ export class Assets {
           try {
             const tripo = buildTripoRig(sm.skeleton, clone);
             const fallbackBone = sm.skeleton.bones[0];
-            rigs.push({ kind: RIG_KIND[key], root: tripo.root ?? fallbackBone, torso: fallbackBone, head: fallbackBone, tripo });
+            rigs.push({ kind: RIG_KIND[key], root: fallbackBone, torso: fallbackBone, head: fallbackBone, tripo });
           } catch (err) {
             try {
               const hum = humanBonesFromSkeleton(sm.skeleton);

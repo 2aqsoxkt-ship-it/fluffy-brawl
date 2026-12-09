@@ -3,25 +3,25 @@ import type { LimbAnimInput } from './rig.js';
 
 export interface TripoBipedBones {
   kind: 'biped';
-  all: THREE.Bone[];
-  root: THREE.Bone;
-  hip?: THREE.Bone;
-  spine1?: THREE.Bone;
-  spine2?: THREE.Bone;
-  neck?: THREE.Bone;
-  head?: THREE.Bone;
-  armL?: THREE.Bone;
-  foreArmL?: THREE.Bone;
-  handL?: THREE.Bone;
-  armR?: THREE.Bone;
-  foreArmR?: THREE.Bone;
-  handR?: THREE.Bone;
-  thighL?: THREE.Bone;
-  calfL?: THREE.Bone;
-  footL?: THREE.Bone;
-  thighR?: THREE.Bone;
-  calfR?: THREE.Bone;
-  footR?: THREE.Bone;
+  all: THREE.Object3D[];
+  root: THREE.Object3D;
+  hip?: THREE.Object3D;
+  spine1?: THREE.Object3D;
+  spine2?: THREE.Object3D;
+  neck?: THREE.Object3D;
+  head?: THREE.Object3D;
+  armL?: THREE.Object3D;
+  foreArmL?: THREE.Object3D;
+  handL?: THREE.Object3D;
+  armR?: THREE.Object3D;
+  foreArmR?: THREE.Object3D;
+  handR?: THREE.Object3D;
+  thighL?: THREE.Object3D;
+  calfL?: THREE.Object3D;
+  footL?: THREE.Object3D;
+  thighR?: THREE.Object3D;
+  calfR?: THREE.Object3D;
+  footR?: THREE.Object3D;
 }
 
 export interface TripoQuadBones {
@@ -50,7 +50,7 @@ const _q2 = new THREE.Quaternion();
 const _e = new THREE.Euler();
 const clamp01 = (v: number) => (v < 0 ? 0 : v > 1 ? 1 : v);
 
-function captureRest(all: THREE.Bone[], wrapper: THREE.Object3D) {
+function captureRest(all: THREE.Object3D[], wrapper: THREE.Object3D) {
   wrapper.updateMatrixWorld(true);
   for (const b of all) {
     b.userData.restQ = b.quaternion.clone();
@@ -61,7 +61,7 @@ function captureRest(all: THREE.Bone[], wrapper: THREE.Object3D) {
   }
 }
 
-function resetAll(all: THREE.Bone[]) {
+function resetAll(all: THREE.Object3D[]) {
   for (const b of all) {
     const rq = b.userData.restQ as THREE.Quaternion | undefined;
     if (rq) b.quaternion.copy(rq);
@@ -69,7 +69,7 @@ function resetAll(all: THREE.Bone[]) {
 }
 
 /** 按模型空间欧拉角（+Z 前、+Y 上、+X 左）驱动任意 rest 朝向的骨骼 */
-function applyModelRot(b: THREE.Bone | undefined, rx: number, ry: number, rz: number) {
+function applyModelRot(b: THREE.Object3D | undefined, rx: number, ry: number, rz: number) {
   if (!b) return;
   const P = b.userData.restWorldQ as THREE.Quaternion | undefined;
   const PP = b.userData.parentRestWorldQ as THREE.Quaternion | undefined;
@@ -80,10 +80,21 @@ function applyModelRot(b: THREE.Bone | undefined, rx: number, ry: number, rz: nu
 
 /** 从 Tripo 导出的骨架自动识别双足或四足骨骼并记录绑定姿态 */
 export function buildTripoRig(skeleton: THREE.Skeleton, wrapper: THREE.Object3D): TripoRig {
-  const byName = new Map<string, THREE.Bone>();
-  for (const b of skeleton.bones) byName.set(b.name, b);
+  // 遍历整个场景节点（而不只是 skeleton.bones），确保能拿到作为父节点的 L_Upperarm / L_Forearm / L_Thigh / L_Calf
+  const byName = new Map<string, THREE.Object3D>();
+  const allNodes: THREE.Object3D[] = [];
+  wrapper.traverse((o) => {
+    if (o.name && !byName.has(o.name)) byName.set(o.name, o);
+    if ((o as THREE.Bone).isBone || /^(Root|Hip|Pelvis|Waist|Spine|Neck|Head|L_|R_|tripo)/.test(o.name)) {
+      allNodes.push(o);
+    }
+  });
+  for (const b of skeleton.bones) {
+    if (!byName.has(b.name)) byName.set(b.name, b);
+    if (!allNodes.includes(b)) allNodes.push(b);
+  }
 
-  const pick = (...names: string[]): THREE.Bone | undefined => {
+  const pick = (...names: string[]): THREE.Object3D | undefined => {
     for (const n of names) {
       const hit = byName.get(n);
       if (hit) return hit;
@@ -91,44 +102,45 @@ export function buildTripoRig(skeleton: THREE.Skeleton, wrapper: THREE.Object3D)
     return undefined;
   };
 
-  captureRest(skeleton.bones, wrapper);
+  captureRest(allNodes, wrapper);
   const isQuad = skeleton.bones.some((b) => b.name.includes('Limb_'));
 
   if (isQuad) {
+    const pickBone = (...names: string[]) => pick(...names) as THREE.Bone | undefined;
     return {
       kind: 'quad',
       all: skeleton.bones,
-      root: pick('tripoRoot', 'tripo::Root', 'Root') ?? skeleton.bones[0],
-      spine0: pick('tripoSpine_0', 'tripo::Spine_0'),
-      spine1: pick('tripoSpine_1', 'tripo::Spine_1'),
-      head0: pick('tripoHead_0', 'tripo::Head_0'),
-      head1: pick('tripoHead_1', 'tripo::Head_1'),
-      head2: pick('tripoHead_2', 'tripo::Head_2'),
-      fl0: pick('tripo0_Left_Limb_0', 'tripo::0_Left_Limb_0', 'tripo0_Left_Limb_1'),
-      fl1: pick('tripo0_Left_Limb_1', 'tripo::0_Left_Limb_1', 'tripo0_Left_Limb_2'),
-      fr0: pick('tripo0_Right_Limb_0', 'tripo::0_Right_Limb_0', 'tripo0_Right_Limb_1', 'tripo::0_Right_Limb_1'),
-      fr1: pick('tripo0_Right_Limb_1', 'tripo::0_Right_Limb_1', 'tripo0_Right_Limb_2', 'tripo::0_Right_Limb_2'),
-      bl0: pick('tripo1_Left_Limb_0', 'tripo::1_Left_Limb_0'),
-      bl1: pick('tripo1_Left_Limb_1', 'tripo::1_Left_Limb_1'),
-      br0: pick('tripo1_Right_Limb_0', 'tripo::1_Right_Limb_0'),
-      br1: pick('tripo1_Right_Limb_1', 'tripo::1_Right_Limb_1'),
+      root: pickBone('tripoRoot', 'tripo::Root', 'Root') ?? skeleton.bones[0],
+      spine0: pickBone('tripoSpine_0', 'tripo::Spine_0'),
+      spine1: pickBone('tripoSpine_1', 'tripo::Spine_1'),
+      head0: pickBone('tripoHead_0', 'tripo::Head_0'),
+      head1: pickBone('tripoHead_1', 'tripo::Head_1'),
+      head2: pickBone('tripoHead_2', 'tripo::Head_2'),
+      fl0: pickBone('tripo0_Left_Limb_0', 'tripo::0_Left_Limb_0', 'tripo0_Left_Limb_1'),
+      fl1: pickBone('tripo0_Left_Limb_1', 'tripo::0_Left_Limb_1', 'tripo0_Left_Limb_2'),
+      fr0: pickBone('tripo0_Right_Limb_0', 'tripo::0_Right_Limb_0', 'tripo0_Right_Limb_1', 'tripo::0_Right_Limb_1'),
+      fr1: pickBone('tripo0_Right_Limb_1', 'tripo::0_Right_Limb_1', 'tripo0_Right_Limb_2', 'tripo::0_Right_Limb_2'),
+      bl0: pickBone('tripo1_Left_Limb_0', 'tripo::1_Left_Limb_0'),
+      bl1: pickBone('tripo1_Left_Limb_1', 'tripo::1_Left_Limb_1'),
+      br0: pickBone('tripo1_Right_Limb_0', 'tripo::1_Right_Limb_0'),
+      br1: pickBone('tripo1_Right_Limb_1', 'tripo::1_Right_Limb_1'),
     };
   }
 
   return {
     kind: 'biped',
-    all: skeleton.bones,
+    all: allNodes,
     root: pick('Root', 'Hip') ?? skeleton.bones[0],
     hip: pick('Hip', 'Pelvis'),
     spine1: pick('Spine01', 'Waist'),
     spine2: pick('Spine02'),
     neck: pick('NeckTwist01', 'NeckTwist02'),
     head: pick('Head'),
-    armL: pick('L_Upperarm', 'L_UpperarmTwist01', 'L_Clavicle'),
-    foreArmL: pick('L_Forearm', 'L_ForearmTwist01'),
+    armL: pick('L_Upperarm', 'L_Clavicle'),
+    foreArmL: pick('L_Forearm'),
     handL: pick('L_Hand'),
-    armR: pick('R_Upperarm', 'R_UpperarmTwist01', 'R_Clavicle'),
-    foreArmR: pick('R_Forearm', 'R_ForearmTwist01'),
+    armR: pick('R_Upperarm', 'R_Clavicle'),
+    foreArmR: pick('R_Forearm'),
     handR: pick('R_Hand'),
     thighL: pick('L_Thigh', 'L_ThighTwist01'),
     calfL: pick('L_Calf', 'L_CalfTwist01'),
@@ -241,65 +253,63 @@ export function poseTripoRig(rig: TripoRig, a: LimbAnimInput) {
     case 'idle':
     case 'respawn': {
       const s = Math.sin(t * 3.2);
-      applyModelRot(rig.spine1, 0.06 + s * 0.03, 0, 0);
+      applyModelRot(rig.spine1, 0.05 + s * 0.03, 0, 0);
       applyModelRot(rig.head, -0.04 + s * 0.04, Math.sin(t * 1.6) * 0.14, 0);
-      // 格斗微抬手护架（收拢自然双臂）
-      applyModelRot(rig.armL, -0.35 + s * 0.06, 0, -0.85);
-      applyModelRot(rig.foreArmL, -0.55, 0, 0);
-      applyModelRot(rig.armR, -0.28 - s * 0.06, 0, 0.85);
-      applyModelRot(rig.foreArmR, -0.48, 0, 0);
-      applyModelRot(rig.thighL, 0.08, 0, 0);
-      applyModelRot(rig.thighR, -0.08, 0, 0);
+      // 模型默认已是自然 A-Pose，只需轻微收拢并屈肘做格斗架势，避免穿插躯干
+      applyModelRot(rig.armL, -0.28 + s * 0.06, 0, -0.24);
+      applyModelRot(rig.foreArmL, -0.45, 0, 0);
+      applyModelRot(rig.armR, -0.22 - s * 0.06, 0, 0.24);
+      applyModelRot(rig.foreArmR, -0.38, 0, 0);
+      applyModelRot(rig.thighL, 0.06, 0, 0);
+      applyModelRot(rig.thighR, -0.06, 0, 0);
       break;
     }
     case 'run':
     case 'dash': {
       const freq = a.action === 'dash' ? 15 : 11.5;
-      const amp = a.action === 'dash' ? 0.82 : 0.62;
+      const amp = a.action === 'dash' ? 0.78 : 0.58;
       const s = Math.sin(t * freq);
-      applyModelRot(rig.spine1, a.action === 'dash' ? 0.24 : 0.14, -s * 0.14, 0);
-      applyModelRot(rig.head, -0.14, 0, 0);
+      applyModelRot(rig.spine1, a.action === 'dash' ? 0.22 : 0.12, -s * 0.14, 0);
+      applyModelRot(rig.head, -0.12, 0, 0);
       applyModelRot(rig.thighL, s * amp, 0, 0);
-      applyModelRot(rig.calfL, Math.max(0, -s) * 0.72, 0, 0);
+      applyModelRot(rig.calfL, Math.max(0, -s) * 0.68, 0, 0);
       applyModelRot(rig.thighR, -s * amp, 0, 0);
-      applyModelRot(rig.calfR, Math.max(0, s) * 0.72, 0, 0);
-      applyModelRot(rig.armL, -s * amp * 0.9, 0, -0.95);
-      applyModelRot(rig.foreArmL, -0.65, 0, 0);
-      applyModelRot(rig.armR, s * amp * 0.9, 0, 0.95);
-      applyModelRot(rig.foreArmR, -0.65, 0, 0);
+      applyModelRot(rig.calfR, Math.max(0, s) * 0.68, 0, 0);
+      applyModelRot(rig.armL, -s * amp * 0.85, 0, -0.28);
+      applyModelRot(rig.foreArmL, -0.55, 0, 0);
+      applyModelRot(rig.armR, s * amp * 0.85, 0, 0.28);
+      applyModelRot(rig.foreArmR, -0.55, 0, 0);
       break;
     }
     case 'attack': {
       const combo = ((Math.max(1, a.comboIndex || 1) - 1) % 4) + 1;
       const hit = Math.sin(prog * Math.PI);
       if (combo === 1) {
-        applyModelRot(rig.spine1, 0.12 * hit, 0.42 * hit, 0);
-        applyModelRot(rig.armR, -1.35 * hit, 0, 0.45);
-        applyModelRot(rig.foreArmR, -0.25, 0, 0);
-        applyModelRot(rig.armL, 0.45 * hit, 0, -0.95);
-        applyModelRot(rig.thighL, -0.28 * hit, 0, 0);
-        applyModelRot(rig.thighR, 0.34 * hit, 0, 0);
+        applyModelRot(rig.spine1, 0.12 * hit, 0.38 * hit, 0);
+        applyModelRot(rig.armR, -1.25 * hit, 0, 0.18);
+        applyModelRot(rig.foreArmR, -0.2, 0, 0);
+        applyModelRot(rig.armL, 0.38 * hit, 0, -0.28);
+        applyModelRot(rig.thighL, -0.26 * hit, 0, 0);
+        applyModelRot(rig.thighR, 0.32 * hit, 0, 0);
       } else if (combo === 2) {
-        applyModelRot(rig.spine1, 0.14 * hit, -0.45 * hit, 0);
-        applyModelRot(rig.armL, -1.35 * hit, 0, -0.45);
-        applyModelRot(rig.foreArmL, -0.25, 0, 0);
-        applyModelRot(rig.armR, 0.4 * hit, 0, 0.95);
-        applyModelRot(rig.thighR, -0.3 * hit, 0, 0);
-        applyModelRot(rig.thighL, 0.3 * hit, 0, 0);
+        applyModelRot(rig.spine1, 0.14 * hit, -0.4 * hit, 0);
+        applyModelRot(rig.armL, -1.25 * hit, 0, -0.18);
+        applyModelRot(rig.foreArmL, -0.2, 0, 0);
+        applyModelRot(rig.armR, 0.35 * hit, 0, 0.28);
+        applyModelRot(rig.thighR, -0.28 * hit, 0, 0);
+        applyModelRot(rig.thighL, 0.28 * hit, 0, 0);
       } else if (combo === 3) {
-        // 回旋高踢腿
-        applyModelRot(rig.spine1, -0.15 * hit, 0.35 * hit, 0);
-        applyModelRot(rig.thighR, -1.18 * hit, 0, 0.25 * hit);
+        applyModelRot(rig.spine1, -0.14 * hit, 0.32 * hit, 0);
+        applyModelRot(rig.thighR, -1.12 * hit, 0, 0.2 * hit);
         applyModelRot(rig.calfR, 0.15 * hit, 0, 0);
-        applyModelRot(rig.armL, -0.2, 0, -0.35);
-        applyModelRot(rig.armR, -0.2, 0, 0.35);
+        applyModelRot(rig.armL, -0.18, 0, -0.12);
+        applyModelRot(rig.armR, -0.18, 0, 0.12);
       } else {
-        // 重击双拳下砸
-        applyModelRot(rig.spine1, 0.3 * hit, 0, 0);
-        applyModelRot(rig.armL, -1.55 * hit, 0, -0.5);
-        applyModelRot(rig.armR, -1.55 * hit, 0, 0.5);
-        applyModelRot(rig.thighL, 0.35 * hit, 0, 0);
-        applyModelRot(rig.thighR, -0.45 * hit, 0, 0);
+        applyModelRot(rig.spine1, 0.28 * hit, 0, 0);
+        applyModelRot(rig.armL, -1.45 * hit, 0, -0.15);
+        applyModelRot(rig.armR, -1.45 * hit, 0, 0.15);
+        applyModelRot(rig.thighL, 0.32 * hit, 0, 0);
+        applyModelRot(rig.thighR, -0.4 * hit, 0, 0);
       }
       break;
     }
