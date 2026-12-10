@@ -335,8 +335,8 @@
 /* 瞄准 */
 .aim-reticle {
   position: absolute;
-  left: 50%;
-  top: 50%;
+  left: 0;
+  top: 0;
   width: 74px;
   height: 74px;
   transform: translate(-50%, -50%);

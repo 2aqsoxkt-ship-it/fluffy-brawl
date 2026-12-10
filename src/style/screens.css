@@ -947,6 +947,18 @@
 }
 .res-actions .pill { min-height: 44px; min-width: 92px; }
 .res-actions .pill.primary { min-width: 118px; }
+.res-actions [data-a="reconfigure"] { border-color: #537f9e; color: #c5efff; }
+.res-actions .pill:focus-visible { outline: 2px solid var(--cyan); outline-offset: 2px; }
+
+@media (max-width: 520px) {
+  .res-actions { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 6px; }
+  .res-actions .pill, .res-actions .pill.primary {
+    min-width: 0;
+    padding-inline: 5px;
+    white-space: normal;
+    line-height: 1.2;
+  }
+}
 
 /* 紧凑横屏和旋转布局都用逻辑高度，尽量让加入/返回入口始终留在屏内。 */
 @media (max-height: 430px), (max-width: 430px) {

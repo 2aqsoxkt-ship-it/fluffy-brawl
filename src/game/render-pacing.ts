@@ -28,3 +28,60 @@ export class RenderPacer {
     return true; // no catch-up draws after losing a frame or switching tabs
   }
 }
+
+const DISPLAY_RATES = [90, 100, 120, 144, 165, 180, 200, 240] as const;
+const LOCK_WINDOW = 36;
+
+/** Only an observed, steady high callback rate earns a fixed division of that clock.
+ * Never request more than 60 draws per second. Input still follows every callback.
+ */
+export class BattleRenderPacer {
+  private readonly fallback = new RenderPacer();
+  private intervals: number[] = [];
+  private last = -Infinity;
+  private candidate = 0;
+  private pending = 0;
+  private stableRate = 0;
+  private phase = 0;
+
+  get targetHz(): number {
+    return this.stableRate ? this.stableRate / Math.ceil(this.stableRate / 60) : 60;
+  }
+
+  reset() {
+    this.last = -Infinity;
+    this.intervals.length = 0;
+    this.candidate = this.pending = this.stableRate = this.phase = 0;
+    this.fallback.reset();
+  }
+
+  take(now: number): boolean {
+    const delta = now - this.last;
+    if (delta > 120) this.reset();
+    this.last = now;
+    if (delta >= 3 && delta <= 120) this.intervals.push(delta);
+    if (this.intervals.length >= LOCK_WINDOW) {
+      const samples = this.intervals.sort((a, b) => a - b);
+      const median = samples[LOCK_WINDOW / 2];
+      const rate = DISPLAY_RATES.find(r => Math.abs(median - 1000 / r) <= (1000 / r) * .045);
+      const period = rate ? 1000 / rate : 0;
+      const good = !!period && samples.filter(d => Math.abs(d - period) <= period * .12).length >= LOCK_WINDOW * .83;
+      const next = good ? rate! : 0;
+      this.intervals.length = 0;
+      if (next !== this.candidate) { this.candidate = next; this.pending = 0; }
+      if (++this.pending >= 2 && this.stableRate !== next) {
+        this.stableRate = next;
+        this.phase = 0;
+        this.fallback.reset();
+        return this.stableRate ? true : this.fallback.take(now, 60);
+      }
+    }
+    if (!this.stableRate) return this.fallback.take(now, 60);
+    const stride = Math.ceil(this.stableRate / 60);
+    // Account for a missed callback without scheduling several back-to-back draws.
+    this.phase += Math.max(1, Math.round(delta / (1000 / this.stableRate)));
+    if (this.phase < stride) return false;
+    this.phase %= stride;
+    return true;
+  }
+}

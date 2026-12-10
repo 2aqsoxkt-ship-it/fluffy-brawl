@@ -19,7 +19,7 @@ import { PracticeHub } from './ui/practice-hub.js';
 import type { PracticeChallenge } from './shared/practice-challenges.js';
 import { defaultGamePreferences, isSoftwareWebGL, readGamePreferences, RenderBudget, saveGamePreferences } from './game/preferences.js';
 import type { GamePreferences } from './game/preferences.js';
-import { RenderPacer } from './game/render-pacing.js';
+import { BattleRenderPacer, RenderPacer } from './game/render-pacing.js';
 import { LocalSession, NetSession } from './net/session.js';
 import type { PracticeBotMode } from './net/session.js';
 import { codeInInvite, inviteScope, roomInviteUrl, syncRoomShareUrl } from './net/invite.js';
@@ -86,7 +86,7 @@ class App {
   private room: RoomStateMsg | null = null;
   private last = performance.now();
   private renderBudget = new RenderBudget();
-  private readonly battleDraw = new RenderPacer();
+  private readonly battleDraw = new BattleRenderPacer();
   private readonly shadowDraw = new RenderPacer();
   private textureDetail = new TextureDetail();
   private softwareWebGL = false;
@@ -266,10 +266,7 @@ class App {
         $('#controls-root').style.display = 'none';
         this.screens.showResult(
           { winner, players, selfId, context: this.resultContext() },
-          {
-            onRematch: () => this.rematch(),
-            onLobby: () => this.backToLobby(),
-          },
+          this.resultActions(),
         );
       }, 1600);
     });
@@ -693,11 +690,30 @@ class App {
     }));
     this.screens.showResult(
       { winner, players, selfId, context: this.resultContext() },
-      {
-        onRematch: () => this.rematch(),
-        onLobby: () => this.backToLobby(),
-      },
+      this.resultActions(),
     );
+  }
+
+  private resultActions() {
+    const chooseAgain = this.mode === 'solo' || this.mode === 'quick' || this.mode === 'brawl';
+    return {
+      onRematch: () => this.rematch(),
+      onLobby: () => this.backToLobby(),
+      onReconfigure: chooseAgain ? () => this.reconfigureAfterResult() : undefined,
+    };
+  }
+
+  private reconfigureAfterResult() {
+    const mode = this.mode;
+    if (!this.resultShown || (mode !== 'solo' && mode !== 'quick' && mode !== 'brawl')) return;
+    const session = this.session;
+    this.session = null;
+    if (session instanceof NetSession) session.leave();
+    this.local?.dispose();
+    this.local = null;
+    this.screens.hideResult();
+    this.disposeBattle();
+    this.openSelect(mode);
   }
 
   private resultContext() {
@@ -813,7 +829,7 @@ class App {
     if (this.battle) {
       if (!this.battle.hasEnded && this.renderBudget.observe(frameMs)) this.applyRenderBudget();
       // Keep input on every callback; only update the visible pose/HUD when the frame is drawn.
-      const present = this.battleDraw.take(now, 60);
+      const present = this.battleDraw.take(now);
       this.battle.update(dt, now / 1000, present);
       if (present) this.draw(this.battle.scene, this.battle.camera, now);
     } else {

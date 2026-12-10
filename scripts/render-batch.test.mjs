@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import * as THREE from 'three';
 import { DECOR, DecorParticles } from '../src/game/decor-particles.ts';
-import { RenderPacer } from '../src/game/render-pacing.ts';
+import { BattleRenderPacer, RenderPacer } from '../src/game/render-pacing.ts';
 
 test('batches dust, aura and hit satellites in one reused, capped instanced mesh', () => {
   const batch = new DecorParticles(new THREE.Texture());
@@ -63,6 +63,35 @@ test('draw pacing limits 120Hz to 60 draws and desktop shadow passes to 30 witho
   assert.equal(game.take(15_001, 60), false);
   game.reset();
   assert.equal(game.take(15_002, 60), true);
+});
+
+test('battle divides a steady high-refresh callback clock evenly instead of alternating visible intervals', () => {
+  for (const [native, expected] of [[60, 60], [90, 45], [100, 50], [120, 60], [144, 48], [165, 55], [240, 60]]) {
+    const game = new BattleRenderPacer();
+    const drawn = [];
+    for (let i = 0; i <= native * 4; i++) {
+      const t = i * 1000 / native + Math.sin(i * .47) * .22;
+      if (game.take(t) && i > 80) drawn.push(t);
+    }
+    assert.equal(game.targetHz, expected, String(native));
+    const targetMs = 1000 / expected;
+    assert.ok(drawn.length > 30);
+    assert.ok(drawn.slice(1).every((t, i) => Math.abs(t - drawn[i] - targetMs) < .5), String(native));
+  }
+});
+
+test('battle rejects inconsistent callbacks, draws once after a stall and re-detects after reset', () => {
+  const game = new BattleRenderPacer();
+  let t = 0;
+  for (let i = 0; i < 140; i++) { t += i % 2 ? 9.3 : 13.4; game.take(t); }
+  assert.equal(game.targetHz, 60);
+  for (let i = 0; i < 150; i++) { t += 1000 / 90; game.take(t); }
+  assert.equal(game.targetHz, 45);
+  assert.ok(game.take(t + 490));
+  assert.equal(game.targetHz, 60);
+  assert.equal(game.take(t + 491), false);
+  game.reset();
+  assert.ok(game.take(t + 492));
 });
 
 test('pacing does not skip a warm 60Hz background or weak 33Hz machine already submitting at its own cadence', () => {

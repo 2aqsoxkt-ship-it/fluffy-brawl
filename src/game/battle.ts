@@ -739,6 +739,7 @@ export class Battle {
     }
     // Use this frame's projection and the same displayed positions spectators see.
     this.updateCamera(dt, snap, effects);
+    this.input.refreshAim();
     this.shake *= Math.exp(-9 * dt);
     this.fovKick *= Math.exp(-6.5 * dt);
     this.updateHudCountdown(snap);

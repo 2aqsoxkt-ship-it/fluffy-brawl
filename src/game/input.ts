@@ -52,6 +52,7 @@ export class TouchInput {
   dash = false;
   private pending: PendingPress[] = [];
   private aimRay = new THREE.Raycaster();
+  private projectedAim = new THREE.Vector3();
   guardHeld = false;
   camera: THREE.Camera | null = null;
   stage: StageDefinition = DEFAULT_STAGE;
@@ -84,7 +85,7 @@ export class TouchInput {
   private dodgeTimer: number | null = null;
   private dodgeGuardActive = false;
   private dodgeDotsEl!: HTMLDivElement;
-  private aim: { kind: ActionKind; id: number; startX: number; startY: number; moved: boolean; point: THREE.Vector3 | null } | null = null;
+  private aim: { kind: ActionKind; id: number; startX: number; startY: number; moved: boolean; point: THREE.Vector3 | null; cx: number; cy: number } | null = null;
   private keys = new Set<string>();
   private charId: 'duo' | 'office' | 'girl' = 'girl';
   private keyHandler: (e: KeyboardEvent) => void;
@@ -326,7 +327,7 @@ export class TouchInput {
         }, 170);
       } else if (aimable) {
         const pt = this.toAppPoint(e.clientX, e.clientY);
-        this.aim = { kind, id: e.pointerId, startX: pt.x, startY: pt.y, moved: false, point: null };
+        this.aim = { kind, id: e.pointerId, startX: pt.x, startY: pt.y, moved: false, point: null, cx: e.clientX, cy: e.clientY };
       } else {
         this.fire(kind);
       }
@@ -335,11 +336,9 @@ export class TouchInput {
       if (!this.aim || this.aim.id !== e.pointerId) return;
       if (!this.canPress(this.aim.kind)) { this.cancelAim(); return; }
       const pt = this.toAppPoint(e.clientX, e.clientY);
-      if (!this.aim.moved && Math.hypot(pt.x - this.aim.startX, pt.y - this.aim.startY) > 16) {
-        this.aim.moved = true;
-        this.reticle.classList.add('show');
-      }
-      if (this.aim.moved) this.updateAim(e.clientX, e.clientY);
+      if (!this.aim.moved && Math.hypot(pt.x - this.aim.startX, pt.y - this.aim.startY) > 16) this.aim.moved = true;
+      this.aim.cx = e.clientX;
+      this.aim.cy = e.clientY;
     });
     const up = (e: PointerEvent) => {
       if (this.activePointers.get(kind) !== e.pointerId) return;
@@ -365,6 +364,11 @@ export class TouchInput {
         }
       }
       if (this.aim && this.aim.id === e.pointerId) {
+        if (this.aim.moved) {
+          this.aim.cx = e.clientX;
+          this.aim.cy = e.clientY;
+          this.refreshAim();
+        }
         const p = this.aim.moved ? this.aim.point : null;
         this.aim = null;
         this.reticle.classList.remove('show');
@@ -427,15 +431,20 @@ export class TouchInput {
 
   get hasPendingPress() { return this.pending.length > 0; }
 
-  private updateAim(cx: number, cy: number) {
-    if (!this.camera) return;
-    const pt = this.toAppPoint(cx, cy);
+  /** Use the presented camera, including when a held aim finger is still but the player moves. */
+  refreshAim() {
+    const aim = this.aim;
+    if (!this.camera || !aim?.moved) return;
+    const pt = this.toAppPoint(aim.cx, aim.cy);
     const p = this.screenToGround(pt.x, pt.y, pt.w, pt.h);
     if (!p) return;
-    if (this.aim) this.aim.point = p;
-    const v = p.clone().project(this.camera);
-    this.reticle.style.left = `${(v.x * 0.5 + 0.5) * pt.w}px`;
-    this.reticle.style.top = `${(-v.y * 0.5 + 0.5) * pt.h}px`;
+    aim.point = p;
+    const v = this.projectedAim.copy(p).project(this.camera);
+    const x = ((v.x * .5 + .5) * pt.w).toFixed(1);
+    const y = ((.5 - v.y * .5) * pt.h).toFixed(1);
+    const transform = `translate3d(${x}px, ${y}px, 0) translate(-50%, -50%)`;
+    if (this.reticle.style.transform !== transform) this.reticle.style.transform = transform;
+    this.reticle.classList.add('show');
   }
 
   screenToGround(cx: number, cy: number, w = window.innerWidth, h = window.innerHeight): THREE.Vector3 | null {

@@ -659,7 +659,7 @@ export class Screens {
 
   showResult(
     data: { winner: string | null; players: PlayerResult[]; selfId: string; context?: ResultContext },
-    h: { onRematch: () => void; onLobby: () => void },
+    h: { onRematch: () => void; onLobby: () => void; onReconfigure?: () => void },
   ) {
     this.hideRoom();
     this.resultLayer?.remove();
@@ -697,7 +697,7 @@ export class Screens {
     el.className = 'screen result';
     el.dataset.outcome = outcome;
     el.innerHTML = `
-      <section class="res-shell" aria-labelledby="res-title">
+      <section class="res-shell" role="dialog" aria-modal="true" aria-labelledby="res-title">
         <div class="res-body">
           <section class="res-summary" aria-label="我的战绩">
             <header class="res-head">
@@ -719,6 +719,7 @@ export class Screens {
         </div>
         <footer class="res-actions">
           <button type="button" class="pill" data-a="lobby">返回大厅</button>
+          ${h.onReconfigure ? '<button type="button" class="pill" data-a="reconfigure">换图或角色</button>' : ''}
           <button type="button" class="pill primary" data-a="again">${escapeHtml(data.context?.rematchLabel ?? '再来一局')}</button>
         </footer>
       </section>
@@ -727,14 +728,17 @@ export class Screens {
     this.resultLayer = el;
     const again = el.querySelector<HTMLButtonElement>('[data-a="again"]')!;
     const lobby = el.querySelector<HTMLButtonElement>('[data-a="lobby"]')!;
+    const reconfigure = el.querySelector<HTMLButtonElement>('[data-a="reconfigure"]');
     const heading = el.querySelector<HTMLElement>('#res-title')!;
     again.addEventListener('click', h.onRematch);
     lobby.addEventListener('click', h.onLobby);
+    if (reconfigure && h.onReconfigure) reconfigure.addEventListener('click', h.onReconfigure);
     el.addEventListener('keydown', (e) => {
       if (e.key === 'Escape' && !e.repeat) {
         e.preventDefault();
         h.onLobby();
-      } else if (e.key === 'Tab' && document.activeElement === (e.shiftKey ? lobby : again)) {
+      } else if (e.key === 'Tab' &&
+          (document.activeElement === heading || document.activeElement === (e.shiftKey ? lobby : again))) {
         e.preventDefault();
         (e.shiftKey ? again : lobby).focus({ preventScroll: true });
       }
