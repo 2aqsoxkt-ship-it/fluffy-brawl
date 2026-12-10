@@ -7,7 +7,7 @@ import './style/controls.css';
 import './style/settings.css';
 import './style/practice-hub.css';
 
-import { assets } from './game/assets.js';
+import { assets, missingOriginalModels, ORIGINAL_MODELS } from './game/assets.js';
 import { TextureDetail } from './game/texture-detail.js';
 import { Showcase } from './game/showcase.js';
 import { Battle } from './game/battle.js';
@@ -20,12 +20,12 @@ import type { PracticeChallenge } from './shared/practice-challenges.js';
 import { defaultGamePreferences, isSoftwareWebGL, readGamePreferences, RenderBudget, saveGamePreferences } from './game/preferences.js';
 import type { GamePreferences } from './game/preferences.js';
 import { BattleRenderPacer, RenderPacer } from './game/render-pacing.js';
-import { LocalSession, NetSession } from './net/session.js';
+import { LocalSession, NetSession, localRosterCharacters } from './net/session.js';
 import type { PracticeBotMode } from './net/session.js';
 import { codeInInvite, inviteScope, roomInviteUrl, syncRoomShareUrl } from './net/invite.js';
 import type { SessionLike } from './shared/protocol.js';
 import type { CharId, MatchStartMsg, PlayerBrief, RoomStateMsg, Snapshot } from './shared/types.js';
-import { getChar } from './shared/characters.js';
+import { CHARS, getChar } from './shared/characters.js';
 import { DEFAULT_MATCH_RULES, normalizeMatchRules } from './shared/rules.js';
 import type { MatchRules } from './shared/rules.js';
 import { normalizeSkillLoadout } from './shared/loadouts.js';
@@ -96,7 +96,9 @@ class App {
   private lastLobbyDraw = -Infinity;
   private renderedBattle: Battle | null = null;
   private booted = false;
-  private loadingModels = false;
+  private modelLoad: Promise<void> | null = null;
+  private waitingForMatchModels = false;
+  private get loadingModels() { return this.modelLoad !== null; }
   private netId: string | null = null;
   private resultShown = false;
 
@@ -178,10 +180,13 @@ class App {
     this.onResize();
     requestAnimationFrame(this.frame);
     this.boot();
-    if (auto === 'battle') {
-      this.mode = 'solo';
-      this.playLocal();
-    } else if (auto === 'select' || auto === 'demo') {
+    if (!this.joinCode && auto === 'battle') {
+      this.openSelect('solo');
+      const preview = document.querySelector('.screen.select');
+      void this.loadRealModels().then(() => {
+        if (preview?.isConnected && this.mode === 'solo' && !this.battle) this.playLocal();
+      });
+    } else if (!this.joinCode && (auto === 'select' || auto === 'demo')) {
       this.openSelect('quick');
     }
   }
@@ -205,27 +210,45 @@ class App {
     const state = $('#model-load-state');
     const label = $('#model-load-label');
     const retry = $('#model-load-retry');
-    const remaining = assets.models.size < assets.total;
+    const battle = this.battle;
+    const previouslyWaiting = this.waitingForMatchModels;
+    const inLiveBattle = !!battle && !battle.hasEnded && !this.resultShown;
+    this.waitingForMatchModels = inLiveBattle && !battle.prepareOriginalFighters();
+    if (this.waitingForMatchModels && !previouslyWaiting) battle?.suspendInputForSettings();
+    if (previouslyWaiting && !this.waitingForMatchModels && inLiveBattle && !this.settings.opened) {
+      battle.input.setEnabled(true);
+    }
+    const remaining = battle ? this.waitingForMatchModels : assets.models.size < assets.total;
     state.hidden = !remaining;
     retry.hidden = this.loadingModels || !remaining;
-    const msg = this.loadingModels ? '角色加载中 · ' + assets.models.size + '/' + assets.total : '角色还未加载完成';
+    const msg = this.waitingForMatchModels
+      ? this.loadingModels ? '联机仍在进行，原版角色载入后可操作。' : '原版角色还未载入，重试后可操作。'
+      : this.loadingModels ? '角色加载中 · ' + assets.models.size + '/' + assets.total : '角色还未加载完成';
     if (label.textContent !== msg) label.textContent = msg;
   }
 
-  private loadRealModels() {
-    if (this.loadingModels) return;
-    this.loadingModels = true;
-    this.syncRealModelStatus();
+  private loadRealModels(): Promise<void> {
+    if (this.modelLoad) return this.modelLoad;
     // Keep menus responsive; only the real selected assets are allowed on stage.
-    const featured = this.charId === 'duo' ? ['cat', 'dog'] as const : this.charId === 'office' ? ['office'] as const : ['girl'] as const;
-    void assets.loadAll(() => this.syncRealModelStatus(), featured).then(() => {
+    const featured = ORIGINAL_MODELS[this.charId];
+    this.modelLoad = assets.loadAll(() => this.syncRealModelStatus(), featured).then(() => {
       this.textureDetail.update(assets, this.preferences.renderMode === 'sharp');
     }).catch(err => {
       console.error('[models]', err);
     }).finally(() => {
-      this.loadingModels = false;
+      this.modelLoad = null;
       this.syncRealModelStatus();
     });
+    this.syncRealModelStatus();
+    return this.modelLoad;
+  }
+
+  private requireOriginalModels(characters: readonly CharId[] = CHARS.map(c => c.id)): boolean {
+    if (missingOriginalModels(characters, assets.models).length === 0) return true;
+    const alreadyLoading = this.loadingModels;
+    if (!alreadyLoading) this.loadRealModels();
+    this.screens.toast(alreadyLoading ? '角色模型正在加载，完成后再开始。' : '正在重试原版角色模型，加载完成后再开始。');
+    return false;
   }
 
   private bindNet() {
@@ -262,6 +285,7 @@ class App {
         this.closeSettingsForTransition();
         const selfId = this.session?.id ?? this.netId ?? 'local';
         this.input?.setEnabled(false);
+        this.syncRealModelStatus();
         $('#hud-root').style.display = 'none';
         $('#controls-root').style.display = 'none';
         this.screens.showResult(
@@ -318,6 +342,7 @@ class App {
       },
       onSettings: (trigger) => this.openSettings(trigger, false),
     });
+    this.syncRealModelStatus();
   }
 
   private updatePreferences(patch: Partial<GamePreferences>): boolean {
@@ -339,7 +364,7 @@ class App {
     const battle = inMatch ? this.battle : null;
     if (this.settings.opened || (inMatch && (!battle || battle.hasEnded || this.resultShown))) return;
     if (battle) {
-      this.settingsInput = { input: battle.input, enabled: battle.input.enabled };
+      this.settingsInput = { input: battle.input, enabled: battle.input.enabled || this.waitingForMatchModels };
       battle.suspendInputForSettings();
     }
     this.settings.open(inMatch, trigger, Boolean(battle && this.session instanceof LocalSession));
@@ -355,7 +380,7 @@ class App {
     const saved = this.settingsInput;
     this.settingsInput = null;
     if (saved && this.battle?.input === saved.input && !this.battle.hasEnded && !this.resultShown) {
-      saved.input.setEnabled(saved.enabled);
+      saved.input.setEnabled(saved.enabled && !this.waitingForMatchModels);
     }
   }
 
@@ -464,7 +489,11 @@ class App {
     }
     if (this.mode === 'friend') {
       this.requestRoom('create');
-    } else if (this.mode === 'brawl') {
+      return;
+    }
+    // Matchmaking's eventual opponents are not known in this view.
+    if (!this.requireOriginalModels()) return;
+    if (this.mode === 'brawl') {
       this.maxPlayers = 3;
       this.net.quickMatch(3, this.charId, this.stageId, this.skillLoadout[this.charId], this.utilityId);
       this.screens.toast('正在匹配三人乱斗…');
@@ -506,6 +535,7 @@ class App {
   }
 
   private startChallenge(definition: PracticeChallenge) {
+    if (!this.requireOriginalModels(localRosterCharacters(2, this.charId, definition.opponentCharId))) return;
     this.practice.close();
     this.pendingChallenge = null;
     this.activeChallenge = definition;
@@ -543,13 +573,15 @@ class App {
   }
 
   private playLocal() {
+    const n = this.mode === 'brawl' ? 3 : 2;
+    if (!this.requireOriginalModels(localRosterCharacters(n, this.charId))) return;
     this.local?.dispose();
     this.local = new LocalSession(this.mode === 'solo' ? this.practiceBotMode : 'active',
       this.mode === 'solo' ? this.customRules : undefined, this.skillLoadout[this.charId], undefined, this.utilityId);
     this.local.name = this.net.name;
     this.bindLocal(this.local);
     this.session = this.local;
-    this.maxPlayers = this.mode === 'brawl' ? 3 : 2;
+    this.maxPlayers = n;
     this.local.quickMatch(this.maxPlayers, this.charId, this.stageId);
     this.refreshLocalPause();
   }
@@ -577,10 +609,12 @@ class App {
         onStage: (id) => this.net.setStage(id),
         onReady: () => {
           const me = room.players.find((p) => p.id === room.selfId);
+          if (!me?.ready && !this.requireOriginalModels()) return;
           this.net.ready(!me?.ready);
           this.sfx.ui();
         },
         onStart: () => {
+          if (!this.requireOriginalModels()) return;
           this.net.startMatch();
           this.sfx.ready();
         },
@@ -671,6 +705,7 @@ class App {
     const { w, h } = this.logicalSize();
     this.battle.resize(w, h);
     this.onResize();
+    this.syncRealModelStatus();
   }
 
   private finishMatch(winner: string | null, snap: Snapshot) {
@@ -679,6 +714,7 @@ class App {
     this.closeSettingsForTransition();
     const selfId = this.session?.id ?? 'local';
     this.input?.setEnabled(false);
+    this.syncRealModelStatus();
     // 结算时让画面干净：隐藏战斗 HUD 与触控按钮，只留 3D 场景做背景
     $('#hud-root').style.display = 'none';
     $('#controls-root').style.display = 'none';
@@ -764,6 +800,7 @@ class App {
     this.battle?.dispose();
     this.battle = null;
     this.battleStart = null;
+    this.waitingForMatchModels = false;
     this.input?.destroy();
     this.input = null;
     this.screens.hideRoom();

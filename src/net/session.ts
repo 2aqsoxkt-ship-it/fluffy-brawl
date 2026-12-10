@@ -226,6 +226,15 @@ export class NetSession extends Emitter implements SessionLike {
 /** 单机练习：浏览器内跑同一套 30Hz 权威模拟 + AI */
 export type PracticeBotMode = 'active' | 'stationary';
 
+export function localRosterCharacters(n: 2 | 3, charId: CharId, trialOpponent?: CharId): CharId[] {
+  const choices: readonly CharId[] = ['duo', 'office', 'girl'];
+  const roster = [charId];
+  while (roster.length < n) {
+    roster.push((n === 2 ? trialOpponent : undefined) ?? choices.find(c => !roster.includes(c)) ?? 'girl');
+  }
+  return roster;
+}
+
 export class LocalSession extends Emitter implements SessionLike {
   private stageId: StageId = DEFAULT_STAGE.id;
   private playerCount: 2 | 3 = 2;
@@ -336,14 +345,12 @@ export class LocalSession extends Emitter implements SessionLike {
     this.pickChar(charId, loadout);
     if (utilityId !== undefined) this.setUtility(utilityId);
     this.stageId = stageId;
-    const bots: CharId[] = ['duo', 'office', 'girl', 'duo', 'office'];
+    const characters = localRosterCharacters(n, charId, this.trialOpponent);
     const roster: PlayerBrief[] = [
       { id: 'local', name: this.name, charId, loadout: this.loadout, utilityId: this.utilityId, bot: false, ready: true, online: true },
     ];
-    const used = new Set<CharId>([charId]);
-    for (let i = 1; i < n; i += 1) {
-      const other = (n === 2 ? this.trialOpponent : undefined) ?? bots.find((c) => !used.has(c)) ?? 'girl';
-      used.add(other);
+    for (let i = 1; i < characters.length; i += 1) {
+      const other = characters[i];
       const label = this.practiceBotMode === 'stationary' ? '站桩' : 'AI';
       roster.push({ id: `bot${i}`, name: `${getChar(other).name}·${label}`, charId: other, utilityId: normalizeUtilityId(), bot: true, ready: true, online: true });
     }

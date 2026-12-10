@@ -1,6 +1,6 @@
 import * as THREE from 'three';
-import { assets, disposeModelInstance, setMaterialFlash, glowSprite } from './assets.js';
-import type { ModelInfo, ModelKey } from './assets.js';
+import { assets, disposeModelInstance, setMaterialFlash, glowSprite, ORIGINAL_MODELS } from './assets.js';
+import type { ModelInfo } from './assets.js';
 import { computePose } from './anim.js';
 import type { AnimInput } from './anim.js';
 import { updateRigBones } from './rig.js';
@@ -16,12 +16,6 @@ import type { CombatMotionInput, UtilityMotion } from './choreography.js';
 import type { OfficeChair } from './model-standby.js';
 import { keepChairCastersUpright, poseOfficeTablet } from './model-standby.js';
 import { plantTripoFeet } from './tripoRig.js';
-
-const MODEL_OF: Record<CharId, ModelKey[]> = {
-  duo: ['cat', 'dog'],
-  office: ['office'],
-  girl: ['girl'],
-};
 
 export interface ViewSnap {
   x: number;
@@ -129,10 +123,15 @@ export class FighterView {
     }
   }
 
+  prepareOriginalModels(): boolean {
+    this.syncModels();
+    return this.models.length === ORIGINAL_MODELS[this.charId].length;
+  }
+
   private syncModels() {
     if (this.modelCount === assets.models.size) return;
     this.modelCount = assets.models.size;
-    const keys = MODEL_OF[this.charId];
+    const keys = ORIGINAL_MODELS[this.charId];
     // Wait for the selected files (both pets for the duo). The HUD/ring already
     // identifies this fighter; never flash a different stand-in character.
     const ready = keys.map(key => assets.info(key));

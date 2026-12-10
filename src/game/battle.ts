@@ -216,6 +216,14 @@ export class Battle {
     this.camera.updateProjectionMatrix();
   }
 
+  prepareOriginalFighters(): boolean {
+    let ready = true;
+    for (const view of this.views.values()) {
+      if (!view.prepareOriginalModels()) ready = false;
+    }
+    return ready;
+  }
+
   suspendInputForSettings() {
     this.input.setEnabled(false);
     this.sendReleasedInput(true);

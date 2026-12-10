@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import type { CharId } from '../shared/types.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { clone as cloneSkinned } from 'three/addons/utils/SkeletonUtils.js';
 import { buildAutoRig } from './rig.js';
@@ -8,6 +9,16 @@ import { createOfficeChair, createStandbyModel } from './model-standby.js';
 import type { RigBones, RigKind } from './rig.js';
 
 export type ModelKey = 'cat' | 'dog' | 'office' | 'girl';
+
+export const ORIGINAL_MODELS: Readonly<Record<CharId, readonly ModelKey[]>> = {
+  duo: ['cat', 'dog'],
+  office: ['office'],
+  girl: ['girl'],
+};
+
+export function missingOriginalModels(characters: readonly CharId[], loaded: ReadonlyMap<ModelKey, unknown>) {
+  return [...new Set(characters.flatMap(char => ORIGINAL_MODELS[char]))].filter(key => !loaded.has(key));
+}
 
 const RIG_KIND: Record<ModelKey, RigKind> = {
   cat: 'quad',
@@ -89,7 +100,7 @@ export class Assets {
           break;
         } catch (error) { lastError = error; }
       }
-      if (!this.models.has(key)) console.warn('[models] ' + key + ' unavailable; using lightweight model', lastError);
+      if (!this.models.has(key)) console.warn('[models] ' + key + ' original model unavailable', lastError);
       this.loaded += 1;
       onProgress?.(this.loaded / keys.length);
     });
