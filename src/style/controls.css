@@ -65,6 +65,10 @@
   background: radial-gradient(circle at 38% 32%, rgba(255, 255, 255, 0.9), rgba(150, 225, 255, 0.65) 40%, rgba(60, 140, 200, 0.5));
   border: 1px solid rgba(255, 255, 255, 0.55);
   box-shadow: 0 0 22px rgba(108, 245, 255, 0.45), inset 0 2px 6px rgba(255, 255, 255, 0.5);
+  transition: box-shadow 0.2s ease;
+}
+
+.stick:not(.active) .stick-knob {
   transition: transform 0.04s linear, box-shadow 0.2s ease;
 }
 

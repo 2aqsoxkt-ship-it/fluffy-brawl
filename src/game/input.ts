@@ -35,6 +35,14 @@ interface PendingPress {
   aimZ: number | null;
 }
 
+interface AppPoint { x: number; y: number; w: number; h: number }
+
+function viewportSize() {
+  const width = window.innerWidth;
+  const height = window.innerHeight;
+  return { width, height, rotated: height > width };
+}
+
 const STICK_RADIUS = 56;
 const AIM_DRAG_PX = 16;
 const GUARD_HOLD_MS = 170;
@@ -103,13 +111,17 @@ export class TouchInput {
   private keyUpHandler: (e: KeyboardEvent) => void;
   private onFocusLost?: (mode: 'reset' | 'release') => void;
   private onImmediatePress?: () => void;
-  private rotated = window.innerHeight > window.innerWidth;
-  private viewportChangeHandler = () => { this.cancelAimRect = null; this.syncViewportBasis(); };
+  // Size reads can flush layout after the HUD writes. Keep them off continuous movement and rendering.
+  private viewport = viewportSize();
+  private viewportChangeHandler = () => { this.syncViewport(true); };
   private blurHandler = () => {
     this.clearHeldControls();
     this.onFocusLost?.('reset');
   };
-  private visibilityHandler = () => { if (document.hidden) this.blurHandler(); };
+  private visibilityHandler = () => {
+    if (document.hidden) this.blurHandler();
+    else this.viewportChangeHandler();
+  };
   private onGesture: () => void;
 
   constructor(host: HTMLElement, onGesture: () => void) {
@@ -194,6 +206,7 @@ export class TouchInput {
     window.addEventListener('pointerup', this.releasePointer, true);
     window.addEventListener('pointercancel', this.cancelPointer, true);
     window.addEventListener('resize', this.viewportChangeHandler);
+    window.visualViewport?.addEventListener('resize', this.viewportChangeHandler);
     window.addEventListener('orientationchange', this.viewportChangeHandler);
     window.addEventListener('blur', this.blurHandler);
     document.addEventListener('visibilitychange', this.visibilityHandler);
@@ -250,18 +263,30 @@ export class TouchInput {
   }
 
   /** 将屏幕触控坐标映射为（可能已 CSS 旋转 90° 的）横屏逻辑坐标 */
-  private toAppPoint(clientX: number, clientY: number) {
-    if (this.rotated) {
-      return { x: clientY, y: window.innerWidth - clientX, w: window.innerHeight, h: window.innerWidth };
+  private toAppPoint(clientX: number, clientY: number): AppPoint {
+    const { width, height, rotated } = this.viewport;
+    if (rotated) {
+      return { x: clientY, y: width - clientX, w: height, h: width };
     }
-    return { x: clientX, y: clientY, w: window.innerWidth, h: window.innerHeight };
+    return { x: clientX, y: clientY, w: width, h: height };
+  }
+
+  private syncViewport(invalidateRect = false) {
+    const before = this.viewport;
+    const next = viewportSize();
+    this.viewport = next;
+    if (invalidateRect || before.width !== next.width || before.height !== next.height) this.cancelAimRect = null;
+    if (before.rotated === next.rotated) return false;
+    this.blurHandler();
+    return true;
   }
 
   private bindStick() {
     const zone = this.stickZone;
     zone.addEventListener('pointerdown', (e) => {
       if (e.button !== 0 || !this.enabled || this.inputLocked || this.stickId !== null) return;
-      this.syncViewportBasis();
+      // A few webviews can deliver the first/last pointer event before resize.
+      this.syncViewport();
       e.preventDefault();
       this.stickId = e.pointerId;
       const pt = this.toAppPoint(e.clientX, e.clientY);
@@ -282,18 +307,9 @@ export class TouchInput {
     try { el.setPointerCapture(id); } catch {}
   }
 
-  private syncViewportBasis() {
-    const rotated = window.innerHeight > window.innerWidth;
-    if (rotated === this.rotated) return false;
-    this.rotated = rotated;
-    this.blurHandler();
-    return true;
-  }
-
   private movePointer = (e: PointerEvent) => {
     const aim = this.aim?.id === e.pointerId ? this.aim : null;
     if (this.stickId !== e.pointerId && !aim) return;
-    if (this.syncViewportBasis()) return;
     if (aim) {
       this.trackAim(aim, e);
     } else {
@@ -306,8 +322,9 @@ export class TouchInput {
   private cancelPointer = (e: PointerEvent) => { this.endPointer(e, false); };
 
   private endPointer(e: PointerEvent, commit: boolean) {
-    if (this.syncViewportBasis()) return;
     const id = e.pointerId;
+    if (this.stickId !== id && !Array.from(this.activePointers.values()).includes(id)) return;
+    if (this.syncViewport()) return;
     if (this.stickId === id) {
       const moving = this.mag > 0;
       this.resetStick();
@@ -362,7 +379,7 @@ export class TouchInput {
       dx = (dx / len) * max;
       dy = (dy / len) * max;
     }
-    this.knob.style.transform = `translate(calc(-50% + ${dx}px), calc(-50% + ${dy}px))`;
+    this.knob.style.transform = `translate3d(${dx}px, ${dy}px, 0) translate(-50%, -50%)`;
     this.dirX = input.x;
     this.dirZ = input.z;
     this.mag = input.mag;
@@ -374,7 +391,7 @@ export class TouchInput {
     const aimable = kind === 's1' || kind === 's2' || kind === 's3';
     el.addEventListener('pointerdown', (e) => {
       if (e.button !== 0 || !this.enabled) return;
-      this.syncViewportBasis();
+      this.syncViewport();
       if (this.activePointers.has(kind) || (aimable && this.aim)) return;
       if (!this.canPress(kind, true)) {
         this.showBlocked(kind);
@@ -513,9 +530,8 @@ export class TouchInput {
     return aim.cx >= rect.left && aim.cx <= rect.right && aim.cy >= rect.top && aim.cy <= rect.bottom;
   }
 
-  private aimPoint(aim: NonNullable<TouchInput['aim']>) {
+  private aimPoint(aim: NonNullable<TouchInput['aim']>, pt = this.toAppPoint(aim.cx, aim.cy)) {
     if (this.overCancel(aim)) return null;
-    const pt = this.toAppPoint(aim.cx, aim.cy);
     if (pt.x < 0 || pt.y < 0 || pt.x > pt.w || pt.y > pt.h) return null;
     return this.screenToGround(pt.x, pt.y, pt.w, pt.h, this.aimHit);
   }
@@ -527,7 +543,7 @@ export class TouchInput {
     const aim = this.aim;
     if (!this.camera || !aim?.moved) return;
     const pt = this.toAppPoint(aim.cx, aim.cy);
-    const p = this.aimPoint(aim);
+    const p = this.aimPoint(aim, pt);
     if (!p) { this.reticle.classList.remove('show'); return; }
     const v = this.projectedAim.copy(p).project(this.camera);
     const x = ((v.x * .5 + .5) * pt.w).toFixed(1);
@@ -537,7 +553,7 @@ export class TouchInput {
     this.reticle.classList.add('show');
   }
 
-  screenToGround(cx: number, cy: number, w = window.innerWidth, h = window.innerHeight, out = new THREE.Vector3()): THREE.Vector3 | null {
+  screenToGround(cx: number, cy: number, w = this.viewport.width, h = this.viewport.height, out = new THREE.Vector3()): THREE.Vector3 | null {
     if (!this.camera) return null;
     const ndc = (this.aimNdc ??= new THREE.Vector2()).set((cx / w) * 2 - 1, -(cy / h) * 2 + 1);
     this.camera.updateMatrixWorld();
@@ -803,6 +819,7 @@ export class TouchInput {
     window.removeEventListener('pointerup', this.releasePointer, true);
     window.removeEventListener('pointercancel', this.cancelPointer, true);
     window.removeEventListener('resize', this.viewportChangeHandler);
+    window.visualViewport?.removeEventListener('resize', this.viewportChangeHandler);
     window.removeEventListener('orientationchange', this.viewportChangeHandler);
     window.removeEventListener('blur', this.blurHandler);
     document.removeEventListener('visibilitychange', this.visibilityHandler);

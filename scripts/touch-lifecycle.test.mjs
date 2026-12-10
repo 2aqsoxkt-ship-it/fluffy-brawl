@@ -38,6 +38,7 @@ class Elem extends EventTarget {
   style = { setProperty: (key, value) => this.styles.set(key, value), getPropertyValue: key => this.styles.get(key) };
   appendChild() {}
   append() {}
+  remove() {}
   querySelector(name) {
     if (!this.children.has(name)) this.children.set(name, new Elem());
     return this.children.get(name);
@@ -56,7 +57,7 @@ class Elem extends EventTarget {
   releasePointerCapture(id) { this.captured.delete(id); }
 }
 function fixture() {
-  const window = Object.assign(new EventTarget(), { innerWidth: 844, innerHeight: 390 });
+  const window = Object.assign(new EventTarget(), { innerWidth: 844, innerHeight: 390, visualViewport: new EventTarget() });
   const timers = new Map(); let nextTimer = 0, now = 0;
   window.setTimeout = f => { timers.set(++nextTimer, f); return nextTimer; };
   const document = Object.assign(new EventTarget(), { body: new Elem(), createElement: () => new Elem() });
@@ -123,6 +124,62 @@ test('two thumbs remain independent when one leaves its element; axis flip drops
   assert.equal(input.moveVector().mag, 0);
   user(window,'pointerup',{pointerId:13});
   assert.equal(input.buildFrame(2).s3, false);
+});
+
+test('turning and aimed frames use the last viewport sample; real resize refreshes coordinates before release', () => {
+  const { input, user, btn, window } = fixture();
+  let width = 844, height = 390, reads = 0;
+  Object.defineProperties(window, {
+    innerWidth: { get() { reads++; return width; } },
+    innerHeight: { get() { reads++; return height; } },
+  });
+  const pointSamples = [];
+  input.screenToGround = (x, y, w, h) => {
+    pointSamples.push([x,y,w,h]);
+    return new THREE.Vector3(x / 20, 0, y / 20);
+  };
+  user(input.stickZone, 'pointerdown', {pointerId: 6, clientX: 122, clientY: 288});
+  user(btn('s2'), 'pointerdown', {pointerId: 7, clientX: 748, clientY: 275});
+  assert.equal(reads, 4, 'first contact samples size for each thumb');
+  for (let x = 0; x < 4; x++) {
+    user(window, 'pointermove', {pointerId: 6, clientX: 145+x, clientY: 256});
+    user(window, 'pointermove', {pointerId: 7, clientX: 430+x, clientY: 214});
+    input.refreshAim();
+  }
+  assert.equal(reads, 4, 'no layout viewport queries while dragging or drawing');
+  assert.deepEqual(pointSamples.at(-1), [433,214,844,390]);
+  width = 832; height = 367;
+  window.emit('resize');
+  assert.equal(reads, 6, 'sample each dimension once on resize');
+  assert.ok(input.moveVector().mag > .3, 'same-axis resize does not drop the left touch');
+  height = 352;
+  window.visualViewport.emit('resize');
+  user(window, 'pointerup', {pointerId: 7, clientX: 455, clientY: 204});
+  assert.deepEqual(pointSamples.at(-1), [455,204,832,352]);
+  assert.equal(input.buildFrame(1).s2, true);
+  assert.ok(input.moveVector().mag > .3, 'aim release does not strand the joystick');
+  user(window, 'pointercancel', {pointerId: 6, clientX: 148, clientY: 256});
+  assert.equal(input.moveVector().mag, 0);
+  assert.equal(reads, 12, 'only contact edges and actual resizes read the viewport');
+  input.destroy();
+  window.visualViewport.emit('resize');
+  assert.equal(reads, 12, 'disposed arenas no longer read viewport sizes');
+});
+
+test('a release arriving before the rotation resize cannot send a cast from the old axes', () => {
+  const { input, user, btn, window } = fixture();
+  const seen = [];
+  input.setFocusLostHandler(mode => seen.push(mode));
+  user(input.stickZone, 'pointerdown', {pointerId: 6, clientX: 122, clientY: 288});
+  user(window, 'pointermove', {pointerId: 6, clientX: 159, clientY: 288});
+  user(btn('s2'), 'pointerdown', {pointerId: 7, clientX: 748, clientY: 275});
+  user(window, 'pointermove', {pointerId: 7, clientX: 433, clientY: 204});
+  window.innerWidth = 390; window.innerHeight = 844;
+  user(window, 'pointerup', {pointerId: 7, clientX: 180, clientY: 410});
+  window.emit('resize');
+  assert.deepEqual(seen, ['reset']);
+  assert.equal(input.moveVector().mag, 0);
+  assert.equal(input.buildFrame(1).s2, false);
 });
 
 test('guard-vs-tap timing uses contact timestamps, not ordering of delayed callback and pointerup', () => {
