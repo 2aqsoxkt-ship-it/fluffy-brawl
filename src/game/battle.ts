@@ -30,10 +30,10 @@ import { COUNTER_NAMES, StrikeRead } from './combat-presentation.js';
 import type { ActionTime } from './motion.js';
 import { enteredNewLife } from './life-boundary.js';
 import { hasActiveStatus } from './cast-readiness.js';
+import { REMOTE_RESERVE_SEC, RemotePlaybackClock, remotePoseCut, remoteSnapshotSpan } from './remote-playback.js';
 
 type BattlePose = ViewSnap & Pick<PlayerSnapshot, 'actionTiming' | 'actionCastId' | 'braced'>;
 
-const INTERP_ONLINE = 0.07;
 const INTERP_LOCAL = 0.045;
 const TICK = 1 / 30;
 const shortAngle = (a: number) => Math.atan2(Math.sin(a), Math.cos(a));
@@ -78,6 +78,9 @@ export class Battle {
   private poseKey: string | null = null;
   private roster: PlayerBrief[] = [];
   private buffer: { recv: number; snap: Snapshot }[] = [];
+  private readonly remotePlayback = new RemotePlaybackClock();
+  private readonly remoteCuts = new Map<string, number>();
+  private remoteCinematicFloor = -Infinity;
   private latest: Snapshot | null = null;
   private paintedSnapshot: Snapshot | null = null;
   private disposed = false;
@@ -262,17 +265,24 @@ export class Battle {
       this.roster = start.players;
       this.hud.setRoster(this.roster, this.localId);
     }
+    if (this.localId !== 'local') this.remotePlayback.reanchorOnNextSnapshot();
   }
 
   onSnapshot(snap: Snapshot, sampleTime?: number) {
     if (this.latest && snap.tick <= this.latest.tick) return;
     const before = this.latest;
     const recv = sampleTime ?? performance.now() / 1000;
+    const online = this.localId !== 'local';
+    if (online && !this.remotePlayback.receive(snap.tick, recv)) return;
+    if (online && before?.cinematic && !snap.cinematic) this.remoteCinematicFloor = snap.tick;
     this.buffer.push({ recv, snap });
     while (this.buffer.length > 12) this.buffer.shift();
     this.latest = snap;
     for (const player of snap.players) {
       const previous = before?.players.find(p => p.id === player.id);
+      if (online && player.id !== this.localId && remotePoseCut(previous, player, snap.events)) {
+        this.remoteCuts.set(player.id, snap.tick);
+      }
       const returned = enteredNewLife(previous, player) || (player.alive &&
         snap.events.some(e => e.t === 'respawn' && e.src === player.id));
       if (returned) {
@@ -950,7 +960,8 @@ export class Battle {
     const snap = this.latest;
     if (!snap) return;
     const isLocalMode = this.localId === 'local';
-    const renderTime = now - (isLocalMode ? INTERP_LOCAL : INTERP_ONLINE);
+    const renderTime = now - (isLocalMode ? INTERP_LOCAL : REMOTE_RESERVE_SEC);
+    const renderTick = !isLocalMode && !exact ? this.remotePlayback.frame(now) : undefined;
     const frames: { base: BattlePose; view: FighterView; above: number }[] = [];
     const contact: ContactBody[] = [];
     for (const p of snap.players) {
@@ -984,7 +995,8 @@ export class Battle {
           actionCastId: preview ? undefined : p.actionCastId,
         };
       } else {
-        base = this.sampleAt(renderTime, p.id) ?? { ...p, comboIndex: this.comboPoseIndex(p) };
+        base = this.sampleAt(renderTime, p.id, p.id !== this.localId ? renderTick : undefined)
+          ?? { ...p, comboIndex: this.comboPoseIndex(p) };
       }
       frames.push({ base, view: v, above: Math.max(0, base.y - groundHeight(this.stage, base.x, base.z)) });
       if (base.alive && !p.falling && !this.fallViews.has(p.id)) {
@@ -1012,26 +1024,34 @@ export class Battle {
     return p.comboIndex || 1;
   }
 
-  private sampleAt(t: number, id: string): BattlePose | null {
+  private sampleAt(t: number, id: string, renderTick?: number): BattlePose | null {
     const buf = this.buffer;
     if (buf.length === 0) return null;
-    // Clamp this player only; the rest of the room can keep its normal interpolation.
-    t = Math.max(t, this.lifeReceipts.get(id) ?? -Infinity);
-    let i = -1;
-    for (let k = buf.length - 1; k >= 0; k -= 1) {
-      if (buf[k].recv <= t) {
-        i = k;
-        break;
+    let a: typeof buf[number], b: typeof buf[number], k: number;
+    if (renderTick !== undefined) {
+      const floor = Math.max(this.remotePlayback.floorTick, this.remoteCinematicFloor, this.remoteCuts.get(id) ?? -Infinity);
+      const span = remoteSnapshotSpan(buf, renderTick, floor);
+      if (!span) return null;
+      ({ a, b, fraction: k } = span);
+    } else {
+      // Preserve the receipt-time sample for local prediction/elevation and the solo fixed clock.
+      t = Math.max(t, this.lifeReceipts.get(id) ?? -Infinity);
+      let i = -1;
+      for (let j = buf.length - 1; j >= 0; j -= 1) {
+        if (buf[j].recv <= t) {
+          i = j;
+          break;
+        }
       }
+      if (i < 0) i = 0;
+      a = buf[i];
+      b = buf[Math.min(i + 1, buf.length - 1)];
+      const span = Math.max(0.0001, b.recv - a.recv);
+      k = Math.max(0, Math.min(1, (t - a.recv) / span));
     }
-    if (i < 0) i = 0;
-    const a = buf[i];
-    const b = buf[Math.min(i + 1, buf.length - 1)];
     const pa = a.snap.players.find((p) => p.id === id);
     const pb = b.snap.players.find((p) => p.id === id);
     if (!pa) return null;
-    const span = Math.max(0.0001, b.recv - a.recv);
-    const k = Math.max(0, Math.min(1, (t - a.recv) / span));
     const q = pb ?? pa;
     const face = pa.face + shortAngle(q.face - pa.face) * k;
     const use = sampleAction(pa, q, k);
