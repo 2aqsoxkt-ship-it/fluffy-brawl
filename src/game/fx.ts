@@ -33,7 +33,9 @@ interface Ribbon { path: TracePoint[]; width: number; tapered?: boolean; dashed?
 
 const traceGeometry = new Map<string, THREE.BufferGeometry>();
 const traceColours: Record<CharId, number> = { duo: 0xffdc80, office: 0xffa761, girl: 0x9af5ff };
-const TRACE_MATERIAL_IDLE_LIMIT = 12;
+type EffectSurface = 'flat' | 'additive' | 'beam';
+const MATERIAL_IDLE_LIMIT: Record<EffectSurface, number> = { flat: 12, additive: 10, beam: 4 };
+const WARM_SURFACES = ['trace', 'flat', 'additive', 'beam'] as const;
 const TRACE_SPEC: Record<CombatTraceKind, { seconds: number; opacity: number; scale: number }> = {
   swing: { seconds: .17, opacity: .42, scale: .84 },
   hit: { seconds: .30, opacity: .91, scale: 1.02 },
@@ -129,7 +131,9 @@ function geometryForTrace(charId: CharId, kind: CombatTraceKind) {
 export class Fx {
   group = new THREE.Group();
   private items: Item[] = [];
-  private readonly idleTraceMaterials: THREE.MeshBasicMaterial[] = [];
+  private readonly idleMaterials: Record<EffectSurface, THREE.MeshBasicMaterial[]> = { flat: [], additive: [], beam: [] };
+  private warmStep = 0;
+  private readonly warningDisposers = new Set<() => void>();
   private trailTimer = 0;
   private density = 1;
   private decor: DecorParticles | null = null;
@@ -140,6 +144,52 @@ export class Fx {
       this.group.add(this.decor.mesh);
     }
     return this.decor;
+  }
+
+  private borrowMaterial(kind: EffectSurface, color: number, opacity: number): THREE.MeshBasicMaterial {
+    const material = this.idleMaterials[kind].pop() ?? new THREE.MeshBasicMaterial({
+      transparent: true,
+      side: THREE.DoubleSide,
+      forceSinglePass: kind !== 'beam',
+      depthWrite: false,
+      blending: kind === 'flat' ? THREE.NormalBlending : THREE.AdditiveBlending,
+    });
+    material.color.setHex(color);
+    material.opacity = opacity;
+    return material;
+  }
+
+  private returnMaterial(kind: EffectSurface, material: THREE.MeshBasicMaterial) {
+    const idle = this.idleMaterials[kind];
+    if (idle.length < MATERIAL_IDLE_LIMIT[kind]) idle.push(material);
+    else material.dispose();
+  }
+
+  /**
+   * One existing effect program per countdown draw. Detached renderable
+   * prototypes warm the real material pools, without showing anything.
+   */
+  warmNext(renderer: Pick<THREE.WebGLRenderer, 'compileAsync' | 'initTexture'>, camera: THREE.Camera, scene: THREE.Scene) {
+    if (this.warmStep > WARM_SURFACES.length) return false;
+    const kind = WARM_SURFACES[this.warmStep++];
+    let object: THREE.Object3D;
+    try {
+      if (kind) {
+        // Ribbon geometry has positions only; a warning ring also has normals.
+        // Three.js links separate variants for those vertex layouts.
+        const surface = kind === 'trace' ? 'flat' : kind;
+        const material = this.borrowMaterial(surface, 0xffffff, 1);
+        object = new THREE.Mesh(kind === 'trace' ? geometryForTrace('office', 'swing') : shared.ring, material);
+        this.returnMaterial(surface, material);
+      } else {
+        renderer.initTexture(radialTexture());
+        object = this.particleBatch.mesh;
+      }
+      void renderer.compileAsync(object, camera, scene).catch(() => { /* Normal drawing still works. */ });
+    } catch {
+      // Rendering remains the fallback if a driver rejects early preparation.
+    }
+    return true;
   }
 
   /** Decorative particles only. Hit traces, warnings, rings and objectives remain visible. */
@@ -187,9 +237,12 @@ export class Fx {
   }
 
   dispose() {
+    for (const dispose of this.warningDisposers) dispose();
     this.clear();
-    for (const material of this.idleTraceMaterials) material.dispose();
-    this.idleTraceMaterials.length = 0;
+    for (const idle of Object.values(this.idleMaterials)) {
+      for (const material of idle) material.dispose();
+      idle.length = 0;
+    }
     this.decor?.dispose();
     this.decor = null;
   }
@@ -199,12 +252,7 @@ export class Fx {
     const look = TRACE_SPEC[kind];
     const color = kind === 'swing' ? 0xd3e1e9 : kind === 'guard' ? 0xa6e3ff
       : kind === 'whiff' ? 0xbcc8da : kind === 'damage' ? 0xff8e72 : traceColours[charId];
-    // Removing the last material with this program makes WebGL compile it
-    // again on the next strike. Keep a few inactive materials per match.
-    const mat = this.idleTraceMaterials.pop() ?? new THREE.MeshBasicMaterial({ transparent: true,
-      side: THREE.DoubleSide, forceSinglePass: true, depthWrite: false });
-    mat.color.setHex(color);
-    mat.opacity = look.opacity;
+    const mat = this.borrowMaterial('flat', color, look.opacity);
     const mesh = new THREE.Mesh(geometryForTrace(charId, kind), mat);
     mesh.renderOrder = 4;
     const group = new THREE.Group();
@@ -217,10 +265,7 @@ export class Fx {
     this.add(group, look.seconds + (heavy ? .04 : 0), (o, k) => {
       o.scale.setScalar(baseScale * (1 + k * .19));
       mat.opacity = look.opacity * (1 - Math.max(0, (k - .21) / .79));
-    }, () => {
-      if (this.idleTraceMaterials.length < TRACE_MATERIAL_IDLE_LIMIT) this.idleTraceMaterials.push(mat);
-      else mat.dispose();
-    });
+    }, () => this.returnMaterial('flat', mat));
     return group;
   }
 
@@ -246,7 +291,7 @@ export class Fx {
         }
       }
       geo.setIndex(keep);
-      const mat = new THREE.MeshBasicMaterial({ color, side: THREE.DoubleSide, forceSinglePass: true, transparent: true, depthWrite: false });
+      const mat = this.borrowMaterial('flat', color, 1);
       const mesh = new THREE.Mesh(geo, mat);
       mesh.renderOrder = 3;
       group.add(mesh);
@@ -255,19 +300,23 @@ export class Fx {
     const fill = make(.015, radius, .035, 5);
     const edge = make(radius - .105, radius, .055, 1);
     this.group.add(group);
+    const dispose = () => {
+      if (!this.warningDisposers.delete(dispose)) return;
+      group.removeFromParent();
+      fill.geo.dispose();
+      edge.geo.dispose();
+      this.returnMaterial('flat', fill.mat);
+      this.returnMaterial('flat', edge.mat);
+    };
+    this.warningDisposers.add(dispose);
     return {
-      update(progress: number) {
+      update: (progress: number) => {
+        if (!this.warningDisposers.has(dispose)) return;
         const k = Math.max(0, Math.min(1, progress));
         fill.mat.opacity = .07 + k * .14;
         edge.mat.opacity = .60 + k * .31;
       },
-      dispose() {
-        group.removeFromParent();
-        fill.geo.dispose();
-        edge.geo.dispose();
-        fill.mat.dispose();
-        edge.mat.dispose();
-      },
+      dispose,
     };
   }
 
@@ -296,7 +345,7 @@ export class Fx {
   }
 
   ringShock(pos: THREE.Vector3, size: number, color: number, dur = 0.36) {
-    const mat = new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.8, side: THREE.DoubleSide, forceSinglePass: true, blending: THREE.AdditiveBlending, depthWrite: false });
+    const mat = this.borrowMaterial('additive', color, .8);
     const m = new THREE.Mesh(shared.ring, mat);
     m.position.copy(pos);
     m.position.y = pos.y + .012; // Keep contact and terrain rings at their actual world level.
@@ -309,13 +358,13 @@ export class Fx {
         (o as THREE.Mesh).scale.setScalar(size * (0.5 + k * 2.4));
         mat.opacity = (1 - k) * 0.7;
       },
-      () => mat.dispose(),
+      () => this.returnMaterial('additive', mat),
     );
   }
 
   slash(pos: THREE.Vector3, angle: number, color: number, radius = 1.5, dur = 0.2, wide = 100) {
     const geo = new THREE.RingGeometry(radius * 0.45, radius, 24, 1, -Math.PI / 2 - (wide * Math.PI) / 360, (wide * Math.PI) / 180);
-    const mat = new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.95, side: THREE.DoubleSide, forceSinglePass: true, blending: THREE.AdditiveBlending, depthWrite: false });
+    const mat = this.borrowMaterial('additive', color, .95);
     const m = new THREE.Mesh(geo, mat);
     m.position.copy(pos);
     m.position.y = 0.35;
@@ -330,7 +379,7 @@ export class Fx {
       },
       () => {
         geo.dispose();
-        mat.dispose();
+        this.returnMaterial('additive', mat);
       },
     );
   }
@@ -362,18 +411,17 @@ export class Fx {
   beam(from: THREE.Vector3, to: THREE.Vector3, color: number, dur = 0.4, width = 1.1) {
     const len = from.distanceTo(to);
     const geo = new THREE.CylinderGeometry(width * 0.4, width, len, 10, 1, true);
-    const mat = new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.9, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide });
+    const mat = this.borrowMaterial('beam', color, .9);
     const m = new THREE.Mesh(geo, mat);
     const mid = from.clone().add(to).multiplyScalar(0.5);
     m.position.copy(mid);
     m.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), to.clone().sub(from).normalize());
     this.add(m, dur, (o, k) => {
       mat.opacity = (1 - k) * 0.85;
-      mat.map = null;
       (o as THREE.Mesh).scale.set(1 + k * 0.6, 1, 1 + k * 0.6);
     }, () => {
       geo.dispose();
-      mat.dispose();
+      this.returnMaterial('beam', mat);
     });
     this.glow(mid, color, width * 2.4, dur * 0.7);
   }

@@ -6,7 +6,7 @@ import { test } from 'node:test';
 import * as THREE from 'three';
 import { DECOR, DecorParticles } from '../src/game/decor-particles.ts';
 
-async function loadFx() {
+async function loadFx(assets = {}) {
   const source = stripTypeScriptTypes(fs.readFileSync(new URL('../src/game/fx.ts', import.meta.url), 'utf8'), { mode: 'transform' });
   const cx = vm.createContext({});
   const fx = new vm.SourceTextModule(source, { context: cx });
@@ -20,8 +20,8 @@ async function loadFx() {
     }, { context: cx });
     assert.equal(id, './assets.js');
     return new vm.SyntheticModule(['radialTexture', 'glowSprite'], function () {
-      this.setExport('radialTexture', () => { throw new Error('combatTrace does not use any texture'); });
-      this.setExport('glowSprite', () => { throw new Error('combatTrace does not use sprites'); });
+      this.setExport('radialTexture', assets.radialTexture ?? (() => { throw new Error('combatTrace does not use any texture'); }));
+      this.setExport('glowSprite', assets.glowSprite ?? (() => { throw new Error('combatTrace does not use sprites'); }));
     }, { context: cx });
   });
   await fx.evaluate();
@@ -94,4 +94,101 @@ test('trace material cache is bounded and overlapping traces never share mutable
   assert.notEqual(a.color.getHex(), b.color.getHex());
   fx.dispose();
   assert.equal(retired, 21);
+});
+
+test('warms real effect shaders one at a time without adding visible effects', async () => {
+  const radial = new THREE.Texture();
+  const Fx = await loadFx({ radialTexture: () => radial });
+  const fx = new Fx();
+  const scene = new THREE.Scene().add(fx.group), camera = new THREE.PerspectiveCamera();
+  const warm = [], textures = [];
+  const renderer = {
+    compileAsync(object, actualCamera, target) {
+      assert.equal(actualCamera, camera);
+      assert.equal(target, scene);
+      warm.push(object);
+      return Promise.resolve(object);
+    },
+    initTexture(texture) { textures.push(texture); },
+  };
+  for (let i = 0; i < 10; i++) {
+    fx.warmNext(renderer, camera, scene);
+    assert.equal(warm.length, Math.min(i + 1, 5));
+  }
+  assert.deepEqual(textures, [radial]);
+  assert.deepEqual(fx.group.children, [warm[4]]);
+  assert.equal(warm[4].visible, false);
+  const trace = fx.combatTrace({ charId: 'duo', kind: 'swing', position: new THREE.Vector3(), face: 0 });
+  assert.equal(trace.children[0].material, warm[0].material);
+  assert.equal(warm[0].material, warm[1].material);
+  assert.equal(warm[0].geometry.hasAttribute('normal'), false);
+  assert.equal(warm[1].geometry.hasAttribute('normal'), true);
+  fx.ringShock(new THREE.Vector3(), 1.2, 0x00caff);
+  assert.equal(fx.group.children[2].material, warm[2].material);
+  fx.dispose();
+  assert.equal(fx.group.children.length, 0);
+});
+
+test('successive impact rings and two-part warnings reuse materials with no double return or shared active opacity', async () => {
+  const Fx = await loadFx();
+  const fx = new Fx();
+  const center = new THREE.Vector3(-2, 1.4, 4);
+  const testRing = (color, time) => {
+    fx.ringShock(center, 1.4, color, time);
+    return fx.group.children.at(-1);
+  };
+  const one = testRing(0xff4411, .15);
+  const two = testRing(0x2222ff, .45);
+  assert.notEqual(one.material, two.material);
+  assert.equal(one.material.blending, THREE.AdditiveBlending);
+  fx.update(.2);
+  const three = testRing(0x24feca, .17);
+  assert.equal(three.material, one.material);
+  assert.equal(three.material.color.getHex(), 0x24feca);
+  assert.equal(three.material.opacity, .8);
+  assert.equal(two.material.color.getHex(), 0x2222ff);
+
+  const make = () => fx.groundWarning(2, 4, 1.8, 0xff9143, (x,z) => .3*x-.05*z, () => true);
+  const first = make();
+  const group = fx.group.children.at(-1);
+  const firstMats = group.children.map(o => o.material);
+  let freed = 0;
+  for (const mesh of group.children) mesh.geometry.addEventListener('dispose', () => freed++);
+  first.dispose();
+  first.dispose();
+  assert.equal(freed, 2);
+  const next = make();
+  const newest = fx.group.children.at(-1);
+  const [fill, edge] = newest.children.map(o => o.material);
+  assert.ok(firstMats.includes(fill) && firstMats.includes(edge));
+  assert.notEqual(fill, edge);
+  next.update(.5);
+  first.update(0); // A retired warning cannot write to another warning's opacity.
+  assert.equal(fill.opacity, .14);
+  assert.equal(edge.opacity, .755);
+  let materialsFreed = 0;
+  for (const material of [...firstMats, one.material, two.material]) material.addEventListener('dispose', () => materialsFreed++);
+  fx.dispose();
+  assert.equal(fx.group.children.length, 0);
+  assert.equal(materialsFreed, 4);
+});
+
+test('beam materials keep original two-sided blending and do not expire additive ring programs', async () => {
+  const Fx = await loadFx({ glowSprite: () => new THREE.Sprite(new THREE.SpriteMaterial()) });
+  const fx = new Fx();
+  const from = new THREE.Vector3(0, 1.25, 0);
+  const to = new THREE.Vector3(-1.25, 1.75, 3);
+  fx.beam(from, to, 0x112233, .12, .22);
+  const first = fx.group.children[0];
+  fx.ringShock(from, 1, 0xffffff, .4);
+  const ring = fx.group.children[2].material;
+  assert.equal(first.material.forceSinglePass, false);
+  assert.equal(ring.forceSinglePass, true);
+  fx.update(.2);
+  fx.beam(from, to, 0x3344ff, .12, .22);
+  const second = fx.group.children[1];
+  assert.equal(first.material, second.material);
+  assert.notEqual(second.material, ring);
+  assert.equal(second.material.opacity, .9);
+  fx.dispose();
 });

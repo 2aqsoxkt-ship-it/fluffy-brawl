@@ -91,6 +91,9 @@ export class Battle {
   private localAction: ActionTime | null = null;
   private projViews = new Map<number, THREE.Group>();
   private zoneViews = new Map<number, THREE.Mesh<THREE.CircleGeometry, THREE.MeshBasicMaterial>>();
+  private readonly idleZones = { ground: [] as THREE.MeshBasicMaterial[], delayed: [] as THREE.MeshBasicMaterial[] };
+  private zoneWarmStep = 0;
+  private readonly canSpawnZones: boolean;
   private lobWarnings = new Map<string, {
     x: number; z: number; born: number; until: number; proj: number | null;
     marker: ReturnType<Fx['groundWarning']>;
@@ -120,6 +123,7 @@ export class Battle {
   ) {
     this.localId = localId;
     this.roster = roster;
+    this.canSpawnZones = roster.some(p => p.charId === 'office');
     this.session = session;
     this.sfx = sfx;
     this.cb = cb;
@@ -235,6 +239,23 @@ export class Battle {
   }
 
   get hasEnded(): boolean { return this.ended; }
+
+  warmCountdownGraphics(renderer: THREE.WebGLRenderer) {
+    if (this.latest?.phase !== 'countdown') return;
+    if (this.fx.warmNext(renderer, this.camera, this.scene) || !this.canSpawnZones || this.zoneWarmStep >= 2) return;
+    const delayed = this.zoneWarmStep++ > 0;
+    // Zone materials depend on the presence of the coffee texture, not on radius or opacity.
+    const material = this.borrowZone(delayed, 0xffffff);
+    this.recycleZone(material);
+    const geometry = new THREE.CircleGeometry(1, 40);
+    const sample = new THREE.Mesh(geometry, material);
+    try {
+      if (material.map) renderer.initTexture(material.map);
+      void renderer.compileAsync(sample, this.camera, this.scene).catch(() => {}).finally(() => geometry.dispose());
+    } catch {
+      geometry.dispose();
+    }
+  }
 
   onMatchStart(start: MatchStartMsg) {
     if (start.players.length) {
@@ -1106,6 +1127,22 @@ export class Battle {
     }
   }
 
+  private borrowZone(delayed: boolean, color: number) {
+    const idle = delayed ? this.idleZones.delayed : this.idleZones.ground;
+    const material = idle.pop() ?? new THREE.MeshBasicMaterial({
+      map: delayed ? null : coffeeTexture(), transparent: true, depthWrite: false,
+    });
+    material.color.setHex(color);
+    material.opacity = .34;
+    return material;
+  }
+
+  private recycleZone(material: THREE.MeshBasicMaterial) {
+    const idle = material.map ? this.idleZones.ground : this.idleZones.delayed;
+    if (idle.length < 4) idle.push(material);
+    else material.dispose();
+  }
+
   private updateZones(dt: number) {
     const snap = this.latest;
     if (!snap) return;
@@ -1122,7 +1159,7 @@ export class Battle {
         }
         const delayed = z.mechanic === 'coffee-vacuum' || z.mechanic === 'lob-aftershock';
         const color = z.mechanic === 'lob-aftershock' ? 0xffb35d : delayed ? 0xd483ff : 0xffffff;
-        const mat = new THREE.MeshBasicMaterial({ map: delayed ? null : coffeeTexture(), color, transparent: true, opacity: 0.34, depthWrite: false });
+        const mat = this.borrowZone(delayed, color);
         m = new THREE.Mesh(geo, mat);
         m.rotation.x = -Math.PI / 2;
         m.position.set(z.x, y + 0.05, z.z);
@@ -1138,7 +1175,7 @@ export class Battle {
       if (!seen.has(id)) {
         m.removeFromParent();
         m.geometry.dispose();
-        m.material.dispose();
+        this.recycleZone(m.material);
         this.zoneViews.delete(id);
       }
     }
@@ -1177,6 +1214,10 @@ export class Battle {
       m.removeFromParent();
     }
     this.zoneViews.clear();
+    for (const idle of Object.values(this.idleZones)) {
+      for (const material of idle) material.dispose();
+      idle.length = 0;
+    }
     for (const warn of this.lobWarnings.values()) warn.marker.dispose();
     this.lobWarnings.clear();
     this.fx.dispose();

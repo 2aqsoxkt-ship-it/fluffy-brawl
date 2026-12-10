@@ -835,7 +835,10 @@ class App {
       // Input and the local fixed-time simulation still run between displayed frames.
       const present = this.battleDraw.take(now);
       battle.update(dt, now / 1000, present);
-      if (present && this.battle === battle) this.draw(battle.scene, battle.camera, now);
+      if (present && this.battle === battle) {
+        this.draw(battle.scene, battle.camera, now);
+        battle.warmCountdownGraphics(this.renderer);
+      }
     } else {
       const lobbyMs = now - this.lastLobbyDraw;
       if (lobbyMs < (1000 / 30) - 1) return;
