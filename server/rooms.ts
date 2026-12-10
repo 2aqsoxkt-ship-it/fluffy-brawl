@@ -399,7 +399,7 @@ export class RoomManager {
 }
 
 export function send(ws: WebSocket, msg: ServerMsg) {
-  if (ws.readyState === 1) ws.send(JSON.stringify(msg));
+  if (ws.readyState === 1) ws.send(JSON.stringify(msg), { compress: msg.t === 'snap' });
 }
 
 export const manager = new RoomManager();

@@ -171,7 +171,18 @@ const http = createServer(async (req, res) => {
   }
 });
 
-const wss = new WebSocketServer({ server: http, path: '/ws', maxPayload: 16 * 1024 });
+const wss = new WebSocketServer({
+  server: http, path: '/ws', maxPayload: 16 * 1024,
+  // Compress complete snapshots only when the client offered the extension.
+  // Turning this off preserves a usable plain-WebSocket fallback.
+  perMessageDeflate: process.env.FB_WS_COMPRESSION === 'off' ? false : {
+    threshold: 768,
+    serverNoContextTakeover: true,
+    clientNoContextTakeover: true,
+    concurrencyLimit: 5,
+    zlibDeflateOptions: { level: 3, memLevel: 7 },
+  },
+});
 
 interface SocketCtx {
   member: Member | null;

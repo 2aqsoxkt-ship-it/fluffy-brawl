@@ -61,3 +61,43 @@ test('walk direction changes track touched commands, not the accuracy of their d
   assert.equal(r.action.sent,1); assert.equal(r.action.touchMatched,0); assert.equal(r.action.acked,0);
   assert.equal(r.action.touchToAuthorityReceiptMs.p50,null);
 });
+
+test('idle diagnostics cannot intercept room controls and dock the finished report away from them', () => {
+  class Element {
+    children = [];
+    style = {};
+    handlers = new Map();
+    hidden = false;
+    append(...entries) { this.children.push(...entries); }
+    setAttribute() {}
+    addEventListener(type, fn) { this.handlers.set(type, fn); }
+    remove() { this.removed = true; }
+  }
+  const documentBefore = globalThis.document, windowBefore = globalThis.window;
+  globalThis.document = { createElement: () => new Element(), addEventListener() {}, removeEventListener() {} };
+  globalThis.window = { setTimeout: () => 9, clearTimeout() {}, addEventListener() {}, removeEventListener() {} };
+  try {
+    const host = new Element();
+    const capture = MatchPerfCapture.attach('?perf=1', host);
+    const [overlay] = host.children, [button] = overlay.children;
+    assert.equal(overlay.hidden,true);
+    capture.onFrame(10,false);
+    assert.equal(overlay.hidden,true);
+    capture.onFrame(26,true);
+    assert.equal(overlay.hidden,false);
+    assert.equal(button.disabled,false);
+    assert.equal(button.style.pointerEvents,'auto');
+    button.handlers.get('click')();
+    assert.equal(button.style.pointerEvents,'none');
+    capture.onFrame(43,false);
+    assert.equal(overlay.hidden,false);
+    assert.equal(overlay.style.bottom, 'auto');
+    assert.match(overlay.style.top, /safe-area-inset-top/);
+    assert.equal(button.style.pointerEvents,'auto');
+    capture.dispose();
+    assert.equal(overlay.removed,true);
+  } finally {
+    if (documentBefore === undefined) delete globalThis.document; else globalThis.document = documentBefore;
+    if (windowBefore === undefined) delete globalThis.window; else globalThis.window = windowBefore;
+  }
+});

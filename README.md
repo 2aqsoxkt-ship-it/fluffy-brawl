@@ -28,7 +28,7 @@ npm run build   # dist/ 前端产物 + dist-server/ 房间服
 npm start       # http://0.0.0.0:8787
 ```
 
-环境变量：`PORT`（默认 8787）、`VITE_WS_URL`（自定义 WebSocket 地址）。
+环境变量：`PORT`（默认 8787）、`VITE_WS_URL`（自定义 WebSocket 地址）。房服对支持压缩的连接只压缩较大的实时状态包；兼容排查可用 `FB_WS_COMPRESSION=off` 启动对照。
 
 ---
 

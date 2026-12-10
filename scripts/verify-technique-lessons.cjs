@@ -157,7 +157,7 @@ async function main() {
         await leaveActive();
       }
       await cmd('Page.navigate', { url: origin + '/?perf=1' });
-      await wait(visible('[data-match-perf] button'));
+      await wait("document.querySelector('[data-match-perf]')?.hidden === true");
       assert.deepEqual(errors, []);
       note.perfEntry = 'explicit only';
       await fs.writeFile(dest, JSON.stringify(note, null, 2));

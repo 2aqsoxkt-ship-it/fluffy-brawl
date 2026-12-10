@@ -153,8 +153,9 @@ export class MatchPerfCapture {
   private constructor(host: HTMLElement) {
     this.root.style.cssText = 'position:absolute;z-index:70;bottom:max(5px,env(safe-area-inset-bottom));left:50%;transform:translateX(-50%);pointer-events:none;width:max-content;max-width:88%;';
     this.root.setAttribute('data-match-perf', '');
+    this.root.hidden = true;
     this.button.type = 'button';
-    this.button.style.cssText = TEXT_STYLE + ';display:block;margin:auto;pointer-events:auto';
+    this.button.style.cssText = TEXT_STYLE + ';display:block;margin:auto;pointer-events:none';
     this.button.textContent = '性能测试 · 等待对局';
     this.button.disabled = true;
     this.button.addEventListener('click', () => {
@@ -246,8 +247,8 @@ export class MatchPerfCapture {
   private start() {
     this.sample = new MatchPerfSamples(performance.now());
     this.countdown = -1;
-    this.button.disabled = true;
     this.dialog.hidden = true;
+    this.updateButton();
     this.timer = window.setTimeout(() => this.finish('finished'), RECORD_MS);
   }
 
@@ -263,7 +264,12 @@ export class MatchPerfCapture {
   }
 
   private updateButton() {
+    this.root.hidden = !this.inFight && !this.result && !this.sample;
+    const reportOutsideBattle = !this.inFight && !!this.result;
+    this.root.style.top = reportOutsideBattle ? 'max(5px,env(safe-area-inset-top))' : '';
+    this.root.style.bottom = reportOutsideBattle ? 'auto' : 'max(5px,env(safe-area-inset-bottom))';
     this.button.disabled = this.sample !== null || !this.result && !this.inFight;
+    this.button.style.pointerEvents = this.button.disabled ? 'none' : 'auto';
     this.button.textContent = this.result ? '查看本机报告' : this.inFight ? '测 15 秒' : '性能测试 · 等待对局';
   }
 
