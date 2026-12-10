@@ -33,6 +33,7 @@ interface Ribbon { path: TracePoint[]; width: number; tapered?: boolean; dashed?
 
 const traceGeometry = new Map<string, THREE.BufferGeometry>();
 const traceColours: Record<CharId, number> = { duo: 0xffdc80, office: 0xffa761, girl: 0x9af5ff };
+const TRACE_MATERIAL_IDLE_LIMIT = 12;
 const TRACE_SPEC: Record<CombatTraceKind, { seconds: number; opacity: number; scale: number }> = {
   swing: { seconds: .17, opacity: .42, scale: .84 },
   hit: { seconds: .30, opacity: .91, scale: 1.02 },
@@ -128,6 +129,7 @@ function geometryForTrace(charId: CharId, kind: CombatTraceKind) {
 export class Fx {
   group = new THREE.Group();
   private items: Item[] = [];
+  private readonly idleTraceMaterials: THREE.MeshBasicMaterial[] = [];
   private trailTimer = 0;
   private density = 1;
   private decor: DecorParticles | null = null;
@@ -186,6 +188,8 @@ export class Fx {
 
   dispose() {
     this.clear();
+    for (const material of this.idleTraceMaterials) material.dispose();
+    this.idleTraceMaterials.length = 0;
     this.decor?.dispose();
     this.decor = null;
   }
@@ -195,8 +199,12 @@ export class Fx {
     const look = TRACE_SPEC[kind];
     const color = kind === 'swing' ? 0xd3e1e9 : kind === 'guard' ? 0xa6e3ff
       : kind === 'whiff' ? 0xbcc8da : kind === 'damage' ? 0xff8e72 : traceColours[charId];
-    const mat = new THREE.MeshBasicMaterial({ color, transparent: true, opacity: look.opacity,
+    // Removing the last material with this program makes WebGL compile it
+    // again on the next strike. Keep a few inactive materials per match.
+    const mat = this.idleTraceMaterials.pop() ?? new THREE.MeshBasicMaterial({ transparent: true,
       side: THREE.DoubleSide, forceSinglePass: true, depthWrite: false });
+    mat.color.setHex(color);
+    mat.opacity = look.opacity;
     const mesh = new THREE.Mesh(geometryForTrace(charId, kind), mat);
     mesh.renderOrder = 4;
     const group = new THREE.Group();
@@ -209,7 +217,10 @@ export class Fx {
     this.add(group, look.seconds + (heavy ? .04 : 0), (o, k) => {
       o.scale.setScalar(baseScale * (1 + k * .19));
       mat.opacity = look.opacity * (1 - Math.max(0, (k - .21) / .79));
-    }, () => mat.dispose());
+    }, () => {
+      if (this.idleTraceMaterials.length < TRACE_MATERIAL_IDLE_LIMIT) this.idleTraceMaterials.push(mat);
+      else mat.dispose();
+    });
     return group;
   }
 

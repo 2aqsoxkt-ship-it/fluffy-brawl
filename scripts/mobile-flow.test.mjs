@@ -80,7 +80,8 @@ test('overdrag remains saturated and short button presses retain their own direc
     '../shared/utility.js': { getUtility },
     '../shared/characters.js': { getChar: () => null },
     '../shared/loadouts.js': { DEFAULT_SKILL_LOADOUT: ['base', 'base', 'base'], resolveLoadout: () => null },
-    '../shared/constants.js': { DODGE_MAX_CHARGES: 2, DODGE_RECHARGE_SEC: 1 },
+    '../shared/constants.js': { DODGE_RECHARGE_SEC: 1, TICK_RATE: 30 },
+    '../shared/input-stream.js': { ACTION_BUFFER_TICKS: 8 },
     '../shared/stages.js': stages,
   });
   for (const span of [56, 70, 112, 168]) {
@@ -579,7 +580,7 @@ async function mockLocalPractice(step = () => ({ phase: 'fight' })) {
     '../shared/loadouts.js': { normalizeSkillLoadout: (raw) => raw ?? ['base', 'base', 'base'] },
   });
   const nextFrame = (elapsed = 34) => { now += elapsed; const frame = queued; queued = undefined; assert.ok(frame); frame(); };
-  return { LocalSession, botFrames, nextFrame };
+  return { LocalSession, botFrames, nextFrame, advanceNow: elapsed => (now += elapsed), pendingFrame: () => queued };
 }
 
 test('stationary practice opponent still spawns but never sends AI input, including rematches', async () => {
@@ -618,11 +619,14 @@ test('offline pause freezes the countdown and simulation with no burst after a h
   nextFrame(5400);
   nextFrame(3600);
   assert.equal(ticks, 1);
-  assert.equal(botFrames.length, 1);
+  assert.equal(botFrames.filter(f => f.id === 'bot1').length, 1);
+  assert.equal(botFrames.at(-1)?.frame, null, 'pause clears commands already queued locally');
+  local.sendInput({ seq: 100, s1: true });
+  assert.equal(botFrames.at(-1)?.frame, null, 'paused controls cannot leave a queued skill');
   local.setPaused(false);
   nextFrame();
   assert.equal(ticks, 2);
-  assert.equal(botFrames.length, 2);
+  assert.equal(botFrames.filter(f => f.id === 'bot1').length, 2);
   local.dispose();
 });
 
@@ -672,7 +676,8 @@ test('drag aiming hits the actual crest and valley even outside the old height b
     '../shared/utility.js': { getUtility },
     '../shared/characters.js': { getChar: () => null },
     '../shared/loadouts.js': { DEFAULT_SKILL_LOADOUT: ['base', 'base', 'base'], resolveLoadout: () => null },
-    '../shared/constants.js': { DODGE_MAX_CHARGES: 2, DODGE_RECHARGE_SEC: 1 },
+    '../shared/constants.js': { DODGE_RECHARGE_SEC: 1, TICK_RATE: 30 },
+    '../shared/input-stream.js': { ACTION_BUFFER_TICKS: 8 },
     '../shared/stages.js': stages,
   });
   const stage = stages.STAGES.canyon;
@@ -719,7 +724,8 @@ test('releasing held controls drops queued skills, cancels hold timers and frees
     '../shared/utility.js': { getUtility },
     '../shared/characters.js': { getChar: () => null },
     '../shared/loadouts.js': { DEFAULT_SKILL_LOADOUT: ['base', 'base', 'base'], resolveLoadout: () => null },
-    '../shared/constants.js': { DODGE_MAX_CHARGES: 2, DODGE_RECHARGE_SEC: 1 },
+    '../shared/constants.js': { DODGE_RECHARGE_SEC: 1, TICK_RATE: 30 },
+    '../shared/input-stream.js': { ACTION_BUFFER_TICKS: 8 },
     '../shared/stages.js': stages,
   });
   const grabbed = [];
@@ -782,4 +788,36 @@ test('local catch-up gives each simulated snapshot its fixed-step time even in o
   assert.equal(receipts.length, 4);
   for (let i = 1; i < receipts.length; i++) assert.ok(Math.abs(receipts[i] - receipts[i - 1] - 1 / 30) < .006);
   assert.ok(Math.abs(receipts[2] - receipts[0] - 2 / 30) < .00001);
+});
+
+test('app-driven practice samples controls before the first tick, with one clock and no sync-pause burst', async () => {
+  let ticks = 0;
+  const order = [], seconds = [];
+  const { LocalSession, botFrames, advanceNow, pendingFrame } = await mockLocalPractice(() => {
+    order.push('sim');
+    assert.equal(botFrames.at(-1)?.id, 'local');
+    return { phase: 'fight', tick: ++ticks };
+  });
+  const local = new LocalSession('stationary');
+  local.driveFromAppFrame();
+  local.on('snap', ({ sampleTime }) => { order.push('snap'); seconds.push(sampleTime); });
+  local.quickMatch(2, 'office');
+  assert.equal(pendingFrame(), undefined);
+  const sample = now => { order.push('input'); local.sendInput({ seq: now, mx: 1 }); };
+  local.advanceFrame(advanceNow(17), sample);
+  assert.equal(ticks, 0);
+  local.advanceFrame(advanceNow(17), sample);
+  assert.deepEqual(order, ['input', 'sim', 'snap']);
+  order.length = 0;
+  local.advanceFrame(advanceNow(101), sample);
+  assert.deepEqual(order, ['input', 'sim', 'snap', 'sim', 'snap', 'sim', 'snap']);
+  assert.ok(Math.abs(seconds[3] - seconds[2] - 1 / 30) < 1e-9);
+  local.setPaused(true);
+  local.advanceFrame(advanceNow(9000), sample);
+  local.setPaused(false);
+  local.advanceFrame(advanceNow(34), sample);
+  assert.equal(ticks, 5);
+  local.dispose();
+  local.advanceFrame(advanceNow(9000), sample);
+  assert.equal(ticks, 5);
 });

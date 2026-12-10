@@ -59,6 +59,11 @@ export function transitionWeight(elapsed: number, duration: number) {
   return t * t * (3 - 2 * t);
 }
 
+/** Let the first visible windup show a little intent without snapping out of the previous pose. */
+export function firstWindupBlendTime(dt: number): number {
+  return clamp(dt * .60, 0, .012);
+}
+
 export function strikePose(ticks: number, totalTicks: number, windup: number, active: number) {
   const end = windup + active;
   const attack = transitionWeight(ticks - windup, 1);

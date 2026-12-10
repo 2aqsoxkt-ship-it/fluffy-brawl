@@ -126,3 +126,45 @@ test('the raised dodge/air poses retain visible leg action and are not snapped t
   assert.ok(before.angleTo(f.rig.thighL.quaternion) > .14);
   assert.ok(later.angleTo(f.rig.calfR.quaternion) > .12);
 });
+
+test('boot chain propagation preserves the entire solved pose and cuts matrix work on the selected rig', async () => {
+  const f = await selectedHuman();
+  assert.ok(f.rig.support.every(s => s.chain?.length > 2));
+  const chains = f.rig.support.map(s => s.chain);
+  const oldMultiply = THREE.Matrix4.prototype.multiplyMatrices;
+  const floor = 2.7;
+  f.actor.position.set(3.23, floor, -9.6);
+  let oldWork = 0, chainWork = 0, corrected = 0;
+  function measure(input, useChain) {
+    f.rig.support.forEach((s, i) => { s.chain = useChain ? chains[i] : undefined; });
+    pose(f, input);
+    const before = f.rig.thighL.quaternion.clone();
+    let matrices = 0, lift;
+    THREE.Matrix4.prototype.multiplyMatrices = function (...args) {
+      matrices++;
+      return oldMultiply.apply(this, args);
+    };
+    try { lift = plantTripoFeet(f.rig, floor); }
+    finally { THREE.Matrix4.prototype.multiplyMatrices = oldMultiply; }
+    const local = f.rig.all.flatMap(b => b.quaternion.toArray());
+    f.actor.updateMatrixWorld(true);
+    const world = f.rig.all.flatMap(b => b.matrixWorld.toArray());
+    return { lift, local, world, matrices, changed: before.angleTo(f.rig.thighL.quaternion) > .0001 };
+  }
+  for (const [action, skill] of [['idle', ''], ['run', ''], ['guard', ''], ['attack', 'combo2'], ['skill1', 'girl_s1'], ['ult', 'girl_ult']]) {
+    for (let i = 0; i < 15; i++) {
+      const input = { ...common, action, skill, actT: i * .83, time: 9 + i * .035, stridePhase: i * .31 };
+      const old = measure(input, false);
+      const next = measure(input, true);
+      if (next.changed) corrected++;
+      const near = (a, b) => a.every((value, at) => Math.abs(value - b[at]) < 1e-10);
+      assert.ok(near(old.local, next.local), action + ': local bone result');
+      assert.ok(near(old.world, next.world), action + ': complete rendered bone hierarchy');
+      assert.ok(Math.abs(old.lift - next.lift) < 1e-10);
+      oldWork += old.matrices;
+      chainWork += next.matrices;
+    }
+  }
+  assert.ok(corrected > 0, 'test exercises corrective IK, not only empty work');
+  assert.ok(chainWork < oldWork * .7, 'recalculation is limited to joint chains');
+});

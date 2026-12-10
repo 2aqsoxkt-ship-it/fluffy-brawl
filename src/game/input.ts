@@ -5,9 +5,10 @@ import { DEFAULT_SKILL_LOADOUT, resolveLoadout } from '../shared/loadouts.js';
 import type { SkillLoadout } from '../shared/loadouts.js';
 import type { SkillUpgradeSlot } from '../shared/upgrades.js';
 
-import { DODGE_MAX_CHARGES, DODGE_RECHARGE_SEC } from '../shared/constants.js';
+import { DODGE_RECHARGE_SEC, TICK_RATE } from '../shared/constants.js';
 import { DEFAULT_STAGE, groundHeight, stageEdgeContact, stageGroundRay } from '../shared/stages.js';
 import type { StageDefinition } from '../shared/stages.js';
+import { ACTION_BUFFER_TICKS } from '../shared/input-stream.js';
 import type { ActionInput } from '../shared/input-stream.js';
 import { getUtility } from '../shared/utility.js';
 import type { UtilityId } from '../shared/utility.js';
@@ -35,6 +36,9 @@ interface PendingPress {
 }
 
 const STICK_RADIUS = 56;
+const AIM_DRAG_PX = 16;
+const GUARD_HOLD_MS = 170;
+const CHARGE_HOLD_MS = 340;
 
 export function stickVector(dx: number, dy: number) {
   const radius = Math.hypot(dx, dy);
@@ -52,6 +56,8 @@ export class TouchInput {
   dash = false;
   private pending: PendingPress[] = [];
   private aimRay = new THREE.Raycaster();
+  private aimNdc = new THREE.Vector2();
+  private aimHit = new THREE.Vector3();
   private projectedAim = new THREE.Vector3();
   guardHeld = false;
   camera: THREE.Camera | null = null;
@@ -62,6 +68,10 @@ export class TouchInput {
   private knob: HTMLDivElement;
   private pad: HTMLDivElement;
   private reticle: HTMLDivElement;
+  private aimCancel: HTMLDivElement;
+  private inputTip: HTMLDivElement;
+  private tipTimer: number | null = null;
+  private pressedTimers = new Map<HTMLButtonElement, number>();
   private stickId: number | null = null;
   private stickOrigin = { x: 0, y: 0 };
   private buttons = new Map<ActionKind, HTMLButtonElement>();
@@ -69,6 +79,8 @@ export class TouchInput {
   private skillMeta = new Map<SkillControlKind, HTMLElement>();
   private upgradeButtons = new Map<SkillControlKind, HTMLButtonElement>();
   private skillBlocks = new Map<ActionInput, CastBlock>();
+  private bufferableSkills = new Set<ActionInput>();
+  private dodgeBlock: CastBlock | null = null;
   private inputLocked = false;
   private disarmed = false;
   private onUpgrade?: (slot: SkillUpgradeSlot) => void;
@@ -78,23 +90,24 @@ export class TouchInput {
   private utilityReady = false;
   private cdMaps = new Map<ActionKind, HTMLDivElement>();
   private cdTexts = new Map<ActionKind, HTMLSpanElement>();
+  private cdDegrees = new Map<ActionKind, number>();
   private holdAttack: number | null = null;
   private atkDownAt = 0;
-  private atkCharged = false;
   private dodgeDownAt = 0;
   private dodgeTimer: number | null = null;
-  private dodgeGuardActive = false;
   private dodgeDotsEl!: HTMLDivElement;
-  private aim: { kind: ActionKind; id: number; startX: number; startY: number; moved: boolean; point: THREE.Vector3 | null; cx: number; cy: number } | null = null;
+  private aim: { kind: ActionKind; id: number; startX: number; startY: number; moved: boolean; cx: number; cy: number } | null = null;
   private keys = new Set<string>();
   private charId: 'duo' | 'office' | 'girl' = 'girl';
   private keyHandler: (e: KeyboardEvent) => void;
   private keyUpHandler: (e: KeyboardEvent) => void;
-  private releaseStickHandler: (e: PointerEvent) => void;
-  private onFocusLost?: () => void;
+  private onFocusLost?: (mode: 'reset' | 'release') => void;
+  private onImmediatePress?: () => void;
+  private rotated = window.innerHeight > window.innerWidth;
+  private viewportChangeHandler = () => { this.cancelAimRect = null; this.syncViewportBasis(); };
   private blurHandler = () => {
     this.clearHeldControls();
-    this.onFocusLost?.();
+    this.onFocusLost?.('reset');
   };
   private visibilityHandler = () => { if (document.hidden) this.blurHandler(); };
   private onGesture: () => void;
@@ -121,6 +134,8 @@ export class TouchInput {
         <button type="button" class="btn btn-utility" data-a="utility" aria-label="闪步，战术技，快捷键 F" aria-keyshortcuts="F" aria-disabled="true"><span class="utility-hint" aria-hidden="true">F</span><span class="ico" aria-hidden="true">↗</span><em class="label">闪步</em><div class="cd" aria-hidden="true"></div><span class="cdt" aria-hidden="true"></span></button>
       </div>
       <div class="aim-reticle"><div class="r-ring"></div><div class="r-dot"></div></div>
+      <div class="aim-cancel" aria-hidden="true">拖到这里取消</div>
+      <div class="control-input-tip" role="status" aria-live="polite"></div>
     `;
     host.appendChild(this.root);
     this.stickZone = this.root.querySelector('.stick-zone')!;
@@ -128,6 +143,8 @@ export class TouchInput {
     this.knob = this.root.querySelector('.stick-knob')!;
     this.pad = this.root.querySelector('.pad')!;
     this.reticle = this.root.querySelector('.aim-reticle')!;
+    this.aimCancel = this.root.querySelector('.aim-cancel')!;
+    this.inputTip = this.root.querySelector('.control-input-tip')!;
     this.dodgeDotsEl = this.root.querySelector('.btn-dodge .charges') as HTMLDivElement;
 
     for (const el of Array.from(this.root.querySelectorAll<HTMLButtonElement>('.btn'))) {
@@ -171,18 +188,20 @@ export class TouchInput {
     this.keyUpHandler = (e) => this.onKey(e, false);
     window.addEventListener('keydown', this.keyHandler);
     window.addEventListener('keyup', this.keyUpHandler);
-    // 多点触控修复：仅当抬起的是操控摇杆的那根手指时才重置摇杆，避免右手点普攻/技能打断左手摇杆
-    this.releaseStickHandler = (e: PointerEvent) => {
-      if (this.stickId !== null && e.pointerId === this.stickId) this.resetStick();
-    };
-    window.addEventListener('pointerup', this.releaseStickHandler);
-    window.addEventListener('pointercancel', this.releaseStickHandler);
+    // Use the originating pointer, not its final hit target. Capture-phase handlers
+    // also work when a webview can't capture a pointer or an overlay stops bubbling.
+    window.addEventListener('pointermove', this.movePointer, true);
+    window.addEventListener('pointerup', this.releasePointer, true);
+    window.addEventListener('pointercancel', this.cancelPointer, true);
+    window.addEventListener('resize', this.viewportChangeHandler);
+    window.addEventListener('orientationchange', this.viewportChangeHandler);
     window.addEventListener('blur', this.blurHandler);
     document.addEventListener('visibilitychange', this.visibilityHandler);
   }
 
   setUpgradeHandler(handler: (slot: SkillUpgradeSlot) => void) { this.onUpgrade = handler; }
-  setFocusLostHandler(handler: () => void) { this.onFocusLost = handler; }
+  setFocusLostHandler(handler: (mode: 'reset' | 'release') => void) { this.onFocusLost = handler; }
+  setImmediatePressHandler(handler: () => void) { this.onImmediatePress = handler; }
 
   setUtility(raw?: UtilityId) {
     const utility = getUtility(raw);
@@ -232,7 +251,7 @@ export class TouchInput {
 
   /** 将屏幕触控坐标映射为（可能已 CSS 旋转 90° 的）横屏逻辑坐标 */
   private toAppPoint(clientX: number, clientY: number) {
-    if (document.body.classList.contains('force-landscape')) {
+    if (this.rotated) {
       return { x: clientY, y: window.innerWidth - clientX, w: window.innerHeight, h: window.innerWidth };
     }
     return { x: clientX, y: clientY, w: window.innerWidth, h: window.innerHeight };
@@ -241,8 +260,9 @@ export class TouchInput {
   private bindStick() {
     const zone = this.stickZone;
     zone.addEventListener('pointerdown', (e) => {
-      if (!this.enabled || this.inputLocked) return;
-      if (this.stickId !== null) return;
+      if (e.button !== 0 || !this.enabled || this.inputLocked || this.stickId !== null) return;
+      this.syncViewportBasis();
+      e.preventDefault();
       this.stickId = e.pointerId;
       const pt = this.toAppPoint(e.clientX, e.clientY);
       this.stickOrigin = { x: pt.x, y: pt.y };
@@ -251,21 +271,73 @@ export class TouchInput {
       this.stick.classList.add('active');
       this.knob.style.transform = 'translate(-50%,-50%)';
       this.moveStick(pt.x, pt.y);
-      zone.setPointerCapture(e.pointerId);
+      this.capture(zone, e.pointerId);
       this.onGesture();
     });
-    zone.addEventListener('pointermove', (e) => {
-      if (this.stickId !== e.pointerId) return;
+    zone.addEventListener('lostpointercapture', this.cancelPointer);
+  }
+
+  private capture(el: HTMLElement, id: number) {
+    // Input remains owned by id through our window listeners if capture fails.
+    try { el.setPointerCapture(id); } catch {}
+  }
+
+  private syncViewportBasis() {
+    const rotated = window.innerHeight > window.innerWidth;
+    if (rotated === this.rotated) return false;
+    this.rotated = rotated;
+    this.blurHandler();
+    return true;
+  }
+
+  private movePointer = (e: PointerEvent) => {
+    const aim = this.aim?.id === e.pointerId ? this.aim : null;
+    if (this.stickId !== e.pointerId && !aim) return;
+    if (this.syncViewportBasis()) return;
+    if (aim) {
+      this.trackAim(aim, e);
+    } else {
       const pt = this.toAppPoint(e.clientX, e.clientY);
       this.moveStick(pt.x, pt.y);
-    });
-    const end = (e: PointerEvent) => {
-      if (this.stickId !== e.pointerId) return;
+    }
+  };
+
+  private releasePointer = (e: PointerEvent) => { this.endPointer(e, true); };
+  private cancelPointer = (e: PointerEvent) => { this.endPointer(e, false); };
+
+  private endPointer(e: PointerEvent, commit: boolean) {
+    if (this.syncViewportBasis()) return;
+    const id = e.pointerId;
+    if (this.stickId === id) {
+      const moving = this.mag > 0;
       this.resetStick();
-    };
-    zone.addEventListener('pointerup', end);
-    zone.addEventListener('pointercancel', end);
-    zone.addEventListener('lostpointercapture', end);
+      if (moving) this.onFocusLost?.('release');
+    }
+    for (const [kind, pointer] of this.activePointers) {
+      if (pointer !== id) continue;
+      this.activePointers.delete(kind);
+      const button = this.buttons.get(kind)!;
+      button.classList.remove('press', 'charged', 'guarding');
+      if (kind === 'attack') {
+        this.stopHoldAttack();
+        if (commit && e.timeStamp - this.atkDownAt >= CHARGE_HOLD_MS) this.fire('charge');
+      } else if (kind === 'dodge') {
+        const wasGuarding = this.guardHeld;
+        this.stopDodgeHold();
+        if (commit && e.timeStamp - this.dodgeDownAt < GUARD_HOLD_MS) this.fire('dodge');
+        if (wasGuarding) this.onFocusLost?.('release');
+      } else if (this.aim?.id === id) {
+        const aim = this.aim;
+        if (commit) this.trackAim(aim, e);
+        const manual = commit && aim.moved;
+        const point = manual ? this.aimPoint(aim) : null;
+        this.clearAimVisuals();
+        if (commit && (!manual || point)) this.fire(kind, point);
+        else if (commit) this.showTip('已取消');
+      }
+      if (button.hasPointerCapture(id)) button.releasePointerCapture(id);
+      break;
+    }
   }
 
   private resetStick() {
@@ -301,99 +373,45 @@ export class TouchInput {
   private bindButton(el: HTMLButtonElement, kind: ActionKind) {
     const aimable = kind === 's1' || kind === 's2' || kind === 's3';
     el.addEventListener('pointerdown', (e) => {
-      if (!this.canPress(kind) || this.activePointers.has(kind) || (aimable && this.aim)) return;
+      if (e.button !== 0 || !this.enabled) return;
+      this.syncViewportBasis();
+      if (this.activePointers.has(kind) || (aimable && this.aim)) return;
+      if (!this.canPress(kind, true)) {
+        this.showBlocked(kind);
+        return;
+      }
       this.activePointers.set(kind, e.pointerId);
       e.preventDefault();
-      this.onGesture();
+      this.capture(el, e.pointerId);
       el.classList.add('press');
-      el.setPointerCapture(e.pointerId);
+      this.onGesture();
       if (kind === 'attack') {
-        this.atkDownAt = performance.now();
-        this.atkCharged = false;
-        this.fire('attack');
+        this.atkDownAt = e.timeStamp;
         this.stopHoldAttack();
         this.holdAttack = window.setTimeout(() => {
-          this.atkCharged = true;
-          el.classList.add('charged');
-        }, 340);
+          this.holdAttack = null;
+          if (this.activePointers.get(kind) === e.pointerId && this.canPress('charge')) {
+            el.classList.add('charged');
+          }
+        }, CHARGE_HOLD_MS);
+        this.fire('attack');
       } else if (kind === 'dodge') {
-        this.dodgeDownAt = performance.now();
-        this.dodgeGuardActive = false;
-        if (this.dodgeTimer) clearTimeout(this.dodgeTimer);
+        this.dodgeDownAt = e.timeStamp;
+        this.stopDodgeHold();
         this.dodgeTimer = window.setTimeout(() => {
-          this.dodgeGuardActive = true;
-          this.guardHeld = true;
-          el.classList.add('guarding');
-        }, 170);
+          this.dodgeTimer = null;
+          if (this.activePointers.get(kind) === e.pointerId && !this.inputLocked) {
+            this.guardHeld = true;
+            el.classList.add('guarding');
+          }
+        }, GUARD_HOLD_MS);
       } else if (aimable) {
-        const pt = this.toAppPoint(e.clientX, e.clientY);
-        this.aim = { kind, id: e.pointerId, startX: pt.x, startY: pt.y, moved: false, point: null, cx: e.clientX, cy: e.clientY };
+        this.aim = { kind, id: e.pointerId, startX: e.clientX, startY: e.clientY, moved: false, cx: e.clientX, cy: e.clientY };
       } else {
         this.fire(kind);
       }
     });
-    el.addEventListener('pointermove', (e) => {
-      if (!this.aim || this.aim.id !== e.pointerId) return;
-      if (!this.canPress(this.aim.kind)) { this.cancelAim(); return; }
-      const pt = this.toAppPoint(e.clientX, e.clientY);
-      if (!this.aim.moved && Math.hypot(pt.x - this.aim.startX, pt.y - this.aim.startY) > 16) this.aim.moved = true;
-      this.aim.cx = e.clientX;
-      this.aim.cy = e.clientY;
-    });
-    const up = (e: PointerEvent) => {
-      if (this.activePointers.get(kind) !== e.pointerId) return;
-      this.activePointers.delete(kind);
-      el.classList.remove('press', 'charged', 'guarding');
-      if (kind === 'attack') {
-        this.stopHoldAttack();
-        if (this.atkCharged || performance.now() - this.atkDownAt >= 340) {
-          this.fire('charge');
-        }
-        this.atkCharged = false;
-      }
-      if (kind === 'dodge') {
-        if (this.dodgeTimer) {
-          clearTimeout(this.dodgeTimer);
-          this.dodgeTimer = null;
-        }
-        if (this.dodgeGuardActive) {
-          this.guardHeld = false;
-          this.dodgeGuardActive = false;
-        } else if (performance.now() - this.dodgeDownAt < 260) {
-          this.fire('dodge');
-        }
-      }
-      if (this.aim && this.aim.id === e.pointerId) {
-        if (this.aim.moved) {
-          this.aim.cx = e.clientX;
-          this.aim.cy = e.clientY;
-          this.refreshAim();
-        }
-        const p = this.aim.moved ? this.aim.point : null;
-        this.aim = null;
-        this.reticle.classList.remove('show');
-        this.fire(kind, p);
-      }
-    };
-    el.addEventListener('pointerup', up);
-    const cancel = (e: PointerEvent) => {
-      if (this.activePointers.get(kind) !== e.pointerId) return;
-      this.activePointers.delete(kind);
-      el.classList.remove('press', 'charged', 'guarding');
-      if (kind === 'dodge') {
-        if (this.dodgeTimer) clearTimeout(this.dodgeTimer);
-        this.dodgeTimer = null;
-        this.guardHeld = false;
-        this.dodgeGuardActive = false;
-      }
-      if (this.aim?.kind === kind) {
-        this.aim = null;
-        this.reticle.classList.remove('show');
-      }
-      if (kind === 'attack') this.stopHoldAttack();
-    };
-    el.addEventListener('pointercancel', cancel);
-    el.addEventListener('lostpointercapture', cancel);
+    el.addEventListener('lostpointercapture', this.cancelPointer);
   }
 
   private stopHoldAttack() {
@@ -403,30 +421,103 @@ export class TouchInput {
     }
   }
 
-  private fire(kind: ActionInput, aim?: THREE.Vector3 | null) {
-    if (!this.canPress(kind) || this.pending.length >= 12) return;
-    if (kind === 'utility' && this.pending.some(press => press.kind === 'utility')) return;
-    const mv = this.moveVector();
-    this.pending.push({ kind, mx: mv.x, mz: mv.z, aimX: aim?.x ?? null, aimZ: aim?.z ?? null });
+  private stopDodgeHold() {
+    if (this.dodgeTimer !== null) {
+      clearTimeout(this.dodgeTimer);
+      this.dodgeTimer = null;
+    }
+    this.guardHeld = false;
   }
 
-  private canPress(kind: ActionInput) {
+  private fire(kind: ActionInput, aim?: THREE.Vector3 | null) {
+    if (!this.canPress(kind)) { this.showBlocked(kind); return; }
+    if (this.pending.length >= 12) return;
+    const buffered = this.bufferableSkills?.has(kind);
+    if ((kind === 'utility' || buffered) && this.pending.some(press => press.kind === kind)) return;
+    const mv = this.moveVector();
+    this.pending.push({ kind, mx: mv.x, mz: mv.z, aimX: aim?.x ?? null, aimZ: aim?.z ?? null });
+    const button = this.buttons?.get(kind === 'charge' ? 'attack' : kind);
+    if (button && this.pressedTimers) {
+      const prior = this.pressedTimers.get(button);
+      if (prior !== undefined) clearTimeout(prior);
+      button.classList.add('input-received');
+      this.pressedTimers.set(button, window.setTimeout(() => {
+        button.classList.remove('input-received');
+        this.pressedTimers.delete(button);
+      }, 125));
+    }
+    if (buffered) this.showTip('待出招');
+    this.onImmediatePress?.();
+  }
+
+  private canPress(kind: ActionInput, holding = false) {
     if (!this.enabled) return false;
     if (kind === 'utility') return this.utilityReady;
     if (this.inputLocked || ((kind === 'attack' || kind === 'charge') && this.disarmed)) return false;
-    return !this.skillBlocks?.has(kind);
+    if (kind === 'dodge') return holding || !this.dodgeBlock;
+    return !this.skillBlocks?.has(kind) || this.bufferableSkills?.has(kind) === true;
+  }
+
+  private showBlocked(kind: ActionInput) {
+    if (!this.enabled) return;
+    if ((kind === 'attack' || kind === 'charge') && this.disarmed) { this.showTip('已被缴械'); return; }
+    const block = this.skillBlocks?.get(kind) ?? (kind === 'dodge' ? this.dodgeBlock : null);
+    const reason = block ? CAST_BLOCK_TEXT[block] : kind === 'utility' ? '战术技未就绪' : '当前不可用';
+    this.showTip(reason);
+  }
+
+  private showTip(value: string) {
+    if (!this.inputTip) return;
+    if (this.inputTip.textContent !== value) this.inputTip.textContent = value;
+    if (this.tipTimer !== null) clearTimeout(this.tipTimer);
+    this.inputTip.classList.add('show');
+    this.tipTimer = window.setTimeout(() => {
+      this.inputTip.classList.remove('show');
+      this.inputTip.textContent = '';
+      this.tipTimer = null;
+    }, 650);
   }
 
   private cancelAim() {
     const aim = this.aim;
     if (!aim) return;
-    this.aim = null;
-    this.reticle.classList.remove('show');
+    this.clearAimVisuals();
     if (this.activePointers.get(aim.kind) !== aim.id) return;
     this.activePointers.delete(aim.kind);
     const button = this.buttons.get(aim.kind);
     button?.classList.remove('press');
     if (button?.hasPointerCapture(aim.id)) button.releasePointerCapture(aim.id);
+  }
+
+  private clearAimVisuals() {
+    this.aim = null;
+    this.reticle.classList.remove('show');
+    this.aimCancel?.classList.remove('show', 'active');
+    this.cancelAimRect = null;
+  }
+
+  private trackAim(aim: NonNullable<TouchInput['aim']>, e: PointerEvent) {
+    if (!aim.moved && Math.hypot(e.clientX - aim.startX, e.clientY - aim.startY) >= AIM_DRAG_PX) {
+      aim.moved = true;
+      this.aimCancel.classList.add('show');
+    }
+    aim.cx = e.clientX;
+    aim.cy = e.clientY;
+    if (aim.moved) this.aimCancel.classList.toggle('active', this.overCancel(aim));
+  }
+
+  private cancelAimRect: DOMRect | null = null;
+
+  private overCancel(aim: NonNullable<TouchInput['aim']>) {
+    const rect = this.cancelAimRect ??= this.aimCancel.getBoundingClientRect();
+    return aim.cx >= rect.left && aim.cx <= rect.right && aim.cy >= rect.top && aim.cy <= rect.bottom;
+  }
+
+  private aimPoint(aim: NonNullable<TouchInput['aim']>) {
+    if (this.overCancel(aim)) return null;
+    const pt = this.toAppPoint(aim.cx, aim.cy);
+    if (pt.x < 0 || pt.y < 0 || pt.x > pt.w || pt.y > pt.h) return null;
+    return this.screenToGround(pt.x, pt.y, pt.w, pt.h, this.aimHit);
   }
 
   get hasPendingPress() { return this.pending.length > 0; }
@@ -436,9 +527,8 @@ export class TouchInput {
     const aim = this.aim;
     if (!this.camera || !aim?.moved) return;
     const pt = this.toAppPoint(aim.cx, aim.cy);
-    const p = this.screenToGround(pt.x, pt.y, pt.w, pt.h);
-    if (!p) return;
-    aim.point = p;
+    const p = this.aimPoint(aim);
+    if (!p) { this.reticle.classList.remove('show'); return; }
     const v = this.projectedAim.copy(p).project(this.camera);
     const x = ((v.x * .5 + .5) * pt.w).toFixed(1);
     const y = ((.5 - v.y * .5) * pt.h).toFixed(1);
@@ -447,9 +537,9 @@ export class TouchInput {
     this.reticle.classList.add('show');
   }
 
-  screenToGround(cx: number, cy: number, w = window.innerWidth, h = window.innerHeight): THREE.Vector3 | null {
+  screenToGround(cx: number, cy: number, w = window.innerWidth, h = window.innerHeight, out = new THREE.Vector3()): THREE.Vector3 | null {
     if (!this.camera) return null;
-    const ndc = new THREE.Vector2((cx / w) * 2 - 1, -(cy / h) * 2 + 1);
+    const ndc = (this.aimNdc ??= new THREE.Vector2()).set((cx / w) * 2 - 1, -(cy / h) * 2 + 1);
     this.camera.updateMatrixWorld();
     this.aimRay.setFromCamera(ndc, this.camera);
     const ray = this.aimRay.ray;
@@ -458,7 +548,7 @@ export class TouchInput {
     // 拖出擂台时仍然允许瞄到边缘；擂台内始终取射线遇到的第一块地面。
     const t = -ray.origin.y / ray.direction.y;
     if (!ground && (t < 0 || t > 240)) return null;
-    const hit = ground ? new THREE.Vector3(ground.x, ground.y, ground.z) : ray.at(t, new THREE.Vector3());
+    const hit = ground ? out.set(ground.x, ground.y, ground.z) : ray.at(t, out);
     const edge = stageEdgeContact(this.stage, hit.x, hit.z, 0);
     if (!ground && !edge) return null;
     if (edge) { hit.x = edge.x; hit.z = edge.z; }
@@ -543,7 +633,6 @@ export class TouchInput {
     const kit = this.skillKit!;
     this.setCd('s1', me.cd1, kit.skills[0].cd);
     this.setCd('s2', me.cd2, kit.skills[1].cd);
-    this.setCd('s3', me.cd3, kit.skills[2].cd);
     this.setCd('dodge', me.dodgeCharges === 0 ? me.cdDodge : 0, DODGE_RECHARGE_SEC);
     if (this.dodgeDotsEl) {
       const dots = this.dodgeDotsEl.querySelectorAll('i');
@@ -556,11 +645,13 @@ export class TouchInput {
     if (locked && !this.inputLocked) this.clearHeldControls();
     this.inputLocked = locked;
     this.disarmed = hasActiveStatus(me, 'disarmed');
+    this.dodgeBlock = me.dodgeCharges <= 0 ? 'cooldown'
+      : me.canDodgeCancel === false ? 'control' : null;
     this.updateUtility(me, fighting && !snap.cinematic);
     const special = fighting && !snap.cinematic && (me.mechanicReady?.remainingSec ?? 0) > 0
       ? me.mechanicReady?.id : undefined;
     const canReturn = special === 'landing-perch';
-    if (canReturn) this.setCd('s3', 0, 1);
+    this.setCd('s3', canReturn ? 0 : me.cd3, kit.skills[2].cd);
     this.buttons.get('dodge')?.classList.toggle('mechanic-ready', special === 'air-brake' && me.dodgeCharges > 0);
     const cooldowns = [me.cd1, me.cd2, me.cd3] as const;
     for (const { kind, index } of SKILL_CONTROLS) {
@@ -568,7 +659,18 @@ export class TouchInput {
       const cost = index === 3 ? me.ultStaminaCost ?? definition.staminaCost
         : me.skillCosts?.[index] ?? definition.staminaCost;
       const actionReady = index === 2 && canReturn;
-      const block = castBlock(me, fighting, Boolean(snap.cinematic), index, cost, index === 3 ? 0 : cooldowns[index]);
+      const cd = index === 3 ? 0 : cooldowns[index];
+      let block = castBlock(me, fighting, Boolean(snap.cinematic), index, cost, cd);
+      const ordinaryWait = me.skillWaitTicks;
+      // A legacy snapshot can only advertise immediate casts. Modern servers
+      // report the exact window; do not buffer a second ultimate or a hard block.
+      if (index < 3 && !actionReady && ordinaryWait !== undefined && ordinaryWait > 0 && !block) block = 'busy';
+      if (index < 3 && (block === 'busy' || block === 'cooldown') && ordinaryWait !== undefined &&
+          Math.max(ordinaryWait, Math.ceil(cd * TICK_RATE - 1e-6)) <= ACTION_BUFFER_TICKS) {
+        this.bufferableSkills.add(kind);
+      } else {
+        this.bufferableSkills.delete(kind);
+      }
       if (block) this.skillBlocks.set(kind, block);
       else this.skillBlocks.delete(kind);
       const level = me.skillLevels?.[index] ?? 1;
@@ -579,7 +681,8 @@ export class TouchInput {
       const button = this.buttons.get(kind)!;
       button.classList.toggle('mechanic-ready', actionReady && !block);
       const label = actionReady && !block ? '再按技能三返回起点' :
-        definition.name + '，体力 ' + cost + (level === 2 ? '，已强化' : '') + (block ? '，' + CAST_BLOCK_TEXT[block] : '');
+        definition.name + '，体力 ' + cost + (level === 2 ? '，已强化' : '') +
+        (this.bufferableSkills.has(kind) ? '，可预输入' : block ? '，' + CAST_BLOCK_TEXT[block] : '');
       if (button.getAttribute('aria-label') !== label) button.setAttribute('aria-label', label);
       this.syncSkillAvailability(kind, button);
       button.classList.toggle('skill-no-stamina', block === 'stamina');
@@ -597,7 +700,8 @@ export class TouchInput {
     }
     const ultBtn = this.buttons.get('ult')!;
     ultBtn.classList.toggle('ready', this.canPress('ult'));
-    ultBtn.style.setProperty('--ep', `${Math.min(100, me.energy)}%`);
+    const ep = `${Math.min(100, Math.floor(me.energy))}%`;
+    if (ultBtn.style.getPropertyValue('--ep') !== ep) ultBtn.style.setProperty('--ep', ep);
     const atk = this.buttons.get('attack')!;
     const attackLeft = me.attackCooldown ?? 0;
     this.setCd('attack', attackLeft, me.attackCooldownTotal ?? 0);
@@ -608,7 +712,6 @@ export class TouchInput {
     atk.classList.toggle('mechanic-ready', special === 'fetch-tag' || special === 'air-bridge');
     this.root.classList.toggle('dim', !me.alive);
     this.charId = me.charId;
-    void DODGE_MAX_CHARGES;
   }
 
   private syncSkillAvailability(kind: SkillControlKind, button = this.buttons?.get(kind)) {
@@ -649,9 +752,14 @@ export class TouchInput {
     const txt = this.cdTexts.get(kind);
     if (!el || !txt) return;
     const k = total > 0 ? Math.max(0, Math.min(1, remain / total)) : 0;
-    el.style.setProperty('--cd', `${k * 360}deg`);
-    el.classList.toggle('on', k > 0.01);
-    txt.textContent = remain > 0.15 ? (remain >= 1 ? String(Math.ceil(remain)) : remain.toFixed(1)) : '';
+    const degrees = Math.round(k * 180) * 2;
+    if (this.cdDegrees?.get(kind) !== degrees) {
+      this.cdDegrees?.set(kind, degrees);
+      el.style.setProperty('--cd', `${degrees}deg`);
+      el.classList.toggle('on', degrees > 3);
+    }
+    const text = remain > 0.15 ? (remain >= 1 ? String(Math.ceil(remain)) : remain.toFixed(1)) : '';
+    if (txt.textContent !== text) txt.textContent = text;
   }
 
   setEnabled(v: boolean) {
@@ -665,27 +773,37 @@ export class TouchInput {
 
   private clearHeldControls() {
     this.stopHoldAttack();
-    if (this.dodgeTimer !== null) { clearTimeout(this.dodgeTimer); this.dodgeTimer = null; }
-    this.atkCharged = this.guardHeld = this.dodgeGuardActive = false;
+    this.stopDodgeHold();
     this.pending.length = 0;
     this.keys.clear();
     this.resetStick();
-    this.aim = null;
-    this.reticle.classList.remove('show');
+    this.clearAimVisuals();
     for (const [kind, id] of this.activePointers) {
       const button = this.buttons.get(kind)!;
       this.activePointers.delete(kind);
       if (button.hasPointerCapture(id)) button.releasePointerCapture(id);
       button.classList.remove('press', 'charged', 'guarding');
     }
+    for (const [button, timer] of this.pressedTimers ?? []) {
+      clearTimeout(timer);
+      button.classList.remove('input-received');
+    }
+    this.pressedTimers?.clear();
+    if (this.tipTimer != null) clearTimeout(this.tipTimer);
+    this.tipTimer = null;
+    this.inputTip?.classList.remove('show');
+    if (this.inputTip) this.inputTip.textContent = '';
   }
 
   destroy() {
     this.setEnabled(false);
     window.removeEventListener('keydown', this.keyHandler);
     window.removeEventListener('keyup', this.keyUpHandler);
-    window.removeEventListener('pointerup', this.releaseStickHandler);
-    window.removeEventListener('pointercancel', this.releaseStickHandler);
+    window.removeEventListener('pointermove', this.movePointer, true);
+    window.removeEventListener('pointerup', this.releasePointer, true);
+    window.removeEventListener('pointercancel', this.cancelPointer, true);
+    window.removeEventListener('resize', this.viewportChangeHandler);
+    window.removeEventListener('orientationchange', this.viewportChangeHandler);
     window.removeEventListener('blur', this.blurHandler);
     document.removeEventListener('visibilitychange', this.visibilityHandler);
     this.root.remove();

@@ -1,0 +1,192 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { stripTypeScriptTypes } from 'node:module';
+import { test } from 'node:test';
+import vm from 'node:vm';
+import * as THREE from 'three';
+
+const source = stripTypeScriptTypes(readFileSync(new URL('../src/game/input.ts', import.meta.url), 'utf8'), { mode: 'transform' })
+  .replace(/^import .*$/gm, '').replace(/^export /gm, '');
+const readinessSource = stripTypeScriptTypes(readFileSync(new URL('../src/game/cast-readiness.ts', import.meta.url), 'utf8'), { mode: 'transform' })
+  .replace(/^import .*$/gm, '').replace(/^export /gm, '');
+const readiness = new vm.Script(readinessSource + '\n;({castBlock,CAST_BLOCK_TEXT,hasActiveStatus});').runInNewContext({ ULT_COST: 100 });
+
+class EventTarget {
+  listeners = new Map();
+  addEventListener(kind, fn) { this.listeners.set(kind, [...(this.listeners.get(kind) ?? []), fn]); }
+  removeEventListener(kind, fn) { this.listeners.set(kind, this.listeners.get(kind)?.filter(f => f !== fn) ?? []); }
+  emit(kind, event = {}) {
+    const e = { button: 0, pointerType: 'touch', pointerId: 1, clientX: 0, clientY: 0, timeStamp: 0,
+      preventDefault() {}, stopPropagation() {}, ...event };
+    for (const f of this.listeners.get(kind) ?? []) f(e);
+  }
+}
+class Elem extends EventTarget {
+  children = new Map();
+  captured = new Set();
+  attrs = new Map();
+  dataset = {};
+  textContent = '';
+  classes = new Set();
+  classList = {
+    add: (...names) => names.forEach(n => this.classes.add(n)),
+    remove: (...names) => names.forEach(n => this.classes.delete(n)),
+    contains: name => this.classes.has(name),
+    toggle: (name, on) => on ? this.classes.add(name) : this.classes.delete(name),
+  };
+  styles = new Map();
+  style = { setProperty: (key, value) => this.styles.set(key, value), getPropertyValue: key => this.styles.get(key) };
+  appendChild() {}
+  append() {}
+  querySelector(name) {
+    if (!this.children.has(name)) this.children.set(name, new Elem());
+    return this.children.get(name);
+  }
+  querySelectorAll(name) {
+    if (name === '.btn') return ['attack','s1','s2','s3','dodge','ult','swap','utility'].map(k => {
+      const b = this.querySelector(k); b.dataset.a = k; return b;
+    });
+    return [];
+  }
+  getBoundingClientRect() { return { left: 720, right: 800, top: 10, bottom: 78 }; }
+  setAttribute(k, v) { this.attrs.set(k, v); }
+  getAttribute(k) { return this.attrs.get(k); }
+  setPointerCapture(id) { this.captured.add(id); }
+  hasPointerCapture(id) { return this.captured.has(id); }
+  releasePointerCapture(id) { this.captured.delete(id); }
+}
+function fixture() {
+  const window = Object.assign(new EventTarget(), { innerWidth: 844, innerHeight: 390 });
+  const timers = new Map(); let nextTimer = 0, now = 0;
+  window.setTimeout = f => { timers.set(++nextTimer, f); return nextTimer; };
+  const document = Object.assign(new EventTarget(), { body: new Elem(), createElement: () => new Elem() });
+  const skill = { name: '技能', icon: '✦', tags: [], cd: 4, staminaCost: 20 };
+  const ctx = { window, document, HTMLElement: Elem, performance: {now: () => now}, clearTimeout: id => timers.delete(id),
+    THREE, DEFAULT_STAGE: {}, DODGE_RECHARGE_SEC: 2, ACTION_BUFFER_TICKS: 8, TICK_RATE: 30,
+    DEFAULT_SKILL_LOADOUT: ['base','base','base'],
+    resolveLoadout: () => ({ skills: [skill,skill,skill], ult: skill }), getChar: () => ({ color2:'#fff' }),
+    ...readiness,
+    getUtility: () => ({ id: 'blink', name: '闪步', cooldownSec: 20 }),
+  };
+  const { TouchInput } = new vm.Script(source + '\n;({TouchInput});').runInNewContext(ctx);
+  const input = new TouchInput(new Elem(), () => {});
+  input.camera = new THREE.PerspectiveCamera();
+  input.screenToGround = (x,y) => y >= 100 ? new THREE.Vector3(x/20, 0, y/20) : null;
+  const user = (el, kind, e = {}) => {
+    const record = { timeStamp: now, ...e };
+    // Bubble to the shared owner after element-level listeners.
+    if (el !== window) el.emit(kind, record);
+    window.emit(kind, record);
+  };
+  const btn = key => input.buttons.get(key);
+  return { input, window, document, btn, user, timers, at: time => now = time };
+}
+
+test('final flick coordinates determine manual aim even without an intermediate pointermove', () => {
+  const { input, user, btn } = fixture();
+  user(btn('s1'), 'pointerdown', {clientX: 750, clientY: 270});
+  user(btn('s1'), 'pointerup', {clientX: 460, clientY: 210});
+  const manual = input.buildFrame(1);
+  assert.deepEqual([manual.s1, manual.aimX, manual.aimZ], [true, 23, 10.5]);
+});
+
+test('dragging into invalid ground or the explicit cancel target queues no cast, never stale auto-aim', () => {
+  const { input, user, btn } = fixture();
+  user(btn('s1'), 'pointerdown', {clientX: 750, clientY: 270});
+  user(btn('s1'), 'pointermove', {clientX: 450, clientY: 210});
+  input.refreshAim();
+  user(btn('s1'), 'pointerup', {clientX: 480, clientY: 20});
+  assert.equal(input.buildFrame(1).s1, false);
+  input.screenToGround = () => new THREE.Vector3(1,0,1);
+  user(btn('s1'), 'pointerdown', {clientX: 750, clientY: 270});
+  user(btn('s1'), 'pointermove', {clientX: 735, clientY: 40});
+  user(btn('s1'), 'pointerup', {clientX: 735, clientY: 40});
+  assert.equal(input.buildFrame(2).s1, false);
+});
+
+test('two thumbs remain independent when one leaves its element; axis flip drops both and sends neutral once', () => {
+  const { input, user, btn, window } = fixture();
+  const released = [];
+  input.setFocusLostHandler(mode => released.push(mode));
+  user(input.stickZone, 'pointerdown', {pointerId: 11, clientX: 110, clientY: 270});
+  user(window, 'pointermove', {pointerId: 11, clientX: 475, clientY: 270});
+  assert.ok(input.moveVector().x > .99);
+  user(btn('s2'), 'pointerdown', {pointerId: 12, clientX: 750, clientY: 270});
+  user(window, 'pointerup', {pointerId: 12, clientX: 460, clientY: 210});
+  assert.equal(input.buildFrame(1).s2, true);
+  assert.ok(input.moveVector().x > .99);
+  user(btn('s3'), 'pointerdown', {pointerId: 13, clientX: 755, clientY: 245});
+  window.innerWidth = 390; window.innerHeight = 844;
+  window.emit('resize');
+  window.emit('orientationchange');
+  assert.deepEqual(released, ['reset']);
+  assert.equal(input.moveVector().mag, 0);
+  user(window,'pointerup',{pointerId:13});
+  assert.equal(input.buildFrame(2).s3, false);
+});
+
+test('guard-vs-tap timing uses contact timestamps, not ordering of delayed callback and pointerup', () => {
+  const { input, user, btn, at, timers } = fixture();
+  user(btn('dodge'), 'pointerdown', {timeStamp: 10});
+  at(230); [...timers.values()][0]();
+  assert.equal(input.buildFrame(1).guard, true);
+  // The early up timestamp was already recorded by the browser while its event loop was blocked.
+  user(btn('dodge'), 'pointerup', {timeStamp: 95});
+  const tap = input.buildFrame(2);
+  assert.deepEqual([tap.dodge, tap.guard], [true, false]);
+  user(btn('dodge'), 'pointerdown', {timeStamp: 500});
+  // If the long-hold timer is starved, releasing still does not invent a roll.
+  user(btn('dodge'), 'pointerup', {timeStamp: 700});
+  assert.equal(input.buildFrame(3).dodge, false);
+});
+
+test('losing capture discards a dragged skill without touching the other thumb; cancelled guard sends release', () => {
+  const { input, user, btn, window, timers, at } = fixture();
+  const release = [];
+  input.setFocusLostHandler(mode => release.push({mode, ...input.buildFrame(release.length+1)}));
+  user(input.stickZone,'pointerdown',{pointerId: 11, clientX: 110, clientY: 270});
+  user(window,'pointermove',{pointerId: 11, clientX: 475, clientY: 270});
+  user(btn('s2'),'pointerdown',{pointerId: 12, clientX: 750, clientY: 270});
+  user(window,'pointermove',{pointerId: 12, clientX: 460, clientY: 210});
+  user(btn('s2'),'lostpointercapture',{pointerId: 12});
+  user(window,'pointerup',{pointerId: 12, clientX: 460, clientY: 210});
+  assert.equal(input.buildFrame(7).s2, false);
+  assert.ok(input.moveVector().x > .99);
+  user(btn('dodge'),'pointerdown',{pointerId: 13});
+  at(260); [...timers.values()][0]();
+  assert.equal(input.buildFrame(8).guard, true);
+  user(window,'pointercancel',{pointerId: 13});
+  assert.equal(release.length,1);
+  assert.deepEqual([release[0].mode,release[0].mx,release[0].guard,release[0].dodge],['release',1,false,false]);
+});
+
+test('busy tail can send one buffered press while real cooldown remains blocked with immediate feedback', () => {
+  const { input, user, btn } = fixture();
+  const sent = [];
+  input.setImmediatePressHandler(() => sent.push(input.buildFrame(sent.length+1)));
+  const state = {id:'self',alive:true,charId:'duo',action:'skill2',energy:100,stamina:80,dodgeCharges:2,cd1:0,cd2:0,cd3:0};
+  const snapshot = values => input.update({phase:'fight', players:[{...state,...values}]}, 'self');
+  snapshot({skillWaitTicks:9});
+  user(btn('s1'), 'pointerdown');
+  user(btn('s1'), 'pointerup');
+  assert.equal(sent.length, 0);
+  snapshot({skillWaitTicks:8,cd1:8/30});
+  user(btn('s1'), 'pointerdown');
+  user(btn('s1'), 'pointerup');
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].s1, true);
+  snapshot({action:'idle',skillWaitTicks:0,cd1:9/30});
+  user(btn('s1'), 'pointerdown');
+  user(btn('s1'), 'pointerup');
+  assert.equal(sent.length, 1);
+  assert.equal(input.inputTip.textContent, '冷却中');
+  snapshot({skillWaitTicks:4,stamina:19});
+  user(btn('s1'), 'pointerdown');
+  user(btn('s1'), 'pointerup');
+  assert.equal(sent.length,1);
+  assert.equal(input.inputTip.textContent, '体力不足');
+  snapshot({skillWaitTicks:2});
+  user(btn('ult'), 'pointerdown');
+  user(btn('ult'), 'pointerup');
+  assert.equal(sent.length,1,'the ultimate must not buffer during busy recovery');
+});

@@ -238,8 +238,7 @@ export class LocalSession extends Emitter implements SessionLike {
   private last = 0;
   private acc = 0;
   private brains = new Map<string, BotBrain>();
-  private seq = 0;
-  private startAt = 0;
+  private appClock = false;
   charId: CharId = 'girl';
 
   private rules: MatchRules;
@@ -259,8 +258,12 @@ export class LocalSession extends Emitter implements SessionLike {
   }
 
   sendInput(frame: InputFrame) {
-    if (!this.match) return;
-    setPlayerInput(this.match, 'local', frame);
+    if (!this.match || this.paused) return;
+    setPlayerInput(this.match, this.id, frame);
+  }
+
+  clearInput() {
+    if (this.match) setPlayerInput(this.match, this.id, null);
   }
 
   quickMatch(n: 2 | 3, charId: CharId, stageId?: StageId, loadout?: SkillLoadout, utilityId?: UtilityId) {
@@ -292,9 +295,15 @@ export class LocalSession extends Emitter implements SessionLike {
       this.emit('error', { code: 'UPGRADE_UNAVAILABLE', msg: '没有可用升级芯片，或招式已升满' });
     }
   }
+  driveFromAppFrame() {
+    if (this.match) throw new Error('Bind the app frame clock before starting a local match.');
+    this.appClock = true;
+  }
+
   setPaused(paused: boolean) {
     if (this.paused === paused) return;
     this.paused = paused;
+    if (paused) this.clearInput();
     this.acc = 0;
     this.last = performance.now();
   }
@@ -350,7 +359,6 @@ export class LocalSession extends Emitter implements SessionLike {
     if (this.practiceBotMode === 'active') {
       for (const p of roster) if (p.bot) this.brains.set(p.id, new BotBrain(p.id, 0.62));
     }
-    this.seq = 0;
     const start: MatchStartMsg = {
       seed: this.match.seed,
       stageId,
@@ -373,33 +381,38 @@ export class LocalSession extends Emitter implements SessionLike {
     });
     this.last = performance.now();
     this.acc = 0;
-    this.startAt = performance.now();
-    const loop = () => {
-      if (!this.match) return;
-      const now = performance.now();
-      this.acc += this.paused ? 0 : Math.min(Math.max(0, now - this.last), 1000 / 10);
-      this.last = now;
-      let guard = 0;
-      while (!this.paused && this.acc >= 1000 / 30 && guard < 4) {
-        this.acc -= 1000 / 30;
-        guard += 1;
-        const current: MatchState = this.match;
-        for (const [id, brain] of this.brains) setPlayerInput(current, id, brain.update(current));
-        const snap: Snapshot = stepMatch(current);
-        // 本机训练完成目标时，监听器可能同步结束这一局。
-        // Catch-up ticks share a callback, not a timestamp. Keep interpolation evenly spaced.
-        this.emit('snap', { snap: snapshotForArenaViewer(current, snap, 'local'), serverTime: Date.now(), sampleTime: (now - this.acc) / 1000 });
-        if (this.match !== current) return;
-        if (snap.phase === 'ended') {
-          this.stop();
-          return;
-        }
+    if (!this.appClock) this.timer = requestAnimationFrame(this.standaloneFrame);
+  }
+
+  private readonly standaloneFrame = () => {
+    this.timer = null;
+    const current = this.match;
+    this.advanceFrame(performance.now());
+    if (current && this.match === current) this.timer = requestAnimationFrame(this.standaloneFrame);
+  };
+
+  /** In the app: ready input, fixed simulation ticks, then one presentation, in that order. */
+  advanceFrame(now: number, beforeTick?: (nowMs: number) => void) {
+    const current = this.match;
+    if (!current || this.paused || now <= this.last) return;
+    const tickMs = 1000 / 30;
+    this.acc += Math.min(now - this.last, tickMs * 3);
+    this.last = now;
+    if (this.acc < tickMs) return;
+    beforeTick?.(now);
+    if (this.match !== current) return;
+    for (let i = 0; i < 3 && !this.paused && this.acc >= tickMs; i += 1) {
+      this.acc -= tickMs;
+      for (const [id, brain] of this.brains) setPlayerInput(current, id, brain.update(current));
+      const snap: Snapshot = stepMatch(current);
+      // Several catch-up ticks share a frame, not a timestamp.
+      this.emit('snap', { snap: snapshotForArenaViewer(current, snap, 'local'), serverTime: Date.now(), sampleTime: (now - this.acc) / 1000 });
+      if (this.match !== current) return; // A practice objective may end or restart the session in its listener.
+      if (snap.phase === 'ended') {
+        this.stop();
+        return;
       }
-      this.timer = requestAnimationFrame(loop);
-    };
-    this.timer = requestAnimationFrame(loop);
-    void this.startAt;
-    void this.seq;
+    }
   }
 
   dispose() {

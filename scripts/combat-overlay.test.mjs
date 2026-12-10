@@ -28,12 +28,13 @@ async function loadFx() {
   return fx.namespace.Fx;
 }
 
-test('fight traces have distinct cached geometry, preserve world height and dispose only instance materials', async () => {
+test('fight traces preserve world height, share cached geometry and recycle only finished materials', async () => {
   const Fx = await loadFx();
   const fx = new Fx();
   const position = new THREE.Vector3(-3.2, 4.705, 6.10);
   const first = ['duo', 'office', 'girl'].map(charId => fx.combatTrace({ charId, position, kind: 'hit', face: -0.7 }));
   assert.equal(new Set(first.map(x => x.children[0].geometry.attributes.position.count)).size, 3);
+  assert.equal(new Set(first.map(x => x.children[0].material)).size, 3);
   for (const g of first) {
     assert.deepEqual(g.position.toArray(), position.toArray());
     assert.equal(g.rotation.y, -.7);
@@ -46,12 +47,15 @@ test('fight traces have distinct cached geometry, preserve world height and disp
   assert.ok(first[0].position.equals(position));
   fx.update(.30);
   assert.equal(fx.group.children.length, 0);
-  assert.equal(materialDisposals, 1);
+  assert.equal(materialDisposals, 0);
   assert.equal(geometryDisposals, 0);
   const again = fx.combatTrace({ charId: 'duo', position, kind: 'hit', face: 0 }).children[0];
   assert.equal(again.geometry, hit.geometry);
-  assert.notEqual(again.material, hit.material);
-  fx.clear();
+  assert.ok(first.some(g => g.children[0].material === again.material));
+  assert.equal(again.material.opacity, .91, 'reused material starts at the new trace opacity');
+  fx.dispose();
+  assert.equal(materialDisposals, 1);
+  assert.equal(geometryDisposals, 0);
 });
 
 test('release, whiff, hit and guarded traces differ independently of fighter silhouettes', async () => {
@@ -71,4 +75,23 @@ test('release, whiff, hit and guarded traces differ independently of fighter sil
   assert.equal(values.swing.g.parent, null);
   assert.equal(values.whiff.g.parent, fx.group);
   fx.clear();
+});
+
+test('trace material cache is bounded and overlapping traces never share mutable color or opacity', async () => {
+  const Fx = await loadFx();
+  const fx = new Fx();
+  let retired = 0;
+  for (let i = 0; i < 21; i++) {
+    const material = fx.combatTrace({ charId: 'girl', position: new THREE.Vector3(), kind: 'hit', face: 0 }).children[0].material;
+    material.addEventListener('dispose', () => retired++);
+  }
+  fx.clear();
+  assert.equal(retired, 9);
+  const a = fx.combatTrace({ charId: 'duo', position: new THREE.Vector3(), kind: 'damage', face: 0 }).children[0].material;
+  const b = fx.combatTrace({ charId: 'office', position: new THREE.Vector3(), kind: 'swing', face: 0 }).children[0].material;
+  assert.notEqual(a, b);
+  assert.notEqual(a.opacity, b.opacity);
+  assert.notEqual(a.color.getHex(), b.color.getHex());
+  fx.dispose();
+  assert.equal(retired, 21);
 });

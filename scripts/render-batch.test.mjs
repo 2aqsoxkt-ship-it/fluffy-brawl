@@ -107,3 +107,38 @@ test('a 60Hz callback arriving slightly early after a late battle draw does not 
   const samples = [0, 16.7, 33.4, 66.2, 81.9, 98.8, 115.3, 147.4, 162.6, 179.2];
   assert.ok(samples.every(t => game.take(t, 60)));
 });
+
+test('paced battle releases an obsolete 90 Hz lock quickly without treating a short interruption as a new display clock', () => {
+  for (let warm = 180; warm < 216; warm++) {
+    const p = new BattleRenderPacer();
+    let now = 0, i = 0;
+    const frame = (hz) => {
+      now += 1000 / hz;
+      const t = now + Math.sin((i++) * .47) * .22;
+      return { t, drew: p.take(t) };
+    };
+    for (let j = 0; j < warm; j++) frame(90);
+    assert.equal(p.targetHz, 45);
+    const measured = Array.from({ length: 72 }, () => frame(60)).filter(s => s.drew);
+    assert.equal(p.targetHz, 60);
+    assert.ok(measured.length >= 69, 'the stale 45 Hz target must not skip for a whole second');
+    assert.ok(measured.slice(1).filter((e, i) => e.t - measured[i].t > 24).length <= 2);
+
+    const transient = new BattleRenderPacer();
+    for (let j = 0; j < warm; j++) transient.take(j * 1000 / 90);
+    let t = (warm - 1) * 1000 / 90;
+    for (let j = 0; j < 6; j++) transient.take(t += 1000 / 60);
+    assert.equal(transient.targetHz, 60);
+    for (let j = 0; j < 4; j++) transient.take(t += 1000 / 90);
+    assert.equal(transient.targetHz, 45, 'restore the previous cadence after four consistent callbacks');
+    transient.take(t += 2000 / 90);
+    assert.equal(transient.targetHz, 45, 'one missed callback is not a new rate');
+  }
+});
+
+test('compatible 120 to 60 Hz clocks do not skip otherwise usable 60 Hz callbacks', () => {
+  const p = new BattleRenderPacer();
+  let t = 0;
+  for (let i = 0; i < 175; i++) p.take(t += 1000 / 120);
+  for (let i = 0; i < 72; i++) assert.ok(p.take(t += 1000 / 60));
+});

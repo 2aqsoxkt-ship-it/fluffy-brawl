@@ -148,8 +148,14 @@
 
 .btn.press {
   transform: scale(0.92);
+  transition-duration: 0s;
   border-color: rgba(255, 255, 255, 0.7);
   box-shadow: 0 0 26px rgba(108, 245, 255, 0.4), inset 0 0 18px rgba(255, 255, 255, 0.22);
+}
+
+.btn.input-received {
+  outline: 2px solid #b6f7ff;
+  outline-offset: 2px;
 }
 
 .btn-atk {
@@ -333,6 +339,48 @@
 }
 
 /* 瞄准 */
+.aim-cancel, .control-input-tip {
+  position: absolute;
+  z-index: 6;
+  opacity: 0;
+  pointer-events: none;
+  font-weight: 700;
+  color: #fff;
+}
+
+.aim-cancel {
+  top: calc(12px + var(--safe-t));
+  right: calc(13px + var(--safe-r));
+  min-width: 82px;
+  height: 49px;
+  display: grid;
+  place-items: center;
+  padding: 0 8px;
+  border: 2px solid #ff9f9a;
+  border-radius: 12px;
+  background: #361624;
+  font-size: 12px;
+}
+
+.aim-cancel.active {
+  background: #9c2c44;
+  border-color: #ffe4df;
+}
+
+.control-input-tip {
+  left: 50%;
+  bottom: calc(36px + var(--safe-b));
+  transform: translateX(-50%);
+  padding: 4px 10px;
+  border: 1px solid #9adce060;
+  border-radius: 99px;
+  background: #142936ed;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.aim-cancel.show, .control-input-tip.show { opacity: 1; }
+
 .aim-reticle {
   position: absolute;
   left: 0;

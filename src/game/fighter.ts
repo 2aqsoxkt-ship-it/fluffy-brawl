@@ -8,7 +8,7 @@ import type { RigBones } from './rig.js';
 import type { ActionKind, CharId } from '../shared/types.js';
 import { getChar } from '../shared/characters.js';
 import type { SkillLoadout } from '../shared/loadouts.js';
-import { advanceStride, sameAction, transitionWeight, turnStep } from './motion.js';
+import { advanceStride, sameAction, firstWindupBlendTime, transitionWeight, turnStep } from './motion.js';
 import { moveSpeedFactor } from '../shared/sim.js';
 import { sampleCombatMotion } from './choreography.js';
 import type { CombatMotionInput } from './choreography.js';
@@ -182,7 +182,8 @@ export class FighterView {
     // The server adds a cast ID on acknowledgement; it is the same windup, not a new pose.
     if (!this.motionAction || !sameAction(this.motionAction, act) || this.motionState !== key) {
       for (const p of this.tween) { p.pos.copy(p.node.position); p.rot.copy(p.node.quaternion); p.scale.copy(p.node.scale); }
-      this.transitionTime = 0;
+      const windup = act.action === 'attack' || act.action === 'skill1' || act.action === 'skill2' || act.action === 'skill3';
+      this.transitionTime = initialized && windup ? firstWindupBlendTime(dt) : 0;
       this.transitionDuration = !initialized ? 0
         : locomotion || act.action === 'idle' ? .105
           : act.action === 'hit' || act.action === 'ko' ? .020

@@ -32,6 +32,8 @@ interface FootSupport {
   calf: THREE.Object3D;
   foot: THREE.Object3D;
   points: THREE.Vector3[];
+  chain?: readonly THREE.Object3D[];
+  calfIndex?: number;
 }
 
 export interface TripoQuadBones {
@@ -211,7 +213,7 @@ function captureRest(all: THREE.Object3D[], wrapper: THREE.Object3D) {
 function resetAll(all: THREE.Object3D[]) {
   for (const b of all) {
     const rq = b.userData.restQ as THREE.Quaternion | undefined;
-    if (rq) b.quaternion.copy(rq);
+    if (rq && !b.quaternion.equals(rq)) b.quaternion.copy(rq);
   }
 }
 
@@ -257,7 +259,14 @@ function collectFootSupport(
     }
   });
   const points = samples.filter((p, i) => p && samples.findIndex(q => q?.equals(p)) === i);
-  return points.length ? { thigh, calf, foot, points } : undefined;
+  if (!points.length) return;
+  // Cache the actual ordered joint chain (including any imported twist nodes).
+  const path = [foot];
+  while (path[path.length - 1] !== thigh && path[path.length - 1].parent) path.push(path[path.length - 1].parent!);
+  path.reverse();
+  const calfIndex = path.indexOf(calf);
+  const chain = path[0] === thigh && calfIndex > 0 && calfIndex < path.length - 1 ? path : undefined;
+  return { thigh, calf, foot, points, chain, calfIndex: chain ? calfIndex : undefined };
 }
 
 const solveHip = new THREE.Vector3(), solveKnee = new THREE.Vector3(), solveAnkle = new THREE.Vector3();
@@ -266,6 +275,7 @@ const wantedKnee = new THREE.Vector3(), axisA = new THREE.Vector3(), axisB = new
 const savedFoot = new THREE.Quaternion(), worldAim = new THREE.Quaternion(), parentQ = new THREE.Quaternion();
 const parentInv = new THREE.Quaternion();
 const groundUp = new THREE.Vector3(0, 1, 0);
+const scratchPosition = new THREE.Vector3(), scratchScale = new THREE.Vector3();
 
 function footHeight(foot: FootSupport) {
   const m = foot.foot.matrixWorld.elements;
@@ -274,25 +284,37 @@ function footHeight(foot: FootSupport) {
   return y;
 }
 
-function aimBone(bone: THREE.Object3D, current: THREE.Vector3, target: THREE.Vector3, origin: THREE.Vector3) {
+function knownWorldRotation(node: THREE.Object3D, result: THREE.Quaternion) {
+  node.matrixWorld.decompose(scratchPosition, result, scratchScale);
+}
+
+function updateChain(chain: readonly THREE.Object3D[], begin: number) {
+  for (let i = begin; i < chain.length; i++) chain[i].updateWorldMatrix(false, false);
+}
+
+function aimBone(bone: THREE.Object3D, current: THREE.Vector3, target: THREE.Vector3, origin: THREE.Vector3, usingChain: boolean) {
   axisA.subVectors(current, origin).normalize();
   axisB.subVectors(target, origin).normalize();
-  if (axisA.dot(axisB) > .9999995) return;
+  if (axisA.dot(axisB) > .9999995) return false;
   worldAim.setFromUnitVectors(axisA, axisB);
-  if (bone.parent) bone.parent.getWorldQuaternion(parentQ);
-  else parentQ.identity();
+  if (!bone.parent) parentQ.identity();
+  else if (usingChain) knownWorldRotation(bone.parent, parentQ);
+  else bone.parent.getWorldQuaternion(parentQ);
   worldAim.premultiply(parentInv.copy(parentQ).invert()).multiply(parentQ);
   bone.quaternion.premultiply(worldAim);
-  bone.updateWorldMatrix(false, true);
+  if (!usingChain) bone.updateWorldMatrix(false, true);
+  return true;
 }
 
 function raiseBoot(leg: FootSupport, delta: number) {
+  const usingChain = !!leg.chain;
   solveHip.setFromMatrixPosition(leg.thigh.matrixWorld);
   solveKnee.setFromMatrixPosition(leg.calf.matrixWorld);
   solveAnkle.setFromMatrixPosition(leg.foot.matrixWorld);
   const upper = solveHip.distanceTo(solveKnee), lower = solveKnee.distanceTo(solveAnkle);
   if (upper < .005 || lower < .005) return;
-  leg.foot.getWorldQuaternion(savedFoot);
+  if (usingChain) knownWorldRotation(leg.foot, savedFoot);
+  else leg.foot.getWorldQuaternion(savedFoot);
   solveTarget.copy(solveAnkle).addScaledVector(groundUp, delta);
   reach.subVectors(solveTarget, solveHip);
   const dist = Math.max(Math.abs(upper - lower) + .0001, Math.min(upper + lower - .0001, reach.length()));
@@ -308,22 +330,27 @@ function raiseBoot(leg: FootSupport, delta: number) {
   const along = (upper * upper - lower * lower + dist * dist) / (2 * dist);
   wantedKnee.copy(solveHip).addScaledVector(reach, along)
     .addScaledVector(pole, Math.sqrt(Math.max(0, upper * upper - along * along)));
-  aimBone(leg.thigh, solveKnee, wantedKnee, solveHip);
+  if (aimBone(leg.thigh, solveKnee, wantedKnee, solveHip, usingChain) && leg.chain) updateChain(leg.chain, 0);
   solveKnee.setFromMatrixPosition(leg.calf.matrixWorld);
   solveAnkle.setFromMatrixPosition(leg.foot.matrixWorld);
-  aimBone(leg.calf, solveAnkle, solveTarget, solveKnee);
-  if (leg.foot.parent) leg.foot.parent.getWorldQuaternion(parentQ);
-  else parentQ.identity();
+  if (aimBone(leg.calf, solveAnkle, solveTarget, solveKnee, usingChain) && leg.chain) updateChain(leg.chain, leg.calfIndex!);
+  if (!leg.foot.parent) parentQ.identity();
+  else if (usingChain) knownWorldRotation(leg.foot.parent, parentQ);
+  else leg.foot.parent.getWorldQuaternion(parentQ);
   leg.foot.quaternion.copy(parentQ.invert()).multiply(savedFoot);
-  leg.foot.updateWorldMatrix(false, true);
+  leg.foot.updateWorldMatrix(false, !usingChain);
 }
 
 /** Returns any residual visual lift after solving the two individual legs. No simulation state changes. */
 export function plantTripoFeet(rig: TripoRig, floorY: number) {
   if (rig.kind !== 'biped' || !rig.support) return 0;
-  rig.root.updateWorldMatrix(true, true);
+  // Only the ancestry of an ankle is read by the current solve. Three will
+  // normally update the rest of the rig, including the toes, before rendering.
+  // Retain the full-tree path for unfamiliar asset hierarchies.
+  if (!rig.support[0].chain || !rig.support[1].chain) rig.root.updateWorldMatrix(true, true);
   let remainder = 0;
   for (const shoe of rig.support) {
+    if (shoe.chain) shoe.foot.updateWorldMatrix(true, false);
     const delta = floorY + .004 - footHeight(shoe);
     if (delta < .0005) continue;
     raiseBoot(shoe, Math.min(delta, .38));
@@ -339,7 +366,10 @@ function applyModelRot(b: THREE.Object3D | undefined, rx: number, ry: number, rz
   const PP = b.userData.parentRestWorldQ as THREE.Quaternion | undefined;
   if (!P || !PP) return;
   _q.setFromEuler(_e.set(rx, ry, rz, 'XYZ'));
-  b.quaternion.copy(_q2.copy(PP).invert()).multiply(_q).multiply(P);
+  // Three synchronizes the bone's Euler on every quaternion change. Compose
+  // the same rotation in scratch space, then publish the final value once.
+  _q2.copy(PP).invert().multiply(_q).multiply(P);
+  if (!b.quaternion.equals(_q2)) b.quaternion.copy(_q2);
 }
 
 /** 从 Tripo 导出的骨架自动识别双足或四足骨骼并记录绑定姿态 */

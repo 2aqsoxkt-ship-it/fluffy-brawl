@@ -29,6 +29,7 @@ import type { StatusEffectId } from '../shared/status-effects.js';
 import { COUNTER_NAMES, StrikeRead } from './combat-presentation.js';
 import type { ActionTime } from './motion.js';
 import { enteredNewLife } from './life-boundary.js';
+import { hasActiveStatus } from './cast-readiness.js';
 
 type BattlePose = ViewSnap & Pick<PlayerSnapshot, 'actionTiming' | 'actionCastId' | 'braced'>;
 
@@ -46,6 +47,8 @@ export interface BattleCallbacks {
   trial?: boolean;
   getHaptics: () => boolean;
   getCameraEffects: () => boolean;
+  advanceSession?: (nowMs: number, beforeTick: (nowMs: number) => void) => void;
+  clearLocalInput?: () => void;
 }
 
 export class Battle {
@@ -76,6 +79,8 @@ export class Battle {
   private roster: PlayerBrief[] = [];
   private buffer: { recv: number; snap: Snapshot }[] = [];
   private latest: Snapshot | null = null;
+  private paintedSnapshot: Snapshot | null = null;
+  private disposed = false;
   private pred = { x: 0, z: 0, face: 0, init: false };
   private seq = 0;
   private inputAcc = 0;
@@ -122,7 +127,8 @@ export class Battle {
     this.combatOverlay.setReducedMotion(!this.cb.getCameraEffects());
     this.input = input;
     this.input.stage = stage;
-    this.input.setFocusLostHandler(() => this.sendReleasedInput());
+    this.input.setFocusLostHandler((mode) => this.sendReleasedInput(mode === 'reset'));
+    this.input.setImmediatePressHandler(() => this.sendPendingInput());
     this.input.setUpgradeHandler((slot) => this.session.upgradeSkill?.(slot));
     this.arena = new Arena(stage);
 
@@ -205,12 +211,27 @@ export class Battle {
 
   suspendInputForSettings() {
     this.input.setEnabled(false);
-    this.sendReleasedInput();
+    this.sendReleasedInput(true);
   }
 
-  private sendReleasedInput() {
-    // 切出游戏时渲染帧可能暂停，仍立即让本机和房间服收到松手。
-    this.session.sendInput(this.input.buildFrame(++this.seq));
+  private sendPendingInput(periodic = false, now = performance.now() / 1000) {
+    if (this.disposed || !this.input.enabled || (!periodic && !this.input.hasPendingPress)) return;
+    do {
+      const frame = this.input.buildFrame(++this.seq);
+      if (!this.cutin) this.predictAction(frame, now);
+      this.session.sendInput(frame);
+    } while (this.input.hasPendingPress);
+  }
+
+  private readonly sampleLocalTick = (nowMs: number) => this.sendPendingInput(true, nowMs / 1000);
+
+  private sendReleasedInput(reset = false) {
+    if (this.disposed) return;
+    if (reset) this.override = null;
+    // A normal stick/guard release only updates the held values, even if another
+    // finger just submitted a skill. A deliberate session reset drops queued input.
+    if (reset && this.cb.clearLocalInput) this.cb.clearLocalInput();
+    else this.session.sendInput(this.input.buildFrame(++this.seq));
   }
 
   get hasEnded(): boolean { return this.ended; }
@@ -246,10 +267,6 @@ export class Battle {
         this.inputAcc = this.slowmo = this.shake = this.fovKick = 0;
       }
     }
-    this.arena.setEncounterWorld(snap.world);
-    const local = snap.players.find(p=>p.id===this.localId);
-    this.arenaRadar.update(snap.world,local);
-    this.statusStrip.update(local,snap.phase === 'fight');
     this.readStatusCues(snap);
     // Hidden opponents are omitted before transport. Stop showing an old interpolated pose immediately.
     for (const [id,view] of this.views) {
@@ -257,7 +274,6 @@ export class Battle {
     }
     this.syncCinematic(snap);
     this.readStrikeBeats(snap);
-    this.hud.update(snap, this.localId);
     this.input.update(snap, this.localId);
     this.consumeEvents(snap.events);
 
@@ -673,22 +689,20 @@ export class Battle {
     const inputDt = Math.min(0.05, dtRaw);
 
     // 输入按浏览器节拍读取；按键不用等到下一次绘制或定期发送。
-    this.inputAcc += inputDt;
-    if (this.input.enabled) {
+    if (this.cb.advanceSession) {
+      this.sendPendingInput(false, now);
+      this.cb.advanceSession(now * 1000, this.sampleLocalTick);
+    } else {
+      this.inputAcc += inputDt;
       const periodic = this.inputAcc >= TICK;
       if (periodic) this.inputAcc %= TICK;
-      // Dispatch button presses on the next display frame, even between held-input ticks.
-      if (periodic || this.input.hasPendingPress) do {
-        const frame = this.input.buildFrame(++this.seq);
-        if (!this.cutin) this.predictAction(frame);
-        this.session.sendInput(frame);
-      } while (this.input.hasPendingPress);
+      this.sendPendingInput(periodic, now);
     }
 
     const snap = this.latest;
-    if (!snap) return;
+    if (!snap || this.disposed) return;
 
-    if (!this.cutin) this.updatePrediction(inputDt);
+    if (!this.cutin) this.updatePrediction(inputDt, now);
     this.pendingPresentationTime = Math.min(.075, this.pendingPresentationTime + inputDt);
     if (!present) return; // No extra skeleton/HUD passes between two displayed frames.
     const dt = this.pendingPresentationTime;
@@ -708,10 +722,20 @@ export class Battle {
     }
     this.poseHeld = held;
     this.poseKey = shot;
+    // State that players can only see on a presented frame is painted once. Keep
+    // input readiness, reaction cues and each authoritative event on every tick.
+    if (this.paintedSnapshot !== snap) {
+      this.paintedSnapshot = snap;
+      this.arena.setEncounterWorld(snap.world);
+      const self = this.getLocalPlayer();
+      this.arenaRadar.update(snap.world, self ?? undefined);
+      this.statusStrip.update(self ?? undefined, snap.phase === 'fight');
+      this.hud.update(snap, this.localId);
+      this.arena.setBoosts(snap.boosts);
+      this.arena.setUpgradePickups(snap.upgradePickups);
+    }
     this.updateLobWarnings(snap, now);
     this.updateZones(sdt);
-    this.arena.setBoosts(snap.boosts);
-    this.arena.setUpgradePickups(snap.upgradePickups);
     this.arena.update(sdt, this.poseClock);
     // Sparks and confirmation text keep moving while bodies are visually held.
     this.fx.update(dt);
@@ -772,47 +796,53 @@ export class Battle {
     }
   }
 
-  private predictAction(f: InputFrame) {
+  private predictAction(f: InputFrame, now: number) {
+    if (!f.attack && !f.charge && !f.s1 && !f.s2 && !f.s3 && !f.dodge && !f.ult) return;
     const me = this.getLocalPlayer();
-    if (!me?.alive || this.latest?.phase !== 'fight' || me.hitstun > 0 || me.action === 'stun' || this.override) return;
+    if (!me?.alive || me.falling || this.latest?.phase !== 'fight' || me.hitstun > 0 || me.action === 'stun' ||
+        hasActiveStatus(me, 'frozen') || this.override) return;
     const ch = getChar(me.charId);
-    const canAct = me.hitstun <= 0 && (me.action === 'idle' || me.action === 'run' || me.action === 'dash');
+    const canAct = me.action === 'idle' || me.action === 'run' || me.action === 'dash' || me.action === 'guard';
     const canAirChase = f.attack && me.airChaseReady && me.action === 'skill3';
     const canDodge = f.dodge && me.dodgeCharges > 0 && me.canDodgeCancel !== false
       && me.action !== 'dodge' && me.action !== 'ult';
-    if (!canAct && !canDodge && !canAirChase && !(me.action === 'attack' && me.link > 0 && (f.s1 || f.s2 || f.s3 || f.ult))) return;
-    const kit = f.s1 || f.s2 || f.s3 || f.ult ? resolveLoadout(me.charId, me.loadout) : ch;
+    const wantsSkill = f.s1 || f.s2 || f.s3 || f.ult;
+    const freePerch = f.s3 && me.mechanicReady?.id === 'landing-perch' && me.mechanicReady.remainingSec > 0;
+    const canPredictSkill = wantsSkill && !freePerch && !hasActiveStatus(me, 'silenced') &&
+      (me.skillWaitTicks ?? (canAct || me.action === 'attack' && me.link > TICK ? 0 : Infinity)) === 0;
+    if (!canPredictSkill && !canDodge && !canAirChase && !canAct) return;
+    const kit = wantsSkill ? resolveLoadout(me.charId, me.loadout) : ch;
     const stamina = me.stamina ?? 100;
     // A tap near the end still goes to the input buffer. Don't animate a swing
     // that the server cannot accept until the authoritative cadence expires.
-    const attackReady = (me.attackCooldown ?? 0) <= 0;
+    const attackReady = (me.attackCooldown ?? 0) <= 0 && !hasActiveStatus(me, 'disarmed');
     let act: ViewSnap['action'] | null = null;
     let skill = '';
     let dur = 0;
     let comboIndex = 1;
-    if (f.ult && me.energy >= 100 && stamina >= (me.ultStaminaCost ?? kit.ult.staminaCost)) {
+    if (canPredictSkill && f.ult && me.energy >= 100 && stamina >= (me.ultStaminaCost ?? kit.ult.staminaCost)) {
       act = 'ult';
       dur = Math.max(20, ticks(kit.ult.dur) - 8) + 18;
       skill = kit.ult.id;
     } else if (canDodge) {
       act = 'dodge';
       dur = ticks(0.28);
-    } else if (f.s1 && me.cd1 <= 0.02 && stamina >= (me.skillCosts?.[0] ?? kit.skills[0].staminaCost)) {
+    } else if (canPredictSkill && f.s1 && me.cd1 <= 0.02 && stamina >= (me.skillCosts?.[0] ?? kit.skills[0].staminaCost)) {
       act = 'skill1';
       skill = kit.skills[0].id;
       const s = kit.skills[0];
       dur = Math.max(2, Math.round(ticks(s.windup) * (me.link > 0 ? 0.65 : 1))) + ticks(s.active) + ticks(s.recovery);
-    } else if (f.s2 && me.cd2 <= 0.02 && stamina >= (me.skillCosts?.[1] ?? kit.skills[1].staminaCost)) {
+    } else if (canPredictSkill && f.s2 && me.cd2 <= 0.02 && stamina >= (me.skillCosts?.[1] ?? kit.skills[1].staminaCost)) {
       act = 'skill2';
       skill = kit.skills[1].id;
       const s = kit.skills[1];
       dur = Math.max(2, Math.round(ticks(s.windup) * (me.link > 0 ? 0.65 : 1))) + ticks(s.active) + ticks(s.recovery);
-    } else if (f.s3 && me.cd3 <= 0.02 && stamina >= (me.skillCosts?.[2] ?? kit.skills[2].staminaCost)) {
+    } else if (canPredictSkill && f.s3 && me.cd3 <= 0.02 && stamina >= (me.skillCosts?.[2] ?? kit.skills[2].staminaCost)) {
       act = 'skill3';
       skill = kit.skills[2].id;
       const s = kit.skills[2];
       dur = Math.max(2, Math.round(ticks(s.windup) * (me.link > 0 ? 0.65 : 1))) + ticks(s.active) + ticks(s.recovery);
-    } else if (f.charge && attackReady) {
+    } else if (f.charge && canAct && attackReady) {
       act = 'attack';
       comboIndex = 4;
       const step = ch.charge;
@@ -828,17 +858,25 @@ export class Battle {
     if (!act) return;
     let mx = f.actionMx ?? f.mx;
     let mz = f.actionMz ?? f.mz;
-    if (f.aimX !== null && f.aimZ !== null) { mx = f.aimX - me.x; mz = f.aimZ - me.z; }
-    const face = Math.hypot(mx, mz) > 0.15 ? Math.atan2(mx, mz) : null;
-    this.override = { action: act, actionSeq: f.seq, actT: 0, actDur: dur, startsAt: this.time, skill, comboIndex, face };
+    const slot = act === 'skill1' ? 0 : act === 'skill2' ? 1 : act === 'skill3' ? 2 : -1;
+    if (slot !== -1 && kit.skills[slot].aim && f.aimX !== null && f.aimZ !== null) {
+      mx = f.aimX - me.x;
+      mz = f.aimZ - me.z;
+    }
+    const magnitude = Math.hypot(mx, mz);
+    const face = act === 'dodge'
+      ? magnitude >= .2 ? Math.atan2(mx, mz) : me.face + Math.PI
+      : magnitude > .15 ? Math.atan2(mx, mz) : null;
+    this.override = { action: act, actionSeq: f.seq, actT: 0, actDur: dur, startsAt: now, skill, comboIndex, face };
   }
 
-  private updatePrediction(dt: number) {
+  private updatePrediction(dt: number, now: number) {
     const me = this.getLocalPlayer();
     if (!me) return;
     const ch = getChar(me.charId);
-    if (this.override && (sameAction(me, this.override) || !me.alive || me.hitstun > 0 || me.action === 'stun'
-        || this.time - this.override.startsAt >= Math.min(0.24, this.override.actDur / 30))) {
+    if (this.override && (sameAction(me, this.override) || !me.alive || me.hitstun > 0 || me.action === 'stun' ||
+        hasActiveStatus(me, 'frozen') || (me.actionSeq ?? 0) > (this.override.actionSeq ?? 0)
+        || now - this.override.startsAt >= Math.min(0.24, this.override.actDur / 30))) {
       this.override = null;
     }
     const activeAction = this.override ? this.override.action : me.action;
@@ -899,7 +937,7 @@ export class Battle {
         const dash = mv.dash && (p.stamina ?? 100) > .75 && !p.sprintLocked;
         const freeAction = moving ? (dash ? 'dash' : 'run') : 'idle';
         const action: ActionTime = preview
-          ? { ...preview, actT: Math.max(0, (this.time - preview.startsAt) * 30) }
+          ? { ...preview, actT: Math.max(0, (now - preview.startsAt) * 30) }
           : { ...p, action: free ? freeAction : p.action, actT: p.actT + elapsedTicks };
         action.actT = continueActionTime(this.localAction, action);
         this.localAction = action;
@@ -1118,6 +1156,7 @@ export class Battle {
   }
 
   dispose() {
+    this.disposed = true;
     if (this.endTimer !== null) {
       clearTimeout(this.endTimer);
       this.endTimer = null;

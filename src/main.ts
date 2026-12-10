@@ -176,7 +176,7 @@ class App {
       (window as unknown as { __fb?: unknown }).__fb = { assets, app: this, THREE };
     }
     this.onResize();
-    requestAnimationFrame((t) => this.frame(t));
+    requestAnimationFrame(this.frame);
     this.boot();
     if (auto === 'battle') {
       this.mode = 'solo';
@@ -286,6 +286,7 @@ class App {
   }
 
   private bindLocal(s: LocalSession) {
+    s.driveFromAppFrame();
     s.on('matchStart', (start) => this.startBattle(start, s));
     s.on('snap', ({ snap, sampleTime }) => {
       if (this.session !== s) return;
@@ -654,6 +655,8 @@ class App {
         trial: this.activeChallenge !== null,
         getHaptics: () => this.preferences.haptics,
         getCameraEffects: () => this.preferences.cameraEffects,
+        advanceSession: session instanceof LocalSession ? (now, beforeTick) => session.advanceFrame(now, beforeTick) : undefined,
+        clearLocalInput: session instanceof LocalSession ? () => session.clearInput() : undefined,
       },
       this.input,
       stage,
@@ -812,8 +815,8 @@ class App {
     this.battle?.setParticleDensity(effects);
   }
 
-  private frame(now: number) {
-    requestAnimationFrame((t) => this.frame(t));
+  private readonly frame = (now: number) => {
+    requestAnimationFrame(this.frame);
     const frameMs = Math.max(0, now - this.last);
     const dt = Math.min(0.05, frameMs / 1000);
     this.last = now;
@@ -827,11 +830,12 @@ class App {
       this.applyRenderBudget(); // Each new Fx starts at full density until the current budget is attached.
     }
     if (this.battle) {
-      if (!this.battle.hasEnded && this.renderBudget.observe(frameMs)) this.applyRenderBudget();
-      // Keep input on every callback; only update the visible pose/HUD when the frame is drawn.
+      const battle = this.battle;
+      if (!battle.hasEnded && this.renderBudget.observe(frameMs)) this.applyRenderBudget();
+      // Input and the local fixed-time simulation still run between displayed frames.
       const present = this.battleDraw.take(now);
-      this.battle.update(dt, now / 1000, present);
-      if (present) this.draw(this.battle.scene, this.battle.camera, now);
+      battle.update(dt, now / 1000, present);
+      if (present && this.battle === battle) this.draw(battle.scene, battle.camera, now);
     } else {
       const lobbyMs = now - this.lastLobbyDraw;
       if (lobbyMs < (1000 / 30) - 1) return;
@@ -840,7 +844,7 @@ class App {
       this.showcase.update(Math.min(0.075, lobbyMs / 1000), now / 1000);
       this.draw(this.showcase.scene, this.showcase.camera, now);
     }
-  }
+  };
 
   private draw(scene: THREE.Scene, camera: THREE.Camera, now: number) {
     if (this.renderer.shadowMap.enabled && this.shadowDraw.take(now, 30)) this.renderer.shadowMap.needsUpdate = true;

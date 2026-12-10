@@ -45,7 +45,7 @@ import type { StageDefinition, StageId } from './stages.js';
 import { separateFighters } from './fighter-contact.js';
 import { chooseRespawnPoint } from './respawn-placement.js';
 import { useReviveAtKo } from './arena-encounters.js';
-import { ACTION_INPUTS, InputStream } from './input-stream.js';
+import { ACTION_BUFFER_TICKS, ACTION_INPUTS, InputStream } from './input-stream.js';
 import type { ActionPress } from './input-stream.js';
 import type {
   ActionKind,
@@ -422,6 +422,9 @@ export function createMatch(setup: MatchSetupPlayer[], seed = Date.now(), stageI
   };
 }
 
+const SKILL_INPUTS = ['s1', 's2', 's3'] as const;
+const COMBAT_INPUTS = ['attack','charge',...SKILL_INPUTS,'ult','dodge','swap'] as const;
+
 export function setPlayerInput(m: MatchState, id: string, inp: InputFrame | null) {
   const p = m.players.find((x) => x.id === id);
   if (!p) return;
@@ -431,14 +434,26 @@ export function setPlayerInput(m: MatchState, id: string, inp: InputFrame | null
     const frozen = !!activeStatus(p.statuses, 'frozen', m.worldTick);
     const silenced = !!activeStatus(p.statuses, 'silenced', m.worldTick);
     const disarmed = !!activeStatus(p.statuses, 'disarmed', m.worldTick);
-    const keepUtility = inp.utility === true && !m.cinematic && p.utilityReadyTick <= m.worldTick + 8 &&
+    const controlled = p.hitstun > 0 || p.stunT > 0 || p.falling;
+    const keepUtility = inp.utility === true && !m.cinematic && p.utilityReadyTick <= m.worldTick + ACTION_BUFFER_TICKS &&
       (!frozen || p.utilityId === 'cleanse');
-    const frame = frozen
+    let frame = frozen || controlled
       ? { ...inp, attack: false, charge: false, s1: false, s2: false, s3: false, ult: false, dodge: false, swap: false, utility: keepUtility }
       : silenced || disarmed || (inp.utility && !keepUtility)
         ? { ...inp, utility: keepUtility, attack: !disarmed && inp.attack, charge: !disarmed && inp.charge,
           s1: !silenced && inp.s1, s2: !silenced && inp.s2, s3: !silenced && inp.s3, ult: !silenced && inp.ult }
         : inp;
+    if (frame.s1 || frame.s2 || frame.s3) {
+      const wait = skillWaitTicks(m,p);
+      const badAim = (frame.aimX !== null || frame.aimZ !== null) &&
+        (!Number.isFinite(frame.aimX) || !Number.isFinite(frame.aimZ));
+      const admissible = (slot: 0 | 1 | 2) => {
+        if (badAim || wait === undefined) return false;
+        if (slot === 2 && eligiblePerch(m,p)) return true;
+        return Math.max(wait,p.cd[slot]) <= ACTION_BUFFER_TICKS && p.stamina + 1e-8 >= p.kit.skills[slot].staminaCost;
+      };
+      frame = { ...frame, s1: frame.s1 && admissible(0), s2: frame.s2 && admissible(1), s3: frame.s3 && admissible(2) };
+    }
     p.input.receive(frame, m.worldTick, m.phase === 'fight' && p.alive);
   }
 }
@@ -547,6 +562,25 @@ export function nearestEnemy(m: MatchState, p: SimPlayer, maxDist = 999): SimPla
 
 function canAct(p: SimPlayer) {
   return p.hitstun <= 0 && p.stunT <= 0 && (p.action === 'idle' || p.action === 'run' || p.action === 'dash' || p.action === 'guard');
+}
+
+function canLinkSkill(p: SimPlayer) {
+  return p.action === 'attack' && p.linkT > 0 && !!p.act?.charge.connected;
+}
+
+function skillWaitTicks(m: MatchState, p: SimPlayer): number | undefined {
+  if (m.phase !== 'fight' || !p.alive || p.falling || p.hitstun > 0 || p.stunT > 0 || m.cinematic ||
+      activeStatus(p.statuses,'frozen',m.worldTick) || activeStatus(p.statuses,'silenced',m.worldTick)) return undefined;
+  // The ordinary-skill dispatcher runs after the link timer is decremented.
+  if (canAct(p) || (canLinkSkill(p) && p.linkT > 1)) return 0;
+  const a = p.act;
+  if (a) {
+    const rest = a.phase === 'windup' ? a.windup - a.t + a.active + a.recovery
+      : a.phase === 'active' ? a.active - a.t + a.recovery : a.recovery - a.t;
+    return Math.max(1,rest + 1);
+  }
+  if (p.action === 'dodge') return Math.max(1,p.actDur-p.actT+1);
+  return undefined;
 }
 
 interface ActionData {
@@ -835,6 +869,7 @@ function applyHit(
       dst.act = null;
       dst.actT = 0;
       dst.actDur = dst.stunT;
+      dst.input.discard(...COMBAT_INPUTS);
       dst.velX += dirX * 5.2;
       dst.velZ += dirZ * 5.2;
       ev(m, { t: 'guardbreak', src: src.id, dst: dst.id, x: dst.pos.x, y: dst.pos.y + 0.9, z: dst.pos.z, castId, skill: skillId });
@@ -982,7 +1017,7 @@ function applyHit(
   }
   if (charge.level === 2 && skillId.endsWith('_s2')) dst.marked = { by: src.id, until: m.worldTick + sec(3.25) };
   if (charge.level === 2 && skillId.endsWith('_s3') && src.alive) src.braceUntil = m.worldTick + sec(3);
-  if (src.action === 'attack') {
+  if (src.action === 'attack' && src.act?.charge.cast.id === charge.cast.id) {
     src.linkT = sec(LINK_WINDOW_SEC);
   }
   dst.lastHitTick = m.worldTick;
@@ -998,7 +1033,7 @@ function applyHit(
     dst.act = null;
     dst.comboIndex = 0;
     dst.comboWindow = 0;
-    dst.input.discard('attack', 'charge', 's1', 's2', 's3');
+    dst.input.discard(...COMBAT_INPUTS);
   }
 
   if (skillId.endsWith('_ult') && (dst.hitstun > 0 || dst.stunT > 0)) {
@@ -1589,7 +1624,7 @@ function beginUltimateCinematic(m: MatchState): boolean {
     if (!p.alive || p.hitstun > 0 || p.stunT > 0 || p.energy < ULT_COST || p.stamina + 1e-8 < p.kit.ult.staminaCost ||
         activeStatus(p.statuses, 'frozen', inputTick) || activeStatus(p.statuses, 'silenced', inputTick)) continue;
     if (p.dodgeCharges > 0 && canDodgeCancel(p) && p.input.ready('dodge', inputTick)) continue;
-    if (!canAct(p) && !(p.action === 'attack' && p.linkT > 0)) continue;
+    if (!canAct(p) && !canLinkSkill(p)) continue;
     const press = p.input.take('ult', inputTick);
     if (!press || !tryStartUlt(m, p)) continue;
     p.actionSeq = press.seq;
@@ -2323,20 +2358,32 @@ export function stepMatch(m: MatchState): Snapshot {
       continue;
     }
 
-    const linkSkill = !silenced && p.action === 'attack' && p.linkT > 0 && (p.input.ready('s1', m.worldTick) || p.input.ready('s2', m.worldTick) || p.input.ready('s3', m.worldTick));
     const chainAttack = basicReady && p.action === 'attack' && p.comboWindow > 0
       && (p.input.ready('attack', m.worldTick) || p.input.ready('charge', m.worldTick));
     const free = canAct(p);
-    if (free || chainAttack || linkSkill) {
-      const skills = ['s1', 's2', 's3'] as const;
-      const slot = silenced ? undefined : ([0, 1, 2] as const).find(which => p.cd[which] <= 0 && p.input.ready(skills[which], m.worldTick));
+    if ((free || canLinkSkill(p)) && !silenced) {
+      let slot: 0 | 1 | 2 | undefined;
+      let sequence = Infinity;
+      for (const which of [0,1,2] as const) {
+        if (p.cd[which] > 0) continue;
+        if (p.stamina + 1e-8 < p.kit.skills[which].staminaCost) {
+          p.input.discard(SKILL_INPUTS[which]);
+          continue;
+        }
+        const ready = p.input.peek(SKILL_INPUTS[which], m.worldTick);
+        if (ready && ready.seq < sequence) { slot = which; sequence = ready.seq; }
+      }
       if (slot !== undefined) {
-        const press = p.input.take(skills[slot], m.worldTick)!;
+        const press = p.input.take(SKILL_INPUTS[slot], m.worldTick)!;
         if (tryStartSkill(m, p, slot, press)) {
           p.actionSeq = press.seq;
+          // Do not fire another ordinary skill from the same input burst later.
+          p.input.discard(...SKILL_INPUTS);
           continue;
         }
       }
+    }
+    if (free || chainAttack) {
       if (basicReady && (free || chainAttack)) {
         const charge = p.input.take('charge', m.worldTick);
         if (charge) {
@@ -2448,6 +2495,7 @@ function buildSnapshot(m: MatchState, eventsStart: number): Snapshot {
         utilityCooldownTotal: getUtility(p.utilityId).cooldownSec,
         utilityReady: utilityUsable(m, p),
         airChaseReady: p.action === 'skill3' && p.act?.phase === 'recover' && !!airChaseTarget(m, p),
+        skillWaitTicks: skillWaitTicks(m,p),
         stamina: p.stamina,
         sprintLocked: p.sprintLock || p.sprintSnareUntil > m.worldTick,
         loadout: p.loadout,

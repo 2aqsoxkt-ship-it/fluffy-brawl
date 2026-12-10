@@ -219,6 +219,8 @@ export interface PlayerSnapshot {
   utilityReady?: boolean;
   /** 青岚的风刃回旋命中后，当前可接一次空中普攻。 */
   airChaseReady?: boolean;
+  /** 0: ordinary skill can begin on next tick; positive: active ticks until its first legal tick. */
+  skillWaitTicks?: number;
   /** Authoritative sprint meter, 0–100. Optional for older rooms. */
   stamina?: number;
   sprintLocked?: boolean;
