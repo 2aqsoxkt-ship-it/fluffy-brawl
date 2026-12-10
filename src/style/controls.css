@@ -337,12 +337,15 @@
 .cd {
   position: absolute;
   inset: 0;
-  border-radius: 50%;
-  background: conic-gradient(rgba(3, 6, 14, 0.78) var(--cd, 0deg), transparent var(--cd, 0deg));
+  display: block;
+  width: 100%;
+  height: 100%;
   opacity: 0;
   transition: opacity 0.15s ease;
   pointer-events: none;
 }
+
+.cd path { fill: rgba(3, 6, 14, 0.78); }
 
 .cd.on {
   opacity: 1;

@@ -35,8 +35,9 @@ const { readCombatUtility, saveCombatUtility } = load('../src/ui/combat-utility-
 
 function controls() {
   const button = new Element(), ring = new Element(), time = new Element();
+  ring.firstElementChild = ring.querySelector('path');
   const input = Object.assign(Object.create(TouchInput.prototype), {
-    buttons: new Map([['utility', button]]), cdMaps: new Map([['utility', ring]]), cdTexts: new Map([['utility', time]]),
+    buttons: new Map([['utility', button]]), cdMaps: new Map([['utility', ring]]), cdTexts: new Map([['utility', time]]), cdDegrees: new Map(),
     enabled: true, pending: [], keys: new Set(), dirX: 1, dirZ: 0, mag: 1, dash: false, onGesture: () => {},
   });
   const key = (options = {}) => {
@@ -68,7 +69,8 @@ test('authoritative utility selection replaces its title; seconds, ring and gate
   assert.equal(button.getAttribute('aria-disabled'), 'false');
   assert.ok(button.classes.has('utility-ready'));
   input.updateUtility({ utilityId: 'cleanse', utilityReady: false, utilityCooldown: 14, utilityCooldownTotal: 28 }, true);
-  assert.equal(ring.properties['--cd'], '180deg');
+  assert.equal(ring.firstElementChild.getAttribute('d'), 'M50 50 L50 0 A50 50 0 0 1 50.000 100.000 Z');
+  assert.ok(ring.classes.has('on'));
   assert.equal(time.textContent, '14');
   assert.match(button.getAttribute('aria-label'), /冷却 14 秒/);
   assert.equal(button.getAttribute('aria-disabled'), 'true');

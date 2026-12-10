@@ -64,6 +64,18 @@ export function stickVector(dx: number, dy: number) {
   return { x: dx * gain, z: dy * gain, mag, dash: mag > 0.84 };
 }
 
+const COOLDOWN_MASK = '<svg class="cd" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true" focusable="false"><path/></svg>';
+
+/** The same filled circle sector as the cooldown conic mask, without its paint program. */
+export function cooldownMaskPath(degrees: number): string {
+  if (!Number.isFinite(degrees) || degrees <= 0) return '';
+  if (degrees >= 360) return 'M50 0 A50 50 0 1 1 50 100 A50 50 0 1 1 50 0 Z';
+  const angle = degrees * Math.PI / 180;
+  const x = (50 + 50 * Math.sin(angle)).toFixed(3);
+  const y = (50 - 50 * Math.cos(angle)).toFixed(3);
+  return `M50 50 L50 0 A50 50 0 ${degrees > 180 ? 1 : 0} 1 ${x} ${y} Z`;
+}
+
 export class TouchInput {
   enabled = true;
   dirX = 0;
@@ -110,7 +122,7 @@ export class TouchInput {
   private skillKitKey = '';
   private utilityId: UtilityId | null = null;
   private utilityReady = false;
-  private cdMaps = new Map<ActionKind, HTMLDivElement>();
+  private cdMaps = new Map<ActionKind, SVGSVGElement>();
   private cdTexts = new Map<ActionKind, HTMLSpanElement>();
   private cdDegrees = new Map<ActionKind, number>();
   private holdAttack: number | null = null;
@@ -150,14 +162,14 @@ export class TouchInput {
         <div class="stick-hint">冲刺</div>
       </div>
       <div class="pad">
-        <button class="btn btn-ult" data-a="ult"><span class="ico">✦</span><em class="label">大招</em><div class="cd"></div><span class="cdt"></span><div class="gold-ring"></div></button>
+        <button class="btn btn-ult" data-a="ult"><span class="ico">✦</span><em class="label">大招</em>${COOLDOWN_MASK}<span class="cdt"></span><div class="gold-ring"></div></button>
         <button class="btn btn-swap" data-a="swap"><span class="ico">⇄</span><em class="label">换位</em></button>
-        <button class="btn btn-s3" data-a="s3"><span class="tag"></span><span class="ico">③</span><em class="label">技能3</em><div class="cd"></div><span class="cdt"></span></button>
-        <button class="btn btn-s2" data-a="s2"><span class="tag"></span><span class="ico">②</span><em class="label">技能2</em><div class="cd"></div><span class="cdt"></span></button>
-        <button class="btn btn-s1" data-a="s1"><span class="tag"></span><span class="ico">①</span><em class="label">技能1</em><div class="cd"></div><span class="cdt"></span></button>
-        <button class="btn btn-dodge" data-a="dodge"><span class="ico">↯</span><em class="label">闪/挡</em><div class="charges"><i></i><i></i></div><div class="cd"></div><span class="cdt"></span></button>
-        <button class="btn btn-atk" data-a="attack"><span class="ico">✊</span><em class="label">普攻/蓄</em><span class="basic-target-pip" aria-hidden="true">◈</span><div class="cd" aria-hidden="true"></div><span class="cdt" aria-hidden="true"></span></button>
-        <button type="button" class="btn btn-utility" data-a="utility" aria-label="闪步，战术技，快捷键 F" aria-keyshortcuts="F" aria-disabled="true"><span class="utility-hint" aria-hidden="true">F</span><span class="ico" aria-hidden="true">↗</span><em class="label">闪步</em><div class="cd" aria-hidden="true"></div><span class="cdt" aria-hidden="true"></span></button>
+        <button class="btn btn-s3" data-a="s3"><span class="tag"></span><span class="ico">③</span><em class="label">技能3</em>${COOLDOWN_MASK}<span class="cdt"></span></button>
+        <button class="btn btn-s2" data-a="s2"><span class="tag"></span><span class="ico">②</span><em class="label">技能2</em>${COOLDOWN_MASK}<span class="cdt"></span></button>
+        <button class="btn btn-s1" data-a="s1"><span class="tag"></span><span class="ico">①</span><em class="label">技能1</em>${COOLDOWN_MASK}<span class="cdt"></span></button>
+        <button class="btn btn-dodge" data-a="dodge"><span class="ico">↯</span><em class="label">闪/挡</em><div class="charges"><i></i><i></i></div>${COOLDOWN_MASK}<span class="cdt"></span></button>
+        <button class="btn btn-atk" data-a="attack"><span class="ico">✊</span><em class="label">普攻/蓄</em><span class="basic-target-pip" aria-hidden="true">◈</span>${COOLDOWN_MASK}<span class="cdt" aria-hidden="true"></span></button>
+        <button type="button" class="btn btn-utility" data-a="utility" aria-label="闪步，战术技，快捷键 F" aria-keyshortcuts="F" aria-disabled="true"><span class="utility-hint" aria-hidden="true">F</span><span class="ico" aria-hidden="true">↗</span><em class="label">闪步</em>${COOLDOWN_MASK}<span class="cdt" aria-hidden="true"></span></button>
       </div>
       <div class="aim-line" aria-hidden="true"></div>
       <div class="aim-reticle" aria-hidden="true"><div class="r-ring"></div><div class="r-aftershock"></div><div class="r-dot"></div><span class="aim-mode-label"></span></div>
@@ -179,7 +191,8 @@ export class TouchInput {
     for (const el of Array.from(this.root.querySelectorAll<HTMLButtonElement>('.btn'))) {
       const kind = el.dataset.a as ActionKind;
       this.buttons.set(kind, el);
-      this.cdMaps.set(kind, el.querySelector('.cd') as HTMLDivElement);
+      const cooldown = el.querySelector<SVGSVGElement>('.cd');
+      if (cooldown) this.cdMaps.set(kind, cooldown);
       this.cdTexts.set(kind, el.querySelector('.cdt') as HTMLSpanElement);
       this.bindButton(el, kind);
     }
@@ -866,7 +879,7 @@ export class TouchInput {
     const degrees = Math.round(k * 180) * 2;
     if (this.cdDegrees?.get(kind) !== degrees) {
       this.cdDegrees?.set(kind, degrees);
-      el.style.setProperty('--cd', `${degrees}deg`);
+      el.firstElementChild?.setAttribute('d', cooldownMaskPath(degrees));
       el.classList.toggle('on', degrees > 3);
     }
     const text = remain > 0.15 ? (remain >= 1 ? String(Math.ceil(remain)) : remain.toFixed(1)) : '';
