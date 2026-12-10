@@ -67,14 +67,16 @@ export class NetSession extends Emitter implements SessionLike {
     const ws = new WebSocket(this.url);
     this.ws = ws;
     ws.onopen = () => {
+      if (this.ws !== ws) return;
       this.retry = 0;
       this.setStatus('online');
-      this.raw({ t: 'hello', token: this.token, name: this.name });
+      this.raw({ t: 'hello', token: this.token, name: this.name, prepareOriginalModels: true });
       if (this.pingTimer) clearInterval(this.pingTimer);
       this.pingTimer = window.setInterval(() => this.raw({ t: 'ping', ts: Date.now() }), 2500);
       this.raw({ t: 'ping', ts: Date.now() });
     };
     ws.onmessage = (ev) => {
+      if (this.ws !== ws) return;
       let msg: ServerMsg;
       try {
         msg = JSON.parse(String(ev.data));
@@ -84,6 +86,7 @@ export class NetSession extends Emitter implements SessionLike {
       this.handle(msg);
     };
     ws.onclose = () => {
+      if (this.ws !== ws) return;
       if (this.disposed) return;
       this.setStatus('offline');
       if (this.pingTimer) clearInterval(this.pingTimer);
@@ -202,11 +205,14 @@ export class NetSession extends Emitter implements SessionLike {
   ready(ready: boolean) {
     this.raw({ t: 'ready', ready });
   }
+  reportOriginalModels(ticket: string, characters: CharId[]) {
+    this.raw({ t: 'roomModels', ticket, characters });
+  }
   addBot() {
     this.raw({ t: 'addBot' });
   }
-  startMatch() {
-    this.raw({ t: 'start' });
+  startMatch(modelTicket?: string) {
+    this.raw({ t: 'start', modelTicket });
   }
   rematch() {
     this.raw({ t: 'rematch' });

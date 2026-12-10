@@ -193,6 +193,12 @@ function selectLoadout(member: Member, charId: unknown, loadout: unknown, retain
   member.charId = nextChar;
 }
 
+function promptRoomRefresh(room: Room, member: Member) {
+  if (member.modelPreparation === 'refresh' && member.ws && room.modelPreparation()) {
+    send(member.ws, { t: 'toast', msg: '此房间已启用原版角色准备，请刷新页面到最新版再开局。' });
+  }
+}
+
 function leaveRoom(ctx: SocketCtx) {
   if (!ctx.member) return;
   const room = manager.roomOf(ctx.member);
@@ -206,7 +212,8 @@ function leaveRoom(ctx: SocketCtx) {
   else room.sendState();
 }
 
-wss.on('connection', (ws: WebSocket) => {
+wss.on('connection', (ws: WebSocket, req) => {
+  const browserSocket = typeof req.headers.origin === 'string';
   const ctx: SocketCtx = { member: null, token: null, name: '玩家', charId: 'girl' };
   ctxOf.set(ws, ctx);
 
@@ -263,6 +270,7 @@ wss.on('connection', (ws: WebSocket) => {
             lastSeen: Date.now(),
           };
         }
+        restored.modelPreparation = msg.prepareOriginalModels === true ? 'report' : browserSocket ? 'refresh' : undefined;
         ctx.member = restored;
         ctx.token = token;
         manager.tokens.set(token, { id: restored.id, name: restored.name, room: restoredRoom?.code ?? null });
@@ -273,10 +281,9 @@ wss.on('connection', (ws: WebSocket) => {
           bind(restored, ws);
           manager.sockets.set(ws, restored);
           send(ws, { t: 'welcome', id: restored.id, token, name: restored.name });
-          const st = restoredRoom.state();
-          st.selfId = restored.id;
-          st.invite = `/index.html?room=${restoredRoom.code}`;
-          send(ws, { t: 'room', room: st });
+          restoredRoom.invalidateModelPreparation();
+          restoredRoom.sendState();
+          promptRoomRefresh(restoredRoom, restored);
           const start = restoredRoom.matchStart();
           if (start) {
             send(ws, { t: 'matchStart', start });
@@ -333,6 +340,7 @@ wss.on('connection', (ws: WebSocket) => {
         room.phase = 'select';
         manager.tokens.set(member.token, { id: member.id, name: member.name, room: room.code });
         room.sendState();
+        promptRoomRefresh(room, member);
         break;
       }
 
@@ -366,6 +374,7 @@ wss.on('connection', (ws: WebSocket) => {
         member.name = ctx.name;
         manager.tokens.set(member.token, { id: member.id, name: member.name, room: target.code });
         target.sendState();
+        promptRoomRefresh(target, member);
         break;
       }
 
@@ -460,6 +469,11 @@ wss.on('connection', (ws: WebSocket) => {
         break;
       }
 
+      case 'roomModels': {
+        if (member && room?.reportOriginalModels(member, msg.ticket, msg.characters)) room.sendState();
+        break;
+      }
+
       case 'addBot': {
         if (!member || !room) return;
         if (room.phase !== 'select') return;
@@ -474,7 +488,7 @@ wss.on('connection', (ws: WebSocket) => {
           send(ws, { t: 'error', code: 'NOT_HOST', msg: '只有房主可以开局' });
           return;
         }
-        startRoom(room);
+        startRoom(room, member, msg.modelTicket);
         break;
       }
 
@@ -547,8 +561,26 @@ wss.on('connection', (ws: WebSocket) => {
   });
 });
 
-function startRoom(room: Room) {
-  if (room.phase !== 'select') return;
+function startRoom(room: Room, host: Member, ticket: unknown) {
+  if (room.phase !== 'select' || !host.ws) return;
+  const plan = room.modelPreparation();
+  if (plan) {
+    if (plan.refresh.length) {
+      const names = room.members.filter(m => plan.refresh.includes(m.id)).map(m => m.name).join('、');
+      send(host.ws, { t: 'error', code: 'ROOM_CLIENT_REFRESH', msg: `${names}需刷新到最新版，再开始对局。` });
+      return;
+    }
+    if (ticket !== plan.ticket) {
+      send(host.ws, { t: 'error', code: 'ROOM_ROSTER_CHANGED', msg: '阵容刚更新，确认角色已加载后再开局。' });
+      room.sendState();
+      return;
+    }
+    if (plan.waiting.length) {
+      const names = room.members.filter(m => plan.waiting.includes(m.id)).map(m => m.name).join('、');
+      send(host.ws, { t: 'error', code: 'ROOM_MODELS_PENDING', msg: `${names}的原版角色还在加载，完成后再开局。` });
+      return;
+    }
+  }
   if (room.humanCount === 1) room.fillBots();
   while (room.members.length < 2) {
     if (!room.addBot()) break;

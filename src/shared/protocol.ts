@@ -13,7 +13,7 @@ import type { SkillUpgradeSlot } from './upgrades.js';
 import type { UtilityId } from './utility.js';
 
 export type ClientMsg =
-  | { t: 'hello'; token: string | null; name: string }
+  | { t: 'hello'; token: string | null; name: string; prepareOriginalModels?: true }
   | { t: 'quick'; maxPlayers: 2 | 3; charId: CharId; stageId?: StageId; loadout?: SkillLoadout; utilityId?: UtilityId }
   | { t: 'create'; maxPlayers: 2 | 3; charId: CharId; stageId?: StageId; rules?: MatchRules; loadout?: SkillLoadout; utilityId?: UtilityId }
   | { t: 'join'; code: string; charId: CharId; loadout?: SkillLoadout; utilityId?: UtilityId }
@@ -26,8 +26,9 @@ export type ClientMsg =
   | { t: 'setStage'; stageId: StageId }
   | { t: 'setRules'; rules: MatchRules }
   | { t: 'ready'; ready: boolean }
+  | { t: 'roomModels'; ticket: string; characters: CharId[] }
   | { t: 'addBot' }
-  | { t: 'start' }
+  | { t: 'start'; modelTicket?: string }
   | { t: 'rematch' }
   | { t: 'input'; frame: InputFrame }
   | { t: 'ping'; ts: number };

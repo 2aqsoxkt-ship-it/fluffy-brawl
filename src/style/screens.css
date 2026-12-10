@@ -1156,3 +1156,4 @@
 }
 .match-rules-card footer .rule-apply { background: #7de7db; color: #09202b; font-weight: 750; }
 .room-rule-summary { display: flex; align-items: center; justify-content: space-between; margin-top: 6px; gap: 8px; color: #bdd7ee; font-size: 12px; }
+.room-model-state { margin: 0 0 6px; color: #bdd7ee; font-size: 12px; line-height: 1.35; }

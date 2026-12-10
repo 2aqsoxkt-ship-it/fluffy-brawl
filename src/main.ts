@@ -84,6 +84,7 @@ class App {
   private invalidInvite = false;
   private roomRequest: { kind: 'join' | 'create'; code?: string; timer: number } | null = null;
   private room: RoomStateMsg | null = null;
+  private reportedRoomModels: string | null = null;
   private last = performance.now();
   private renderBudget = new RenderBudget();
   private readonly battleDraw = new BattleRenderPacer();
@@ -218,13 +219,17 @@ class App {
     if (previouslyWaiting && !this.waitingForMatchModels && inLiveBattle && !this.settings.opened) {
       battle.input.setEnabled(true);
     }
-    const remaining = battle ? this.waitingForMatchModels : assets.models.size < assets.total;
+    const roomModels = this.room?.phase === 'select' ? this.room.modelPreparation?.characters : undefined;
+    const remaining = battle ? this.waitingForMatchModels
+      : roomModels ? missingOriginalModels(roomModels, assets.models).length > 0 : assets.models.size < assets.total;
     state.hidden = !remaining;
     retry.hidden = this.loadingModels || !remaining;
     const msg = this.waitingForMatchModels
       ? this.loadingModels ? '联机仍在进行，原版角色载入后可操作。' : '原版角色还未载入，重试后可操作。'
-      : this.loadingModels ? '角色加载中 · ' + assets.models.size + '/' + assets.total : '角色还未加载完成';
+      : roomModels ? this.loadingModels ? '本局原版角色加载中' : '本局原版角色未加载，请重试'
+        : this.loadingModels ? '角色加载中 · ' + assets.models.size + '/' + assets.total : '角色还未加载完成';
     if (label.textContent !== msg) label.textContent = msg;
+    if (roomModels && !battle) this.reportRoomModels();
   }
 
   private loadRealModels(): Promise<void> {
@@ -251,6 +256,15 @@ class App {
     return false;
   }
 
+  private reportRoomModels(room = this.room) {
+    const plan = room?.phase === 'select' ? room.modelPreparation : undefined;
+    if (!plan || this.net.status !== 'online' || plan.ticket === this.reportedRoomModels ||
+        missingOriginalModels(plan.characters, assets.models).length !== 0) return;
+    const loaded = CHARS.filter(c => ORIGINAL_MODELS[c.id].every(key => assets.models.has(key))).map(c => c.id);
+    this.reportedRoomModels = plan.ticket;
+    this.net.reportOriginalModels(plan.ticket, loaded);
+  }
+
   private bindNet() {
     const s = this.net;
     s.on('welcome', (w) => {
@@ -259,6 +273,7 @@ class App {
     });
     s.on('status', (st) => {
       this.screens.setStatus(st, this.net.latency);
+      if (st !== 'online') this.reportedRoomModels = null;
       if (st === 'offline' && this.roomRequest) {
         this.clearRoomRequest();
         this.screens.toast('连接已断开，请重连后重试');
@@ -304,6 +319,7 @@ class App {
     });
     s.on('left', () => {
       this.room = null;
+      this.reportedRoomModels = null;
       syncRoomShareUrl(null);
       this.screens.hideRoom();
     });
@@ -609,13 +625,15 @@ class App {
         onStage: (id) => this.net.setStage(id),
         onReady: () => {
           const me = room.players.find((p) => p.id === room.selfId);
-          if (!me?.ready && !this.requireOriginalModels()) return;
+          if (!me?.ready && !this.requireOriginalModels(room.modelPreparation?.characters)) return;
           this.net.ready(!me?.ready);
           this.sfx.ui();
         },
         onStart: () => {
-          if (!this.requireOriginalModels()) return;
-          this.net.startMatch();
+          if (this.net.status !== 'online') { this.screens.toast('正在重连房间，连接后再开局。'); return; }
+          if (!this.requireOriginalModels(room.modelPreparation?.characters)) return;
+          this.reportRoomModels(room);
+          this.net.startMatch(room.modelPreparation?.ticket);
           this.sfx.ready();
         },
         onAddBot: () => this.net.addBot(),
@@ -641,14 +659,17 @@ class App {
         onLeave: () => {
           this.net.leave();
           this.room = null;
+          this.reportedRoomModels = null;
           syncRoomShareUrl(null);
           this.screens.hideRoom();
           this.showLobby();
+          this.syncRealModelStatus();
         },
       });
     } else if (room.phase === 'playing' || room.phase === 'countdown') {
       this.screens.hideRoom();
     }
+    this.syncRealModelStatus();
   }
 
   private startBattle(start: MatchStartMsg, session: SessionLike) {

@@ -551,6 +551,19 @@ export class Screens {
     el.className = 'modal-back';
     if (h.onUtility) el.classList.add('utility-room-layer');
     el.dataset.roomCode = room.code;
+    const preparation = room.modelPreparation;
+    const modelNotes: string[] = [];
+    if (preparation) {
+      const names = (ids: string[]) => room.players.filter(p => ids.includes(p.id)).map(p => p.name).join('、');
+      if (preparation.refresh.length) modelNotes.push(`${names(preparation.refresh)}需刷新到最新版再开局`);
+      const loading = preparation.waiting.filter(id => !preparation.refresh.includes(id));
+      if (loading.length) modelNotes.push(`${names(loading)}正在加载本局原版角色`);
+      if (!preparation.waiting.length) modelNotes.push('本局原版角色已加载');
+      const offline = room.players.filter(p => !p.bot && !p.online);
+      if (offline.some(p => p.id === room.hostId)) modelNotes.push('房主正在重连，等房主回来再开局');
+      const substitutes = offline.filter(p => p.id !== room.hostId);
+      if (substitutes.length) modelNotes.push(`${substitutes.map(p => p.name).join('、')}已掉线，开局后由人机暂代`);
+    }
     const slots = Array.from({ length: mp })
       .map((_, i) => {
         const p = room.players[i];
@@ -587,6 +600,7 @@ export class Screens {
             : ''
         }
         <div class="slots" style="grid-template-columns: repeat(${mp}, 1fr)">${slots}</div>
+        ${modelNotes.length ? `<p class="room-model-state" role="status">${escapeHtml(modelNotes.join('；'))}</p>` : ''}
         <div class="pick-row">
           <span class="size-label">我的角色</span>
           ${CHARS.map((c) => `<button class="chip ${me?.charId === c.id ? 'on' : ''}" data-pick="${c.id}">${AVA[c.id]} ${escapeHtml(c.name)}</button>`).join('')}

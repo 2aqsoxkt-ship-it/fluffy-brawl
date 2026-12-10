@@ -370,6 +370,13 @@ export interface PlayerBrief {
 
 export type RoomPhase = 'waiting' | 'select' | 'countdown' | 'playing' | 'result';
 
+export interface RoomModelPreparation {
+  ticket: string;
+  characters: CharId[];
+  waiting: string[];
+  refresh: string[];
+}
+
 export interface RoomStateMsg {
   code: string;
   stageId: StageId;
@@ -380,6 +387,7 @@ export interface RoomStateMsg {
   players: PlayerBrief[];
   selfId: string;
   invite: string;
+  modelPreparation?: RoomModelPreparation;
 }
 
 export interface MatchStartMsg {

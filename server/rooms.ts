@@ -3,7 +3,7 @@ import type { WebSocket } from 'ws';
 import { CHARS, getChar } from '../src/shared/characters.js';
 import { BOT_NAMES, MAX_PLAYERS } from '../src/shared/constants.js';
 import { BotBrain } from '../src/shared/bot.js';
-import type { CharId, InputFrame, MatchStartMsg, PlayerBrief, PlayerSnapshot, RoomPhase, RoomStateMsg, Snapshot } from '../src/shared/types.js';
+import type { CharId, InputFrame, MatchStartMsg, PlayerBrief, PlayerSnapshot, RoomModelPreparation, RoomPhase, RoomStateMsg, Snapshot } from '../src/shared/types.js';
 import { createMatch, getPlayer, setPlayerInput, stepMatch, snapshotForArenaViewer, upgradePlayerSkill } from '../src/shared/sim.js';
 import type { MatchState } from '../src/shared/sim.js';
 import type { ClientMsg, PlayerResult, ServerMsg } from '../src/shared/protocol.js';
@@ -29,6 +29,7 @@ export interface Member {
   connected: boolean;
   botTemp: BotBrain | null;
   lastSeen: number;
+  modelPreparation?: 'report' | 'refresh';
 }
 
 let uid = 0;
@@ -53,6 +54,8 @@ export class Room {
   resultAt = 0;
   lastSnapshot: Snapshot | null = null;
   private tickCount = 0;
+  private modelGate = false;
+  private modelPlan: { roster: string; ticket: string; prepared: Set<string> } | null = null;
 
   constructor(code: string, maxPlayers: number, stageId: StageId = DEFAULT_STAGE.id, rules?: MatchRules) {
     this.code = code;
@@ -145,6 +148,7 @@ export class Room {
       players: this.briefs(),
       selfId: '',
       invite: '',
+      modelPreparation: this.modelPreparation(),
     };
   }
 
@@ -164,6 +168,47 @@ export class Room {
 
   canStart(): boolean {
     return this.phase === 'select' && this.humanCount > 0 && this.members.every((m) => m.ready || m.bot);
+  }
+
+  private modelParticipants(): Member[] {
+    return this.members.filter(m => !m.bot && m.connected && m.ws?.readyState === 1);
+  }
+
+  invalidateModelPreparation() { this.modelPlan = null; }
+
+  modelPreparation(): RoomModelPreparation | undefined {
+    if (this.isPublic || this.phase !== 'select') return undefined;
+    // Keep a browser room strict even if its first browser leaves. Old script-only rooms are compatible.
+    this.modelGate ||= this.members.some(m => m.modelPreparation !== undefined);
+    if (!this.modelGate) return undefined;
+    const players = this.modelParticipants();
+    const online = new Set(players.map(m => m.id));
+    const roster = JSON.stringify([this.maxPlayers, this.hostId,
+      this.members.map(m => [m.id, m.charId, m.bot, online.has(m.id), m.modelPreparation])]);
+    if (!this.modelPlan || this.modelPlan.roster !== roster) {
+      this.modelPlan = { roster, ticket: randomUUID(), prepared: new Set() };
+    }
+    // startMatch can still randomly fill an empty seat. Once full, the chosen roster is exact.
+    const characters = [...new Set(this.members.length < this.maxPlayers ? CHARS.map(c => c.id) : this.members.map(m => m.charId))];
+    return {
+      ticket: this.modelPlan.ticket,
+      characters,
+      waiting: players.filter(m => !this.modelPlan!.prepared.has(m.id)).map(m => m.id),
+      refresh: players.filter(m => m.modelPreparation !== 'report').map(m => m.id),
+    };
+  }
+
+  reportOriginalModels(member: Member, ticket: unknown, characters: unknown): boolean {
+    const preparation = this.modelPreparation();
+    if (!preparation || ticket !== preparation.ticket || member.modelPreparation !== 'report' ||
+        !this.modelParticipants().includes(member) || !Array.isArray(characters) || characters.length > CHARS.length ||
+        !characters.every(id => CHARS.some(c => c.id === id))) return false;
+    const ready = preparation.characters.every(c => characters.includes(c));
+    const prepared = this.modelPlan!.prepared;
+    if (ready === prepared.has(member.id)) return false;
+    if (ready) prepared.add(member.id);
+    else prepared.delete(member.id);
+    return true;
   }
 
   setRules(rules: MatchRules): boolean {
@@ -265,6 +310,7 @@ export class Room {
     this.phase = 'select';
     this.match = null;
     this.lastSnapshot = null;
+    this.invalidateModelPreparation();
     for (const mem of this.members) {
       mem.ready = mem.bot;
       mem.botTemp = null;
