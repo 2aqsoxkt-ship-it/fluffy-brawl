@@ -1,3 +1,4 @@
+import type { MotionLayer } from './choreography.js';
 import * as THREE from 'three';
 import { combatBiped, combatQuad, sampleCombatMotion } from './choreography.js';
 import type { CombatMotion, CombatMotionInput } from './choreography.js';
@@ -176,6 +177,7 @@ export function buildAutoRig(
 }
 
 export interface LimbAnimInput {
+  layers?: readonly MotionLayer[];
   action: ActionKind;
   actT: number;
   actDur: number;

@@ -9,7 +9,7 @@
     ],
     "defense": "roll",
     "duration": 5.083333,
-    "bytes": 145933
+    "bytes": 149472
   },
   "duo-1-base": {
     "frames": 122,
@@ -21,7 +21,7 @@
     ],
     "defense": "roll",
     "duration": 5.083333,
-    "bytes": 154102
+    "bytes": 155199
   },
   "duo-2-alt": {
     "frames": 137,
@@ -33,7 +33,7 @@
     ],
     "defense": "roll",
     "duration": 5.708333,
-    "bytes": 237504
+    "bytes": 192639
   },
   "duo-2-base": {
     "frames": 122,
@@ -45,7 +45,7 @@
     ],
     "defense": "roll",
     "duration": 5.083333,
-    "bytes": 194906
+    "bytes": 139848
   },
   "duo-3-alt": {
     "frames": 132,
@@ -58,7 +58,7 @@
     ],
     "defense": "roll",
     "duration": 5.5,
-    "bytes": 162105
+    "bytes": 158068
   },
   "duo-3-base": {
     "frames": 131,
@@ -70,7 +70,7 @@
     ],
     "defense": "roll",
     "duration": 5.458333,
-    "bytes": 157838
+    "bytes": 157861
   },
   "duo-ult": {
     "frames": 185,
@@ -82,7 +82,7 @@
     ],
     "defense": "back",
     "duration": 7.708333,
-    "bytes": 305456
+    "bytes": 275394
   },
   "girl-1-alt": {
     "frames": 122,
@@ -94,7 +94,7 @@
     ],
     "defense": "roll",
     "duration": 5.083333,
-    "bytes": 130578
+    "bytes": 118491
   },
   "girl-1-base": {
     "frames": 121,
@@ -106,7 +106,7 @@
     ],
     "defense": "roll",
     "duration": 5.041667,
-    "bytes": 186228
+    "bytes": 146932
   },
   "girl-2-alt": {
     "frames": 122,
@@ -118,7 +118,7 @@
     ],
     "defense": "block",
     "duration": 5.083333,
-    "bytes": 151666
+    "bytes": 135252
   },
   "girl-2-base": {
     "frames": 122,
@@ -130,7 +130,7 @@
     ],
     "defense": "roll",
     "duration": 5.083333,
-    "bytes": 152892
+    "bytes": 136438
   },
   "girl-3-alt": {
     "frames": 131,
@@ -143,7 +143,7 @@
     ],
     "defense": "roll",
     "duration": 5.458333,
-    "bytes": 159488
+    "bytes": 138315
   },
   "girl-3-base": {
     "frames": 131,
@@ -155,7 +155,7 @@
     ],
     "defense": "roll",
     "duration": 5.458333,
-    "bytes": 140108
+    "bytes": 133136
   },
   "girl-ult": {
     "frames": 186,
@@ -167,7 +167,7 @@
     ],
     "defense": "back",
     "duration": 7.75,
-    "bytes": 334172
+    "bytes": 291092
   },
   "office-1-alt": {
     "frames": 127,
@@ -177,9 +177,9 @@
     "cues": [
       "boundary-sweep:trigger"
     ],
-    "defense": "back",
+    "defense": "roll",
     "duration": 5.291667,
-    "bytes": 172718
+    "bytes": 132715
   },
   "office-1-base": {
     "frames": 128,
@@ -187,9 +187,9 @@
     "title": "转椅大风车",
     "mechanic": "pool-grinder",
     "cues": [],
-    "defense": "back",
+    "defense": "roll",
     "duration": 5.333333,
-    "bytes": 191853
+    "bytes": 144999
   },
   "office-2-alt": {
     "frames": 137,
@@ -202,7 +202,7 @@
     ],
     "defense": "roll",
     "duration": 5.708333,
-    "bytes": 202111
+    "bytes": 127929
   },
   "office-2-base": {
     "frames": 122,
@@ -214,7 +214,7 @@
     ],
     "defense": "roll",
     "duration": 5.083333,
-    "bytes": 171427
+    "bytes": 119477
   },
   "office-3-alt": {
     "frames": 158,
@@ -227,7 +227,7 @@
     ],
     "defense": "roll",
     "duration": 6.583333,
-    "bytes": 251152
+    "bytes": 209276
   },
   "office-3-base": {
     "frames": 138,
@@ -239,10 +239,10 @@
     ],
     "defense": "roll",
     "duration": 5.75,
-    "bytes": 214710
+    "bytes": 182116
   },
   "office-ult": {
-    "frames": 161,
+    "frames": 169,
     "fps": 24,
     "title": "周一早会 · 激光火箭冲刺",
     "mechanic": "rocket-lane",
@@ -250,7 +250,7 @@
       "rocket-lane:trigger"
     ],
     "defense": "roll",
-    "duration": 6.708333,
-    "bytes": 319484
+    "duration": 7.041667,
+    "bytes": 285052
   }
 }

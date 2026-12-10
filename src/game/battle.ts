@@ -19,7 +19,7 @@ import type { StageDefinition } from '../shared/stages.js';
 import { separateFighters } from '../shared/fighter-contact.js';
 import type { ContactBody } from '../shared/fighter-contact.js';
 import { SKILL_MECHANICS } from '../shared/skill-mechanics.js';
-import { continueActionTime, sameAction, sampleAction } from './motion.js';
+import { continueActionTime, sameAction, sampleAction, turnStep } from './motion.js';
 import { combatMotionTiming } from './choreography.js';
 import { CombatOverlay } from './combat-overlay.js';
 import { ArenaRadar } from '../ui/arena-radar.js';
@@ -583,12 +583,22 @@ export class Battle {
           } else if (e.cue === 'field') {
             if (nearby && rule) this.hud.float(v3.set(x, y + .78, z), rule.label, 'info');
           } else if (e.cue === 'trigger') {
+            if (e.mechanic === 'landing-perch') {
+              this.views.get(e.src)?.showMotionAccent('perch-return');
+              if (own) {
+                this.pred = { x, z, face: this.getLocalPlayer()?.face ?? this.pred.face, init: true };
+                this.override = null;
+              }
+            } else if (e.mechanic === 'returning-pet') {
+              this.views.get(e.src)?.showMotionAccent('pet-reverse');
+            }
             if (nearby && rule) this.hud.float(v3.set(x, y + .88, z), rule.label, 'info');
             this.fx.ringShock(v3.set(x, y + .08, z), Math.min(1.35, (e.radius ?? 1) * .74), color, .23);
           }
           break;
         }
         case 'utility': {
+          this.views.get(e.src)?.showMotionAccent(e.utilityId);
           const own = e.src === this.localId;
           const from = new THREE.Vector3(e.fromX, e.fromY, e.fromZ);
           const to = new THREE.Vector3(e.x, e.y, e.z);
@@ -1074,10 +1084,20 @@ export class Battle {
         this.scene.add(obj);
         this.projViews.set(pr.id, obj);
       }
+      if (pr.kind === 'cat' || pr.kind === 'dog') {
+        const dx = pr.x - obj.position.x, dz = pr.z - obj.position.z;
+        const moved = obj.userData.hasFlightPosition && dx * dx + dz * dz > .0000001;
+        if (moved) obj.userData.flightYaw = Math.atan2(dx, dz);
+        if (obj.userData.flightYaw !== undefined) obj.rotation.y = turnStep(obj.rotation.y, obj.userData.flightYaw, dt, 18);
+        const target = pr.returning ? -.41 : .24;
+        obj.rotation.z += (target - obj.rotation.z) * (1 - Math.exp(-dt * 16));
+        obj.rotation.x = pr.returning ? -.13 : .08;
+        obj.userData.hasFlightPosition = true;
+      } else {
+        obj.rotation.y = pr.kind === 'coffee' ? now : obj.rotation.y + dt * 9;
+        obj.rotation.z += dt * 4;
+      }
       obj.position.set(pr.x, pr.y, pr.z);
-      obj.rotation.y += dt * 9;
-      obj.rotation.z += dt * 4;
-      if (pr.kind === 'coffee') obj.rotation.y = now;
     }
     for (const [id, obj] of this.projViews) {
       if (!seen.has(id)) {

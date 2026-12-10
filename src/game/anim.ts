@@ -1,7 +1,7 @@
 import type { ActionKind, CharId } from '../shared/types.js';
 import type { SkillLoadout } from '../shared/loadouts.js';
-import { combatBody, sampleCombatMotion } from './choreography.js';
-import type { CombatMotion, CombatMotionInput } from './choreography.js';
+import { combatBody, sampleCombatMotion, sampleMotionLayers } from './choreography.js';
+import type { CombatMotion, CombatMotionInput, MotionLayer, UtilityMotion } from './choreography.js';
 
 export interface AnimInput {
   action: ActionKind;
@@ -22,6 +22,9 @@ export interface AnimInput {
   actionTiming?: CombatMotionInput['actionTiming'];
   stridePhase?: number;
   strideSpeed?: number;
+  travelAttack?: boolean;
+  layers?: readonly MotionLayer[];
+  utility?: UtilityMotion;
   motion?: CombatMotion | null;
 }
 
@@ -68,6 +71,80 @@ export function restPose(): Pose {
   };
 }
 
+function travelPose(a: AnimInput, p: Pose) {
+  const t = a.time, office = a.charId === 'office', girl = a.charId === 'girl';
+  if (office) {
+    // 橘总始终坐在椅子上；滚动时靠重心倾斜，不模拟人形迈步。
+    const ph = a.stridePhase ?? t * 8;
+    const grip = a.strideSpeed === undefined ? 1 : clamp01(a.strideSpeed / 4.8);
+    p.y = Math.abs(Math.sin(ph)) * 0.012 * grip;
+    p.rotX = (a.dashing ? -0.13 : 0.075) * grip;
+    p.rotZ = Math.sin(ph) * (a.dashing ? 0.067 : 0.034) * grip;
+    p.rotY = Math.sin(ph) * 0.045 * grip;
+    p.x = Math.sin(ph) * .024 * grip;
+    p.z = -Math.abs(Math.cos(ph)) * .013 * grip;
+  } else if (girl) {
+    // 青岚：大幅前倾疾跑 + 明显踏步摆动
+    const ph = a.stridePhase ?? t * (a.dashing ? 16 : 12);
+    const motion = a.strideSpeed === undefined ? 1 : clamp01(a.strideSpeed / (a.dashing ? 8.5 : 6.2));
+    const transfer = Math.sin(ph);
+    // The chest lags the support foot; the body settles at contact rather than clipping a bounce cusp.
+    const push = transfer * transfer;
+    p.x = transfer * .034 * motion;
+    p.y = push * .027 * motion;
+    p.z = (push - .5) * .037 * motion;
+    p.rotX = ((a.dashing ? .23 : .14) + (.5 - push) * .082) * motion;
+    p.rotZ = Math.sin(ph - .22) * .087 * motion;
+    p.rotY = -.108 * Math.sin(ph + .23) * motion;
+  } else {
+    // 猫狗对角步态；脚步由实际距离推进，停步不原地弹跳。
+    const ph = a.stridePhase ?? t * 11.5;
+    const grip = a.strideSpeed === undefined ? 1 : clamp01(a.strideSpeed / 5.2);
+    const hop = Math.sin(ph) ** 2;
+    p.y = hop * (a.dashing ? 0.063 : 0.035) * grip;
+    p.x = Math.sin(ph) * .018 * grip;
+    p.z = Math.cos(ph * 2) * .022 * grip;
+    p.rotX = (Math.sin(ph) * .10 + (a.dashing ? .12 : .055)) * grip;
+    p.rotZ = Math.sin(ph) * .060 * grip;
+    p.rotY = -.087 * Math.sin(ph) * grip;
+    p.subX = -.61 - Math.sin(ph) * 0.035 * grip;
+    p.subZ = -.16 + Math.cos(ph) * 0.05 * grip;
+    p.subY = Math.sin(ph + 1.1) ** 2 * (a.dashing ? .078 : .048) * grip;
+    p.subRotY = .10 + Math.sin(ph) * .062 * grip;
+  }
+}
+
+function carryTravelBody(a: AnimInput, p: Pose, weight: number) {
+  const travel = restPose();
+  travelPose(a, travel);
+  // Follow the gait only on the join; all authored strike poses remain fixed.
+  p.x += travel.x * weight; p.y += travel.y * weight; p.z += travel.z * weight;
+  p.rotX += travel.rotX * weight; p.rotY += travel.rotY * weight; p.rotZ += travel.rotZ * weight;
+  if (a.charId === 'duo') {
+    p.subX = Math.min(-.47, p.subX + (travel.subX + .61) * weight);
+    p.subZ += (travel.subZ + .16) * weight;
+    p.subY += travel.subY * weight;
+    p.subRotY += (travel.subRotY - .10) * weight;
+  }
+}
+
+function applyMotionLayers(p: Pose, layers: readonly MotionLayer[]) {
+  for (const { key, weight } of layers) {
+    if (key.body) {
+      const [x,y,z,pitch,yaw,roll] = key.body;
+      p.x += x * weight; p.y += y * weight; p.z += z * weight;
+      p.rotX += pitch * weight; p.rotY += yaw * weight; p.rotZ += roll * weight;
+    }
+    if (key.sub && p.subVisible) {
+      p.subX = Math.min(-.47, p.subX + key.sub[0] * weight);
+      p.subY += key.sub[1] * weight;
+      p.subZ += key.sub[2] * weight;
+      p.subRotY += key.sub[3] * weight;
+      p.subScale = Math.max(.94, p.subScale + key.sub[4] * weight);
+    }
+  }
+}
+
 /**
  * 角色整体姿态只负责重心、局部位移与伙伴站位，不改战斗坐标。
  * 攻击与技能和骨骼共用同一段起手、接触、收招时间轴。
@@ -80,6 +157,7 @@ export function computePose(a: AnimInput): Pose {
   const girl = a.charId === 'girl';
   p.subVisible = duo;
   p.mainVisible = true;
+  const layers = a.layers ?? sampleMotionLayers(a);
 
   const prog = a.actDur > 0 ? clamp01(a.actT / a.actDur) : 0;
 
@@ -88,12 +166,18 @@ export function computePose(a: AnimInput): Pose {
     p.y = -0.14;
     p.sy = 0.92;
     p.subVisible = duo;
+    applyMotionLayers(p, layers);
     return p;
   }
 
   const motion = a.motion === undefined ? sampleCombatMotion(a) : a.motion;
   if (motion) {
     combatBody(motion, p);
+    const carry = motion.gaitCarry ?? 0;
+    if (a.travelAttack && !a.airborne && (a.strideSpeed ?? 0) > 0 && carry > 0) {
+      carryTravelBody(a, p, carry * .76);
+    }
+    applyMotionLayers(p, layers);
     return p;
   }
 
@@ -133,48 +217,9 @@ export function computePose(a: AnimInput): Pose {
     }
 
     case 'run':
-    case 'dash': {
-      if (office) {
-        // 橘总始终坐在椅子上；滚动时靠重心倾斜，不模拟人形迈步。
-        const ph = a.stridePhase ?? t * 8;
-        const grip = a.strideSpeed === undefined ? 1 : clamp01(a.strideSpeed / 4.8);
-        p.y = Math.abs(Math.sin(ph)) * 0.012 * grip;
-        p.rotX = (a.dashing ? -0.13 : 0.075) * grip;
-        p.rotZ = Math.sin(ph) * (a.dashing ? 0.067 : 0.034) * grip;
-        p.rotY = Math.sin(ph) * 0.045 * grip;
-        p.x = Math.sin(ph) * .024 * grip;
-        p.z = -Math.abs(Math.cos(ph)) * .013 * grip;
-      } else if (girl) {
-        // 青岚：大幅前倾疾跑 + 明显踏步摆动
-        const ph = a.stridePhase ?? t * (a.dashing ? 16 : 12);
-        const motion = a.strideSpeed === undefined ? 1 : clamp01(a.strideSpeed / (a.dashing ? 8.5 : 6.2));
-        const transfer = Math.sin(ph);
-        // The chest lags the support foot; the body settles at contact rather than clipping a bounce cusp.
-        const push = transfer * transfer;
-        p.x = transfer * .034 * motion;
-        p.y = push * .027 * motion;
-        p.z = (push - .5) * .037 * motion;
-        p.rotX = ((a.dashing ? .23 : .14) + (.5 - push) * .082) * motion;
-        p.rotZ = Math.sin(ph - .22) * .087 * motion;
-        p.rotY = -.108 * Math.sin(ph + .23) * motion;
-      } else {
-        // 猫狗对角步态；脚步由实际距离推进，停步不原地弹跳。
-        const ph = a.stridePhase ?? t * 11.5;
-        const grip = a.strideSpeed === undefined ? 1 : clamp01(a.strideSpeed / 5.2);
-        const hop = Math.sin(ph) ** 2;
-        p.y = hop * (a.dashing ? 0.063 : 0.035) * grip;
-        p.x = Math.sin(ph) * .018 * grip;
-        p.z = Math.cos(ph * 2) * .022 * grip;
-        p.rotX = (Math.sin(ph) * .10 + (a.dashing ? .12 : .055)) * grip;
-        p.rotZ = Math.sin(ph) * .060 * grip;
-        p.rotY = -.087 * Math.sin(ph) * grip;
-        p.subX = -.61 - Math.sin(ph) * 0.035 * grip;
-        p.subZ = -.16 + Math.cos(ph) * 0.05 * grip;
-        p.subY = Math.sin(ph + 1.1) ** 2 * (a.dashing ? .078 : .048) * grip;
-        p.subRotY = .10 + Math.sin(ph) * .062 * grip;
-      }
+    case 'dash':
+      travelPose(a, p);
       break;
-    }
 
     case 'air': {
       // 真实升降来自模拟；只加看得见的收腿/找平重心，避免假跳高。
@@ -189,5 +234,6 @@ export function computePose(a: AnimInput): Pose {
     }
   }
 
+  applyMotionLayers(p, layers);
   return p;
 }

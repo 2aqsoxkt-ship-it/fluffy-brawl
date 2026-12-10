@@ -92,7 +92,7 @@ export function mountSkillVideo(host: HTMLElement, options: SkillVideoOptions) {
     video.addEventListener('error', () => {
       if (caption) caption.textContent = '视频没加载成功，收起后可重试。';
     });
-    video.src = `${import.meta.env.BASE_URL}assets/skill-demos/${player.dataset.skillDemo}.mp4?v=160`;
+    video.src = `${import.meta.env.BASE_URL}assets/skill-demos/${player.dataset.skillDemo}.mp4?v=190`;
     frame.append(item, play);
     player.append(frame, caption);
     action.textContent = '收起演示';

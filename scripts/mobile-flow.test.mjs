@@ -135,6 +135,10 @@ async function loadChoreography() {
   const choreography = await loadTs('../src/game/choreography.ts', {}, {
     '../shared/characters.js': chars,
     '../shared/loadouts.js': loadouts,
+    './moves-duo.js': await loadTs('../src/game/moves-duo.ts'),
+    './moves-office.js': await loadTs('../src/game/moves-office.ts'),
+    './moves-girl.js': await loadTs('../src/game/moves-girl.ts'),
+    './utility-moves.js': await loadTs('../src/game/utility-moves.ts'),
   });
   return { chars, choreography };
 }
@@ -186,7 +190,16 @@ test('alternate abilities retain their family motion and use the equipped timing
   assert.ok(alt.active < base.active && alt.recovery < base.recovery);
   const frame = choreography.sampleCombatMotion({ ...variant, actT: alt.windup + alt.firstHit, actDur: alt.windup + alt.active + alt.recovery });
   const pose = choreography.combatBiped(frame);
-  assert.ok(pose.legR[0] < -.80 && pose.legL[1] > 1.10, 'variant must still be a low slide with one leg folded');
+  const original = choreography.sampleCombatMotion({ ...a, actT: base.windup + base.firstHit, actDur: base.windup + base.active + base.recovery });
+  const mainLeg = choreography.combatBiped(original);
+  const baseLeadsLeft = mainLeg.legL[0] < mainLeg.legR[0];
+  const altLeadsLeft = pose.legL[0] < pose.legR[0];
+  const body = { sx: 1, sy: 1, sz: 1 };
+  choreography.combatBody(frame, body);
+  assert.ok(body.y < -.14, 'turnback remains a low slide');
+  assert.ok(Math.min(pose.legL[0],pose.legR[0]) < -.80 && (altLeadsLeft ? pose.legR[1] : pose.legL[1]) > 1.10,
+    'extended leg and opposite folded knee must both read');
+  assert.notEqual(altLeadsLeft,baseLeadsLeft,'the switchback changes the support leg');
 });
 
 test('the nine equipped alternatives change the contact silhouette, not just frame speed', async () => {
@@ -820,4 +833,26 @@ test('app-driven practice samples controls before the first tick, with one clock
   local.dispose();
   local.advanceFrame(advanceNow(9000), sample);
   assert.equal(ticks, 5);
+});
+
+
+test('dual-actor poses retain the original cast lead and change side lanes between casts', async () => {
+  const {visualCastLead,roleSwitchArc}=await loadTs('../src/game/motion.ts');
+  const cast={action:'skill3',skill:'duo_s3',actT:1,actDur:19,actionSeq:8,actionCastId:12};
+  assert.equal(visualCastLead(null,0,cast,1),1);
+  assert.equal(visualCastLead(cast,1,{...cast,actT:9},0),1,'auto-swap at contact does not change current choreography');
+  assert.equal(visualCastLead(cast,1,{...cast,actionSeq:9,actionCastId:13},0),0);
+  assert.equal(visualCastLead(cast,1,{...cast,action:'idle'},0),0);
+  assert.equal(roleSwitchArc(0,.18).progress,0);
+  assert.equal(roleSwitchArc(0,.18).lane,0);
+  assert.equal(roleSwitchArc(.18,.18).progress,1);
+  assert.equal(roleSwitchArc(.18,.18).lane,0);
+  let min=Infinity;
+  for(let i=0;i<=100;i++){
+    const {progress:k,lane}=roleSwitchArc(.18*i/100,.18);
+    const dx=(.24-(-.47))*(1-2*k);
+    const dz=(.08-(-.16))*(1-2*k)-lane*2;
+    min=Math.min(min,Math.hypot(dx,dz));
+  }
+  assert.ok(min>.57,'both role paths have different depths even while they cross in x: '+min);
 });

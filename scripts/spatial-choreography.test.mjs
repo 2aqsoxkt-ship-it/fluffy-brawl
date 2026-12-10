@@ -23,7 +23,13 @@ async function load(file, deps = {}) {
 const mechanics = await load('shared/skill-mechanics.ts');
 const chars = await load('shared/characters.ts', { './skill-mechanics.js': mechanics });
 const loadouts = await load('shared/loadouts.ts', { './characters.js': chars, './skill-mechanics.js': mechanics });
-const motion = await load('game/choreography.ts', { '../shared/characters.js': chars, '../shared/loadouts.js': loadouts });
+const motion = await load('game/choreography.ts', {
+  '../shared/characters.js': chars, '../shared/loadouts.js': loadouts,
+  './moves-duo.js': await load('game/moves-duo.ts'),
+  './moves-office.js': await load('game/moves-office.ts'),
+  './moves-girl.js': await load('game/moves-girl.ts'),
+  './utility-moves.js': await load('game/utility-moves.ts'),
+});
 const anim = await load('game/anim.ts', { './choreography.js': motion });
 
 function cue(charId, action, skill, lead = 0, loadout = undefined) {
@@ -124,4 +130,127 @@ test('physical cues transfer through rear paws, seated banks, and hip/shoulder o
   const girl = motion.combatBiped(mid.at(atStrike(mid)));
   assert.ok(girl.spine[1] * girl.hip[1]<0 && Math.abs(girl.spine[1]-girl.hip[1]) > .45);
   console.log('rear push:',degrees(rearPush),'deg; chair bank span:',degrees(maxBank-minBank),'deg; Qinglan low→high:',(r.y-p.y).toFixed(3),'m');
+});
+
+test('internal pose keys carry real speed through the join rather than pausing the entire rig', () => {
+  const values = (state, disableFlow = false) => {
+    const s = disableFlow ? {...state, flow:undefined} : state;
+    const p = anim.restPose();
+    motion.combatBody(s, p);
+    const rig = s.actor === 'duo'
+      ? [...Object.values(motion.combatQuad(s, false)).flat(), ...Object.values(motion.combatQuad(s, true)).flat()]
+      : Object.values(motion.combatBiped(s)).flat();
+    return [p.x, p.y, p.z, p.rotX, p.rotZ, p.subX, p.subY, p.subZ, ...rig];
+  };
+  const same = (a,b) => a.from === b.from && a.to === b.to;
+  let transfer = 0, boundaries = 0, maxDelta = 0;
+  for (const ch of chars.CHARS) {
+    const actions = [...ch.skills.flatMap((s,i)=>[['skill'+(i+1),s.id,undefined],['skill'+(i+1),s.id,['alt','alt','alt']]]),
+      ['attack','combo1',undefined], ['attack','combo2',undefined], ['ult',ch.ult.id,undefined]];
+    for (const [action,id,kit] of actions) {
+      const {a,timing,at} = cue(ch.id,action,id,0,kit);
+      const impact = at(timing.windup + timing.firstHit);
+      assert.deepEqual(values(impact), values(impact,true),id+' exact contact');
+      let old = at(0);
+      for (let i=1;i<=512;i++) {
+        const x = a.actDur * i / 512;
+        const next = at(x);
+        if (!same(old,next) && old.from !== old.to && next.from !== next.to && old.to === next.from) {
+          let lo = x - a.actDur/512, hi = x;
+          for (let j=0;j<35;j++) {
+            const mid = (lo+hi)/2;
+            if (same(at(mid),old)) lo=mid; else hi=mid;
+          }
+          const t = (lo+hi)/2, e = .00005, center = at(t);
+          const left = at(t-e), right = at(t+e);
+          const plc=values(left), pc=values(center), prc=values(right);
+          const orig = values(right,true), origC = values(center,true);
+          for (let c=0;c<pc.length;c++) {
+            const v1=(pc[c]-plc[c])/e, v2=(prc[c]-pc[c])/e;
+            const oldSpeed=(orig[c]-origC[c])/e;
+            maxDelta=Math.max(maxDelta,Math.abs(v1-v2));
+            if (Math.abs(v1)>.020 && Math.abs(oldSpeed)<.003) transfer++;
+          }
+          boundaries++;
+        }
+        old=next;
+      }
+    }
+  }
+  assert.ok(boundaries>60, String(boundaries));
+  assert.ok(transfer>80, String(transfer));
+  assert.ok(maxDelta<.003, String(maxDelta));
+  console.log('continuous joins:', boundaries, 'channels that no longer stop at the pose key:', transfer, 'worst speed mismatch:',maxDelta.toFixed(5));
+});
+
+test('travelling clips preserve gait at action joins and keep grounded contact pose fixed', () => {
+  for(const ch of chars.CHARS) {
+    const {a,timing,at}=cue(ch.id,'attack','combo1');
+    const x={...a,travelAttack:true,stridePhase:.97,strideSpeed:4.5,airborne:false,dashing:false};
+    const pose = (p,t) => anim.computePose({...p,actT:t});
+    const difference = (a,b) => Math.hypot(a.x-b.x,a.y-b.y,a.z-b.z,a.rotX-b.rotX,a.rotZ-b.rotZ);
+    assert.equal(at(0).gaitCarry,1);
+    assert.equal(at(a.actDur).gaitCarry,1);
+    assert.equal(at(timing.windup+timing.firstHit).gaitCarry,0);
+    for (const t of [0,a.actDur-.02]) {
+      assert.ok(difference(pose(x,t),pose(a,t))>.025, ch.id);
+      assert.equal(difference(pose({...x,strideSpeed:0},t),pose(a,t)),0,ch.id);
+      assert.equal(difference(pose({...x,airborne:true},t),pose(a,t)),0,ch.id);
+    }
+    assert.equal(difference(pose(x,timing.windup+timing.firstHit),pose(a,timing.windup+timing.firstHit)),0,ch.id);
+  }
+  const duo=cue('duo','attack','combo3').a;
+  for(let i=0;i<=48;i++) for(let j=0;j<12;j++) {
+    const p=anim.computePose({...duo,actT:duo.actDur*i/48,travelAttack:true,stridePhase:j*Math.PI/6,strideSpeed:6,airborne:false});
+    assert.ok(p.subX<=-.47,'gait carry cannot push the partner into the lead');
+  }
+});
+
+
+test('every actor and lead has a separately authored five-key offensive set, defensive poses and locomotion', () => {
+  let sets=0, authoredBeats=0;
+  const slots=['first','second','third','finish','charge','s1','s2','s3','ult'];
+  for(const ch of chars.CHARS) {
+    const m=motion.CHARACTER_MOVES[ch.id];
+    assert.deepEqual(Object.keys(m.reaction).sort(),['brace','dodge','dodgeLand','guard','hit','hitSettle','stun']);
+    assert.deepEqual(Object.keys(m.locomotion).sort(),['air','dash','idle','ko','respawn','run']);
+    for (const map of [m.reaction,m.locomotion]) {
+      const keys=Object.values(map).map(JSON.stringify);
+      assert.equal(new Set(keys).size,keys.length);
+    }
+    const regular=slots.map(slot=>({clip:m.clips[slot],phrase:m.phrases[slot]}));
+    regular.push(...Object.values(m.alternate));
+    const dog=m.dogLead&&[...slots.map(slot=>m.dogLead.base[slot]),...['s1','s2','s3'].map(slot=>m.dogLead.alternate[slot])];
+    if(ch.id==='duo') {
+      assert.equal(dog.length,12);
+      for(let i=0;i<12;i++) {
+        assert.notDeepEqual(dog[i].clip,regular[i].clip,'separate dog lead execution');
+        assert.notDeepEqual(dog[i].phrase.tell.key,regular[i].phrase.tell.key,'separate dog lead tell');
+      }
+    }
+    for(const moves of dog?[regular,dog]:[regular]) {
+      assert.equal(moves.length,12);
+      for(const {clip,phrase} of moves) {
+        sets++;
+        const keys=[phrase.tell.key,clip.prepare,clip.contact,clip.follow,phrase.land.key].map(JSON.stringify);
+        assert.equal(new Set(keys).size,5,'each phase is a genuinely different pose');
+        assert.ok(phrase.tell.at>0&&phrase.tell.at<1&&phrase.land.at>0&&phrase.land.at<1);
+        if(clip.beatContacts) {
+          const beats=clip.beatContacts.map(JSON.stringify);
+          assert.equal(new Set(beats).size,beats.length);
+          assert.ok(beats.length>=5);
+          authoredBeats+=beats.length;
+        }
+      }
+    }
+    const input={charId:ch.id,action:'idle',time:1,alive:true,actT:0,actDur:0,strideSpeed:2};
+    const effects=['blink','heal','cleanse'].map(id=>motion.sampleMotionLayers({...input,utility:{id,progress:.3}}).at(-1));
+    assert.equal(new Set(effects.map(e=>JSON.stringify(e.key))).size,3);
+    assert.ok(effects.every(e=>e.weight>.8));
+    assert.equal(motion.sampleMotionLayers({...input,action:'skill1',utility:{id:'heal',progress:.3}}).length,0,
+      'utility animation cannot overwrite a committed action');
+  }
+  assert.equal(sets,48);
+  assert.ok(authoredBeats>=25,String(authoredBeats));
+  console.log('individually authored offensive clips:',sets,'explicit contact poses:',authoredBeats);
 });

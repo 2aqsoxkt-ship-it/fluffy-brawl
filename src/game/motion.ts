@@ -18,6 +18,18 @@ export function sameAction(a: ActionTime, b: ActionTime) {
     && (a.actionCastId === undefined || b.actionCastId === undefined || a.actionCastId === b.actionCastId);
 }
 
+/** The role that started a cast owns its whole pose, even if a confirmed strike swaps the next lead. */
+export function visualCastLead(previous: ActionTime | null, previousLead: number, current: ActionTime, currentLead: number) {
+  const strike = current.action === 'attack' || current.action === 'skill1' || current.action === 'skill2' ||
+    current.action === 'skill3' || current.action === 'ult';
+  return strike && previous && sameAction(previous, current) ? previousLead : currentLead;
+}
+
+export function roleSwitchArc(elapsed: number, duration: number) {
+  const progress = transitionWeight(elapsed, duration);
+  return { progress, lane: .48 * 4 * progress * (1 - progress) };
+}
+
 export function sampleAction<T extends ActionTime>(a: T, b: T, alpha: number): T {
   if (alpha >= 1) return b;
   if (alpha <= 0 || !sameAction(a, b) || b.actT <= a.actT) return a;

@@ -1,7 +1,8 @@
 import * as THREE from 'three';
 import type { LimbAnimInput } from './rig.js';
-import { combatBiped, combatQuad, sampleCombatMotion } from './choreography.js';
+import { combatBiped, combatQuad, sampleCombatMotion, sampleMotionLayers } from './choreography.js';
 import { travelStride } from './motion.js';
+import type { MotionLayer } from './choreography.js';
 
 export interface TripoBipedBones {
   kind: 'biped';
@@ -372,6 +373,62 @@ function applyModelRot(b: THREE.Object3D | undefined, rx: number, ry: number, rz
   if (!b.quaternion.equals(_q2)) b.quaternion.copy(_q2);
 }
 
+function addModelRotation(bone: THREE.Object3D | undefined, x: number, y: number, z: number, weight: number) {
+  if (!bone || weight === 0 || x === 0 && y === 0 && z === 0) return;
+  const parent = bone.userData.parentRestWorldQ as THREE.Quaternion | undefined;
+  if (!parent) return;
+  _q.setFromEuler(_e.set(x * weight, y * weight, z * weight, 'XYZ'));
+  _q2.copy(parent).invert().multiply(_q).multiply(parent);
+  bone.quaternion.premultiply(_q2);
+}
+
+function layerRig(rig: TripoRig, layers: readonly MotionLayer[], sub: boolean) {
+  for (const { key, weight: w } of layers) {
+    if (rig.kind === 'quad') {
+      const q = sub ? key.partner : key.quad;
+      if (!q) continue;
+      if (q.spine) addModelRotation(rig.spine0, ...q.spine, w);
+      if (q.head) addModelRotation(rig.head0, ...q.head, w);
+      if (q.tail) addModelRotation(rig.tail, ...q.tail, w);
+      if (q.haunch) {
+        addModelRotation(rig.bl0, ...q.haunch, w);
+        addModelRotation(rig.br0, q.haunch[0], q.haunch[1], -q.haunch[2], w);
+      }
+      if (q.paws) {
+        const [fl, fr, bl, br] = q.paws;
+        addModelRotation(rig.fl0, fl, 0, 0, w);
+        addModelRotation(rig.fr0, fr, 0, 0, w);
+        addModelRotation(rig.bl0, bl, 0, 0, w);
+        addModelRotation(rig.br0, br, 0, 0, w);
+      }
+    } else {
+      const b = key.biped;
+      if (!b) continue;
+      if (b.hip) addModelRotation(rig.hip, ...b.hip, w);
+      if (b.spine) addModelRotation(rig.spine1, ...b.spine, w);
+      if (b.head) addModelRotation(rig.head, ...b.head, w);
+      if (b.left) {
+        addModelRotation(rig.armL, b.left[0], b.left[3] ?? 0, b.left[1], w);
+        addModelRotation(rig.foreArmL, b.left[2], 0, 0, w);
+      }
+      if (b.right) {
+        addModelRotation(rig.armR, b.right[0], -(b.right[3] ?? 0), -b.right[1], w);
+        addModelRotation(rig.foreArmR, b.right[2], 0, 0, w);
+      }
+      if (b.handL) addModelRotation(rig.handL, ...b.handL, w);
+      if (b.handR) addModelRotation(rig.handR, ...b.handR, w);
+      if (b.legL) {
+        addModelRotation(rig.thighL, b.legL[0], 0, b.legL[2] ?? 0, w);
+        addModelRotation(rig.calfL, b.legL[1], 0, 0, w);
+      }
+      if (b.legR) {
+        addModelRotation(rig.thighR, b.legR[0], 0, -(b.legR[2] ?? 0), w);
+        addModelRotation(rig.calfR, b.legR[1], 0, 0, w);
+      }
+    }
+  }
+}
+
 /** 从 Tripo 导出的骨架自动识别双足或四足骨骼并记录绑定姿态 */
 export function buildTripoRig(skeleton: THREE.Skeleton, wrapper: THREE.Object3D, groundedHumanoid = false): TripoRig {
   // 遍历整个场景节点（而不只是 skeleton.bones），确保能拿到作为父节点的 L_Upperarm / L_Forearm / L_Thigh / L_Calf
@@ -456,12 +513,14 @@ export function buildTripoRig(skeleton: THREE.Skeleton, wrapper: THREE.Object3D,
 /** 驱动 Tripo 真实骨架（双足角色 + 四足猫狗） */
 export function poseTripoRig(rig: TripoRig, a: LimbAnimInput) {
   resetAll(rig.all);
+  const layers = a.layers ?? sampleMotionLayers(a);
   const t = a.time + (a.isSub ? 1.4 : 0);
   const prog = a.actDur > 0 ? clamp01(a.actT / a.actDur) : 0;
 
   const motion = a.motion === undefined ? sampleCombatMotion(a) : a.motion;
   if (motion) {
     const gait = travelStride(a.stridePhase, a.travelAttack ? a.strideSpeed : 0, a.isSub);
+    const carry = a.travelAttack ? motion.gaitCarry ?? 0 : 0;
     if (rig.kind === 'quad') {
       const cue = combatQuad(motion, !!a.isSub);
       applyModelRot(rig.spine0, ...cue.spine);
@@ -470,8 +529,10 @@ export function poseTripoRig(rig: TripoRig, a: LimbAnimInput) {
       // Counter-rotate the muzzle slightly so each animal keeps watching the
       // target while its chest and forepaws commit to a different direction.
       applyModelRot(rig.head1, -cue.head[0] * .24, -cue.head[1] * .31, -cue.head[2] * .28);
-      const [fl, fr, backL, backR] = cue.paws;
-      const bl = backL + .32 * gait.step, br = backR - .32 * gait.step;
+      const [frontL, frontR, backL, backR] = cue.paws;
+      const fl = frontL + .43 * carry * gait.step, fr = frontR - .43 * carry * gait.step;
+      const backStride = (.32 - .86 * carry) * gait.step;
+      const bl = backL + backStride, br = backR - backStride;
       applyModelRot(rig.fl0, fl, 0, Math.max(0, -fl) * .12);
       applyModelRot(rig.fr0, fr, 0, -Math.max(0, -fr) * .12);
       applyModelRot(rig.fl1, Math.max(0, -fl) * .24, 0, 0);
@@ -494,11 +555,16 @@ export function poseTripoRig(rig: TripoRig, a: LimbAnimInput) {
       applyModelRot(rig.armR, cue.right[0], -cue.right[3], -cue.right[1]);
       applyModelRot(rig.foreArmL, cue.left[2], 0, 0);
       applyModelRot(rig.foreArmR, cue.right[2], 0, 0);
+      applyModelRot(rig.handL, ...cue.handL);
+      applyModelRot(rig.handR, ...cue.handR);
       if (a.charId === 'office') {
         poseSeat(rig, cue.legL, cue.legR);
       } else {
-        const l = cue.legL[0] + .31 * gait.step, r = cue.legR[0] - .31 * gait.step;
-        const lk = cue.legL[1] + .25 * Math.max(0, gait.lift), rk = cue.legR[1] + .25 * Math.max(0, -gait.lift);
+        const stride = (.31 + .24 * carry) * gait.step;
+        const bend = .25 + .19 * carry;
+        const l = cue.legL[0] + stride, r = cue.legR[0] - stride;
+        const lift = gait.lift + (-gait.step - gait.lift) * carry;
+        const lk = cue.legL[1] + bend * Math.max(0, lift), rk = cue.legR[1] + bend * Math.max(0, -lift);
         applyModelRot(rig.thighL, l, 0, cue.legL[2]);
         applyModelRot(rig.thighR, r, 0, -cue.legR[2]);
         applyModelRot(rig.calfL, lk, 0, 0);
@@ -507,6 +573,7 @@ export function poseTripoRig(rig: TripoRig, a: LimbAnimInput) {
         applyModelRot(rig.footR, -.42 * r - .35 * rk, 0, 0);
       }
     }
+    layerRig(rig, layers, !!a.isSub);
     return;
   }
 
@@ -518,6 +585,7 @@ export function poseTripoRig(rig: TripoRig, a: LimbAnimInput) {
 
     if (!a.alive) {
       applyModelRot(rig.head0, 0.35, 0, 0.2);
+      layerRig(rig, layers, !!a.isSub);
       return;
     }
 
@@ -572,6 +640,7 @@ export function poseTripoRig(rig: TripoRig, a: LimbAnimInput) {
         break;
       }
     }
+    layerRig(rig, layers, !!a.isSub);
     return;
   }
 
@@ -582,6 +651,7 @@ export function poseTripoRig(rig: TripoRig, a: LimbAnimInput) {
     applyModelRot(rig.head, 0.3, 0.25, 0);
     applyModelRot(rig.armL, 0, 0, 0.5);
     applyModelRot(rig.armR, 0, 0, -0.5);
+    layerRig(rig, layers, !!a.isSub);
     return;
   }
 
@@ -695,4 +765,5 @@ export function poseTripoRig(rig: TripoRig, a: LimbAnimInput) {
       break;
     }
   }
+  layerRig(rig, layers, !!a.isSub);
 }

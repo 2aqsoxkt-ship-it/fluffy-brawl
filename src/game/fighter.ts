@@ -7,11 +7,12 @@ import { updateRigBones } from './rig.js';
 import type { RigBones } from './rig.js';
 import type { ActionKind, CharId } from '../shared/types.js';
 import { getChar } from '../shared/characters.js';
+import type { EventAccentId } from './utility-moves.js';
 import type { SkillLoadout } from '../shared/loadouts.js';
-import { advanceStride, sameAction, firstWindupBlendTime, transitionWeight, turnStep } from './motion.js';
+import { advanceStride, sameAction, firstWindupBlendTime, transitionWeight, turnStep, visualCastLead, roleSwitchArc } from './motion.js';
 import { moveSpeedFactor } from '../shared/sim.js';
-import { sampleCombatMotion } from './choreography.js';
-import type { CombatMotionInput } from './choreography.js';
+import { sampleCombatMotion, sampleMotionLayers } from './choreography.js';
+import type { CombatMotionInput, UtilityMotion } from './choreography.js';
 import type { OfficeChair } from './model-standby.js';
 import { keepChairCastersUpright, poseOfficeTablet } from './model-standby.js';
 import { plantTripoFeet } from './tripoRig.js';
@@ -63,9 +64,19 @@ export class FighterView {
   private shield: THREE.Sprite;
   private blob: THREE.Sprite;
   private flash = 0;
-  private swapPulse = 0;
   private lastLead = 0;
-  private led = 0;
+  private roleElapsed = Infinity;
+  private readonly roleStart = [new THREE.Vector3(), new THREE.Vector3()];
+  private readonly duoAnchors = [new THREE.Vector3(), new THREE.Vector3()];
+  private readonly partnerTarget = new THREE.Vector3();
+  private readonly leadLocal = new THREE.Vector3();
+  private readonly partnerLocal = new THREE.Vector3();
+  private readonly partnerRotation = new THREE.Quaternion();
+  private readonly inverseBodyRotation = new THREE.Quaternion();
+  private independentLead: THREE.Object3D | null = null;
+  private independentPartner: THREE.Object3D | null = null;
+  private formationReady = false;
+  private utilityCue: { id: EventAccentId; elapsed: number } | null = null;
   private isLocal = false;
   private baseHeight: number;
   private tag: THREE.Sprite;
@@ -149,6 +160,7 @@ export class FighterView {
     }
     this.tween = [...nodes].map(node => ({ node, pos: node.position.clone(), rot: node.quaternion.clone(), scale: node.scale.clone() }));
     this.transitionDuration = 0;
+    this.formationReady = false;
   }
 
   dispose() {
@@ -168,17 +180,84 @@ export class FighterView {
     this.motionState = '';
     this.motionAction = null;
     this.stride = { phase: 0, speed: 0 };
-    this.flash = this.swapPulse = 0;
+    this.flash = 0;
+    this.roleElapsed = Infinity;
+    this.formationReady = false;
+    this.utilityCue = null;
+  }
+
+  showMotionAccent(id: EventAccentId) {
+    this.utilityCue = { id, elapsed: 0 };
+  }
+
+  private updateUtility(dt: number): UtilityMotion | undefined {
+    const cue = this.utilityCue;
+    if (!cue) return;
+    cue.elapsed += dt;
+    const duration = cue.id === 'blink' || cue.id === 'perch-return' ? .24 : cue.id === 'cleanse' || cue.id === 'pet-reverse' ? .31 : .34;
+    if (cue.elapsed >= duration) {
+      this.utilityCue = null;
+      return;
+    }
+    return { id: cue.id, progress: cue.elapsed / duration };
+  }
+
+  private settleDuoFormation(lead: number, dt: number) {
+    if (this.models.length !== 2) return;
+    const body = this.body, main = this.models[lead].group, partner = this.models[1 - lead].group;
+    const front = this.duoAnchors[lead], back = this.duoAnchors[1 - lead];
+    // Aim the formations in the fighter's frame independently of the
+    // curved body pose. The leader still pitches/spins, but around its
+    // own anchor, not around the empty space between the two animals.
+    this.followFormationPoint(front, this.partnerTarget.copy(main.position).add(body.position), dt, 10);
+    this.followFormationPoint(back, this.partnerTarget.copy(partner.position).addScaledVector(body.position, .35), dt, 8.8);
+    this.formationReady = true;
+    this.leadLocal.copy(main.position);
+    this.partnerLocal.copy(partner.position);
+    this.partnerRotation.copy(partner.quaternion);
+    const inverse = this.inverseBodyRotation.copy(body.quaternion).invert();
+    main.position.copy(front).sub(body.position).applyQuaternion(inverse).divide(body.scale);
+    this.independentLead = main;
+    partner.position.copy(back).sub(body.position).applyQuaternion(inverse).divide(body.scale);
+    partner.quaternion.copy(inverse).multiply(this.partnerRotation);
+    this.independentPartner = partner;
+  }
+
+  private followFormationPoint(point: THREE.Vector3, desired: THREE.Vector3, dt: number, speed: number) {
+    const gap = point.distanceTo(desired);
+    const reach = Math.max(0, dt) * speed;
+    if (!this.formationReady || gap <= reach) point.copy(desired);
+    else if (gap > 0) point.lerp(desired, reach / gap);
   }
 
   update(snap: ViewSnap, dt: number, now: number) {
     this.syncModels();
+    if (this.independentLead) {
+      this.independentLead.position.copy(this.leadLocal);
+      this.independentLead = null;
+    }
+    if (this.independentPartner) {
+      // Keep the animation tween in authored coordinates, rather than
+      // feeding last frame's parent compensation back into the next pose.
+      this.independentPartner.position.copy(this.partnerLocal);
+      this.independentPartner.quaternion.copy(this.partnerRotation);
+      this.independentPartner = null;
+    }
     const act = snap;
     const ground = snap.groundY ?? 0;
     const locomotion = act.alive && (act.action === 'run' || act.action === 'dash');
     const travelAttack = act.alive && !locomotion && act.action !== 'idle' && moveSpeedFactor(act.action, act.skill) > 0;
     const initialized = this.motionAction !== null;
-    const key = (this.charId === 'duo' ? snap.lead : 0) + ':' + (act.action === 'guard' && !!act.braced);
+    const leadIdx = this.charId === 'duo' ? visualCastLead(this.motionAction, this.lastLead, act, snap.lead) : 0;
+    if (this.charId === 'duo' && leadIdx !== this.lastLead) {
+      if (initialized && this.models.length === 2) {
+        this.roleStart[0].copy(this.models[0].group.position);
+        this.roleStart[1].copy(this.models[1].group.position);
+        this.roleElapsed = 0;
+      }
+      this.lastLead = leadIdx;
+    }
+    const key = leadIdx + ':' + (act.action === 'guard' && !!act.braced);
     // The server adds a cast ID on acknowledgement; it is the same windup, not a new pose.
     if (!this.motionAction || !sameAction(this.motionAction, act) || this.motionState !== key) {
       for (const p of this.tween) { p.pos.copy(p.node.position); p.rot.copy(p.node.quaternion); p.scale.copy(p.node.scale); }
@@ -186,7 +265,8 @@ export class FighterView {
       this.transitionTime = initialized && windup ? firstWindupBlendTime(dt) : 0;
       this.transitionDuration = !initialized ? 0
         : locomotion || act.action === 'idle' ? .105
-          : act.action === 'hit' || act.action === 'ko' ? .020
+          : act.action === 'hit' ? .020
+            : act.action === 'ko' ? .065
             : act.action === 'attack' ? .035 : .052;
       this.motionState = key;
     } else this.transitionTime += dt;
@@ -203,7 +283,7 @@ export class FighterView {
       dashing: act.action === 'dash',
       airborne: snap.y - (snap.groundY ?? 0) > 0.05,
       charId: this.charId,
-      lead: snap.lead,
+      lead: leadIdx,
       comboIndex: snap.comboIndex,
       skill: snap.skill,
       loadout: snap.loadout,
@@ -211,23 +291,20 @@ export class FighterView {
       actionTiming: snap.actionTiming,
       stridePhase: this.stride.phase,
       strideSpeed: this.stride.speed,
+      travelAttack: travelAttack && snap.y - ground < .10,
+      utility: this.updateUtility(dt),
       alive: snap.alive,
       hitstun: snap.hitstun,
     };
     anim.motion = sampleCombatMotion(anim);
+    anim.layers = sampleMotionLayers(anim);
     const pose = computePose(anim);
 
     this.body.position.set(pose.x, pose.y, pose.z);
     this.body.rotation.set(pose.rotX, pose.rotY, pose.rotZ);
     this.body.scale.set(pose.sx, pose.sy, pose.sz);
 
-    const leadIdx = this.charId === 'duo' ? snap.lead : 0;
     if (this.charId === 'duo') {
-      if (leadIdx !== this.lastLead) {
-        this.swapPulse = 0.3;
-        this.lastLead = leadIdx;
-      }
-      this.led = leadIdx;
       this.models.forEach((m, i) => {
         const isLead = i === leadIdx;
         m.group.position.set(isLead ? .24 : pose.subX, isLead ? 0 : pose.subY, isLead ? .08 : pose.subZ);
@@ -253,7 +330,8 @@ export class FighterView {
           isSub,
           stridePhase: anim.stridePhase,
           strideSpeed: anim.strideSpeed,
-          travelAttack: travelAttack && snap.y - ground < .10,
+          travelAttack: anim.travelAttack,
+          layers: anim.layers,
           lead: anim.lead,
           braced: anim.braced,
           actionTiming: anim.actionTiming,
@@ -280,11 +358,20 @@ export class FighterView {
       }
     }
 
-    this.swapPulse = Math.max(0, this.swapPulse - dt);
-    if (this.swapPulse > 0) {
-      const k = 1 + Math.sin((0.3 - this.swapPulse) * 22) * 0.07;
-      this.body.scale.multiplyScalar(k);
+    if (this.charId === 'duo' && this.roleElapsed < .18) {
+      // Each partner takes a different side of the pass, rather than tweening
+      // both bodies through the same point on the way to the new formation.
+      this.roleElapsed += dt;
+      const { progress, lane } = roleSwitchArc(this.roleElapsed, .18);
+      this.models.forEach((m, i) => {
+        const lead = i === leadIdx, start = this.roleStart[i];
+        const x = lead ? .24 : pose.subX, y = lead ? 0 : pose.subY, z = lead ? .08 : pose.subZ;
+        m.group.position.set(start.x + (x - start.x) * progress, start.y + (y - start.y) * progress,
+          start.z + (z - start.z) * progress + (lead ? lane : -lane));
+      });
     }
+
+    if (this.charId === 'duo') this.settleDuoFormation(leadIdx, dt);
 
     this.flash = Math.max(0, this.flash - dt * 9);
     for (const m of this.models) setMaterialFlash(m.mats, this.flash);
