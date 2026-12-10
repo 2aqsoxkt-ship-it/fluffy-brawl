@@ -191,7 +191,7 @@ function earnCounter(m, lead = 0) {
   m.players[1].action = 'idle';
 }
 
-test('real perfect dodge enables both Duo assists, Office reversal, and Qinglan step with different impacts', () => {
+test('a charged strike retains real perfect-dodge retaliation: lift, redirection, guardbreak and sidestep', () => {
   const cases = [
     ['duo', 0, 'duo-switch'], ['duo', 1, 'duo-sling'], ['office', 0, 'office-reverse'], ['girl', 0, 'girl-step'],
   ];
@@ -199,12 +199,14 @@ test('real perfect dodge enables both Duo assists, Office reversal, and Qinglan 
     const m = fixture(charId);
     earnCounter(m, lead);
     if (charId === 'office') press(m, 'f0', 2, { guard: true });
-    press(m, 'p', 3, { attack: true, actionMx: 1, actionMz: 0 });
-    const frames = run(m, 16);
+    press(m, 'p', 3, { charge: true, actionMx: 1, actionMz: 0 });
+    const frames = run(m, 18);
     const actual = events(frames).find(e => e.t === 'counter' && e.src === 'p');
     const hit = events(frames).find(e => e.t === 'hit' && e.src === 'p');
     assert.equal(actual?.variant, variant, charId);
     assert.equal(actual?.castId, hit?.castId);
+    assert.equal(actual?.basic, undefined);
+    assert.equal(hit?.skill, 'charge');
     assert.equal(m.players[0].counterT, 0);
     assert.equal(events(frames).filter(e => e.t === 'counter' && e.src === 'p').length, 1);
     if (variant === 'duo-switch') {

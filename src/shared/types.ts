@@ -210,6 +210,10 @@ export interface PlayerSnapshot {
   actionCastId?: number;
   actionTiming?: ActionTiming;
   nextCombo?: number;
+  /** One committed ordinary-swing focus; absent when none is visible. */
+  basicAttackLock?: import('./basic-attack-targeting.js').BasicAttackLock;
+  /** Explicit, validated skill follow-up; its reach does not enlarge the normal ring. */
+  basicAttackFollow?: { kind: 'air-bridge' | 'fetch-tag'; targetId: string };
   /** Seconds left in the current normal/charge interval; a cut-in freezes this clock. */
   attackCooldown?: number;
   attackCooldownTotal?: number;
@@ -308,6 +312,8 @@ export type SimEvent =
       dmg: number;
       /** Direct damage stopped by a temporary personal shield. */
       absorbed?: number;
+      /** Damage-only ordinary strike (including a combo finisher or follow-up). */
+      basic?: true;
       combo: number;
       heavy: boolean;
       x: number;
@@ -337,7 +343,7 @@ export type SimEvent =
   | { id: number; t: 'block'; src: string; dst: string; x: number; y: number; z: number; castId?: number; skill?: string }
   | { id: number; t: 'guardbreak'; src: string; dst: string; x: number; y: number; z: number; castId?: number; skill?: string }
   | { id: number; t: 'link'; src: string; skill: string }
-  | { id: number; t: 'counter'; src: string; dst?: string; castId?: number; variant?: CounterVariant }
+  | { id: number; t: 'counter'; src: string; dst?: string; castId?: number; variant?: CounterVariant; basic?: true }
   | { id: number; t: 'outcome'; src: string; castId: number; skill: string; result: CastOutcome; dst?: string; x?: number; y?: number; z?: number }
   | { id: number; t: 'upgradeChip'; src: string; x: number; y: number; z: number }
   | { id: number; t: 'upgrade'; src: string; slot: SkillUpgradeSlot; level: 2 }

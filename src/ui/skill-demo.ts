@@ -14,6 +14,7 @@ export function skillVideoId({ charId, slot, variant }: Omit<SkillVideoOptions, 
 }
 
 const active = new WeakMap<HTMLElement, () => void>();
+const REVISED_DEMOS = new Set(['duo-1-alt', 'duo-1-support', 'duo-2-base', 'girl-3-base']);
 
 /** Dispose the active decoder before an enclosing guide or kit dialog is removed. */
 export function closeSkillVideos(root: HTMLElement) {
@@ -92,7 +93,8 @@ export function mountSkillVideo(host: HTMLElement, options: SkillVideoOptions) {
     video.addEventListener('error', () => {
       if (caption) caption.textContent = '视频没加载成功，收起后可重试。';
     });
-    video.src = `${import.meta.env.BASE_URL}assets/skill-demos/${player.dataset.skillDemo}.mp4?v=190`;
+    const clip = player.dataset.skillDemo ?? '';
+    video.src = `${import.meta.env.BASE_URL}assets/skill-demos/${clip}.mp4?v=${REVISED_DEMOS.has(clip) ? 198 : 190}`;
     frame.append(item, play);
     player.append(frame, caption);
     action.textContent = '收起演示';

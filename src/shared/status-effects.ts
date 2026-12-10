@@ -1,7 +1,7 @@
 import { TICK_RATE } from './constants.js';
 
 export const STATUS_EFFECTS = {
-  frozen: { name: '冰冻', description: '暂时不能移动或出招；随后一次有效受击、净化或到时可解冻。', harmful: true },
+  frozen: { name: '冰冻', description: '暂时不能移动或出招。受到技能或蓄力重击伤害、使用净化，或时间结束后解冻。', harmful: true },
   silenced: { name: '沉默', description: '暂时不能用角色技能和大招，仍然可以普攻、闪避或用战术技能。', harmful: true },
   disarmed: { name: '缴械', description: '暂时不能普攻或蓄力重击，其他操作不受影响。', harmful: true },
   slowed: { name: '减速', description: '降低走位速度，净化可以解除。', harmful: true },

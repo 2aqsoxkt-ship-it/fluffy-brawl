@@ -3,12 +3,16 @@ import '../style/combat-overlay.css';
 
 export type CombatParty = 'self' | 'ally' | 'opponent';
 export type CombatOutcomeKind = 'hit' | 'whiff' | 'damage' | 'block' | 'counter';
+export type CombatOutcomeLane = 'incoming' | 'outgoing';
 
 export interface CombatOutcome {
   kind: CombatOutcomeKind;
   party: CombatParty;
   /** Optional detail after the base outcome, such as the confirmed damage. */
   label?: string;
+  /** Separate the local player's own hit confirmations from their hurt feedback. */
+  lane?: CombatOutcomeLane;
+  rank?: number;
 }
 
 export interface CombatCinematic {
@@ -20,8 +24,17 @@ export interface CombatCinematic {
   actor?: string;
 }
 
-const PARTIES: readonly CombatParty[] = ['self', 'ally', 'opponent'];
 const PARTY_LABEL: Record<CombatParty, string> = { self: '我方', ally: '队友', opponent: '对手' };
+const ROLE_LABEL: Record<CombatOutcomeLane, string> = { outgoing: '出招', incoming: '自身' };
+type Readout = 'self-outgoing' | 'self-incoming' | 'ally' | 'opponent';
+const READOUTS = ['self-outgoing', 'self-incoming', 'ally', 'opponent'] as const;
+const OTHER_READOUTS = ['ally', 'opponent'] as const;
+
+const readoutMarkup = (note: Readout, party: CombatParty, lane?: CombatOutcomeLane) => `
+  <div class="co-outcome" data-party="${party}" data-note="${note}"${lane ? ` data-lane="${lane}"` : ''} hidden>
+    <span class="co-glyph"></span>
+    <div class="co-outcome-text"><small></small><strong></strong><em></em></div>
+  </div>`;
 const OUTCOMES: Record<CombatOutcomeKind, { title: string; glyph: string; seconds: number }> = {
   hit: { title: '命中', glyph: '◆', seconds: .71 },
   whiff: { title: '落空', glyph: '⊘', seconds: .69 },
@@ -74,6 +87,7 @@ interface Note {
   kind?: CombatOutcomeKind;
   t: number;
   dur: number;
+  rank: number;
 }
 
 /** Screen-space polish only: displays outcomes supplied by the match, never infers a hit. */
@@ -87,7 +101,7 @@ export class CombatOverlay {
   private readonly cineActor: HTMLElement;
   private readonly cineMark: HTMLElement;
   private readonly injury: HTMLElement;
-  private readonly notes = new Map<CombatParty, Note>();
+  private readonly notes = new Map<Readout, Note>();
   private cineKey = '';
   private lastBeat = -1;
   private releaseClock = 0;
@@ -114,11 +128,12 @@ export class CombatOverlay {
         </div>
         <div class="co-seal"><span></span></div>
       </div>
-      <div class="co-readouts">${PARTIES.map(p => `
-        <div class="co-outcome" data-party="${p}" hidden>
-          <span class="co-glyph"></span>
-          <div class="co-outcome-text"><small></small><strong></strong><em></em></div>
-        </div>`).join('')}
+      <div class="co-readouts">
+        <div class="co-self-readouts">
+          ${readoutMarkup('self-outgoing', 'self', 'outgoing')}
+          ${readoutMarkup('self-incoming', 'self', 'incoming')}
+        </div>
+        ${OTHER_READOUTS.map(p => readoutMarkup(p, p)).join('')}
       </div>`;
     this.root = root;
     this.cine = root.querySelector('.co-cinematic')!;
@@ -130,10 +145,10 @@ export class CombatOverlay {
     this.cineMark = root.querySelector('.co-seal span')!;
     this.injury = root.querySelector('.co-injury')!;
 
-    for (const party of PARTIES) {
-      const el = root.querySelector<HTMLElement>(`.co-outcome[data-party="${party}"]`)!;
-      this.notes.set(party, { el, glyph: el.querySelector('.co-glyph')!, title: el.querySelector('strong')!,
-        party: el.querySelector('small')!, detail: el.querySelector('em')!, t: 0, dur: 0 });
+    for (const key of READOUTS) {
+      const el = root.querySelector<HTMLElement>(`.co-outcome[data-note="${key}"]`)!;
+      this.notes.set(key, { el, glyph: el.querySelector('.co-glyph')!, title: el.querySelector('strong')!,
+        party: el.querySelector('small')!, detail: el.querySelector('em')!, t: 0, dur: 0, rank: 0 });
     }
     host.append(root);
     this.query?.addEventListener?.('change', this.onMotion);
@@ -153,17 +168,20 @@ export class CombatOverlay {
 
   showOutcome(outcome: CombatOutcome) {
     if (this.dead) return;
-    const note = this.notes.get(outcome.party)!;
+    const lane = outcome.lane ?? (outcome.kind === 'damage' ? 'incoming' : 'outgoing');
+    const note = this.notes.get(outcome.party === 'self' ? `self-${lane}` : outcome.party)!;
     const spec = OUTCOMES[outcome.kind];
-    if (note.kind === 'damage' && note.t < .17 && outcome.kind === 'whiff') return;
+    const rank = outcome.rank ?? 0;
+    if (!note.el.hidden && rank < note.rank && note.t < (note.rank >= 3 ? .32 : .15)) return;
     note.kind = outcome.kind;
     note.t = 0;
     note.dur = spec.seconds;
+    note.rank = rank;
     note.el.hidden = false;
     note.el.dataset.kind = outcome.kind;
     note.glyph.textContent = spec.glyph;
     note.title.textContent = spec.title;
-    note.party.textContent = PARTY_LABEL[outcome.party];
+    note.party.textContent = outcome.party === 'self' ? ROLE_LABEL[lane] : PARTY_LABEL[outcome.party];
     const detail = outcome.label?.trim() ?? '';
     note.detail.textContent = detail === spec.title ? '' : detail;
     note.el.style.setProperty('--co-note-opacity', '1');
@@ -172,7 +190,7 @@ export class CombatOverlay {
   }
 
   clearOutcomes() {
-    for (const n of this.notes.values()) { n.dur = 0; n.kind = undefined; n.el.hidden = true; }
+    for (const n of this.notes.values()) { n.dur = 0; n.kind = undefined; n.rank = 0; n.el.hidden = true; }
     this.injury.hidden = true;
   }
 
@@ -247,7 +265,7 @@ export class CombatOverlay {
   }
 
   private refreshInjury() {
-    const self = this.notes.get('self');
+    const self = this.notes.get('self-incoming');
     const hurt = self?.kind === 'damage' && !self.el.hidden;
     if (!hurt || this.root.hasAttribute('data-reduced')) {
       if (!this.injury.hidden) this.injury.hidden = true;

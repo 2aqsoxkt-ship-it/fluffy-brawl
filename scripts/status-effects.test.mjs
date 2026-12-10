@@ -88,7 +88,7 @@ test('only the delayed Office blast freezes; movement and commands stop until na
   assert.notEqual(p.action,'attack');
 });
 
-test('a distinct valid close hit can shatter ice without removing the anti-chain window',()=>{
+test('a normal leaves the ice timer intact; a damaging skill shatters it without removing anti-chain protection',()=>{
   const m=fixture('office',['base','base','alt'],[{charId:'girl'},{charId:'duo'}]);
   position(m,2,3.45,0);
   send(m,{s3:true,aimX:6,aimZ:0});
@@ -96,8 +96,18 @@ test('a distinct valid close hit can shatter ice without removing the anti-chain
   assert.ok(activeStatus(m.players[1].statuses,'frozen',m.worldTick));
   assert.ok(!activeStatus(m.players[2].statuses,'frozen',m.worldTick), "third fighter wasn't in pulse");
   position(m,2,4.0,0);position(m,1,6.02,0);
+  const expiry=activeStatus(m.players[1].statuses,'frozen',m.worldTick).until;
   send(m,{attack:true,actionMx:1},'f1');
-  const broken=until(m,s=>s.events.some(e=>e.t==='hit'&&e.src==='f1'&&e.dst==='f0'),10);
+  const still=until(m,s=>s.events.some(e=>e.t==='hit'&&e.src==='f1'&&e.dst==='f0'),10);
+  assert.ok(st(still,'frozen')?.remainingSec > 0);
+  assert.equal(activeStatus(m.players[1].statuses,'frozen',m.worldTick).until,expiry);
+  const skill=fixture('office',['base','base','alt'],[{charId:'girl'},{charId:'duo'}]);
+  position(skill,2,3.45,0);
+  send(skill,{s3:true,aimX:6,aimZ:0});
+  until(skill,s=>!!st(s,'frozen'),60,()=>position(skill,1,6.10,0));
+  position(skill,2,4.0,0);position(skill,1,6.02,0);
+  send(skill,{s3:true,actionMx:1},'f1');
+  const broken=until(skill,s=>s.events.some(e=>e.t==='hit'&&e.src==='f1'&&e.dst==='f0'),10);
   assert.equal(st(broken,'frozen'),undefined);
   assert.ok(st(broken,'controlWard'));
 });
@@ -180,6 +190,9 @@ test('the confirmed bodyguard restores in two pulses; direct pounce lifesteal is
   send(recovering,{attack:true},'f0');
   const blocked=until(recovering,s=>!!st(s,'recovering','p'));
   assert.ok(effect(blocked,'bodyguard','trigger'));
+  const guarded=blocked.events.find(e=>e.t==='hit'&&e.src==='f0'&&e.dst==='p');
+  assert.ok(guarded.basic);
+  assert.equal(guarded.dmg,4,'the incoming Girl hit deals 6 before short-shoulder 30% mitigation');
   const harmed=actor(blocked).hp;
   for(let i=0;i<37;i++) stepMatch(recovering);
   assert.equal(recovering.players[0].hp-harmed,4);

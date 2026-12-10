@@ -56,10 +56,10 @@ export const CHARS: CharacterDef[] = [
       { role: 'dog', file: 'mobile_yellow_dog.glb' },
     ],
     combo: [
-      { cadenceTicks: 12, dmg: 8, range: 1.85, arc: 115, windup: 0.08, active: 0.08, recovery: 0.13, kb: 2.0, hitstun: 0.2, launch: 0, lunge: 1.8 },
-      { cadenceTicks: 14, dmg: 9, range: 1.9, arc: 120, windup: 0.08, active: 0.08, recovery: 0.13, kb: 2.4, hitstun: 0.22, launch: 0, lunge: 2.0 },
-      { cadenceTicks: 17, dmg: 10, range: 2.0, arc: 140, windup: 0.09, active: 0.09, recovery: 0.15, kb: 3.2, hitstun: 0.24, launch: 0, lunge: 2.2 },
-      { cadenceTicks: 22, dmg: 15, range: 2.2, arc: 155, windup: 0.12, active: 0.1, recovery: 0.26, kb: 8.0, hitstun: 0.38, launch: 4.8, lunge: 2.8, heavy: true },
+      { cadenceTicks: 12, dmg: 8, range: 1.85, arc: 115, windup: 0.08, active: 0.08, recovery: 0.13, kb: 0, hitstun: 0, launch: 0, lunge: 1.8 },
+      { cadenceTicks: 14, dmg: 9, range: 1.9, arc: 120, windup: 0.08, active: 0.08, recovery: 0.13, kb: 0, hitstun: 0, launch: 0, lunge: 2.0 },
+      { cadenceTicks: 17, dmg: 10, range: 2.0, arc: 140, windup: 0.09, active: 0.09, recovery: 0.15, kb: 0, hitstun: 0, launch: 0, lunge: 2.2 },
+      { cadenceTicks: 22, dmg: 15, range: 2.2, arc: 155, windup: 0.12, active: 0.1, recovery: 0.26, kb: 0, hitstun: 0, launch: 0, lunge: 2.8, heavy: true },
     ],
     charge: { cadenceTicks: 26, dmg: 18, range: 2.35, arc: 150, windup: 0.16, active: 0.12, recovery: 0.3, kb: 10.2, hitstun: 0.45, launch: 3.5, lunge: 5.5, heavy: true },
     skills: [
@@ -159,10 +159,10 @@ export const CHARS: CharacterDef[] = [
     height: 1.36,
     models: [{ role: 'main', file: 'mobile_office_cat.glb' }],
     combo: [
-      { cadenceTicks: 14, dmg: 8, range: 1.8, arc: 115, windup: 0.1, active: 0.09, recovery: 0.15, kb: 2.4, hitstun: 0.2, launch: 0, lunge: 1.5 },
-      { cadenceTicks: 17, dmg: 9, range: 1.85, arc: 125, windup: 0.1, active: 0.09, recovery: 0.15, kb: 2.8, hitstun: 0.22, launch: 0, lunge: 1.7 },
-      { cadenceTicks: 20, dmg: 10, range: 1.95, arc: 145, windup: 0.11, active: 0.1, recovery: 0.17, kb: 4.0, hitstun: 0.28, launch: 0, lunge: 2.2 },
-      { cadenceTicks: 25, dmg: 15, range: 2.1, arc: 150, windup: 0.15, active: 0.1, recovery: 0.32, kb: 9.8, hitstun: 0.44, launch: 3.2, lunge: 2.4, heavy: true },
+      { cadenceTicks: 14, dmg: 8, range: 1.8, arc: 115, windup: 0.1, active: 0.09, recovery: 0.15, kb: 0, hitstun: 0, launch: 0, lunge: 1.5 },
+      { cadenceTicks: 17, dmg: 9, range: 1.85, arc: 125, windup: 0.1, active: 0.09, recovery: 0.15, kb: 0, hitstun: 0, launch: 0, lunge: 1.7 },
+      { cadenceTicks: 20, dmg: 10, range: 1.95, arc: 145, windup: 0.11, active: 0.1, recovery: 0.17, kb: 0, hitstun: 0, launch: 0, lunge: 2.2 },
+      { cadenceTicks: 25, dmg: 15, range: 2.1, arc: 150, windup: 0.15, active: 0.1, recovery: 0.32, kb: 0, hitstun: 0, launch: 0, lunge: 2.4, heavy: true },
     ],
     charge: { cadenceTicks: 29, dmg: 20, range: 2.3, arc: 160, windup: 0.18, active: 0.12, recovery: 0.32, kb: 11.2, hitstun: 0.48, launch: 3.0, lunge: 4.8, heavy: true },
     skills: [
@@ -264,10 +264,10 @@ export const CHARS: CharacterDef[] = [
     height: 1.66,
     models: [{ role: 'main', file: 'mobile_street_girl.glb' }],
     combo: [
-      { cadenceTicks: 10, dmg: 6, range: 1.75, arc: 110, windup: 0.06, active: 0.07, recovery: 0.1, kb: 1.8, hitstun: 0.18, launch: 0, lunge: 2.0 },
-      { cadenceTicks: 13, dmg: 7, range: 1.8, arc: 115, windup: 0.06, active: 0.07, recovery: 0.1, kb: 2.2, hitstun: 0.2, launch: 0, lunge: 2.2 },
-      { cadenceTicks: 15, dmg: 8, range: 1.9, arc: 125, windup: 0.07, active: 0.08, recovery: 0.12, kb: 2.8, hitstun: 0.22, launch: 0, lunge: 2.4 },
-      { cadenceTicks: 20, dmg: 12, range: 2.0, arc: 140, windup: 0.09, active: 0.09, recovery: 0.24, kb: 5.8, hitstun: 0.36, launch: 7.8, lunge: 2.2, heavy: true },
+      { cadenceTicks: 10, dmg: 6, range: 1.75, arc: 110, windup: 0.06, active: 0.07, recovery: 0.1, kb: 0, hitstun: 0, launch: 0, lunge: 2.0 },
+      { cadenceTicks: 13, dmg: 7, range: 1.8, arc: 115, windup: 0.06, active: 0.07, recovery: 0.1, kb: 0, hitstun: 0, launch: 0, lunge: 2.2 },
+      { cadenceTicks: 15, dmg: 8, range: 1.9, arc: 125, windup: 0.07, active: 0.08, recovery: 0.12, kb: 0, hitstun: 0, launch: 0, lunge: 2.4 },
+      { cadenceTicks: 20, dmg: 12, range: 2.0, arc: 140, windup: 0.09, active: 0.09, recovery: 0.24, kb: 0, hitstun: 0, launch: 0, lunge: 2.2, heavy: true },
     ],
     charge: { cadenceTicks: 23, dmg: 17, range: 2.2, arc: 140, windup: 0.14, active: 0.11, recovery: 0.26, kb: 9.8, hitstun: 0.44, launch: 5.0, lunge: 6.2, heavy: true },
     skills: [

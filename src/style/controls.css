@@ -175,6 +175,25 @@
 .btn-atk .ico {
   font-size: 30px;
 }
+.btn-atk .basic-target-pip {
+  pointer-events: none;
+  position: absolute;
+  z-index: 2;
+  top: 4px;
+  right: 6px;
+  display: none;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  border: 1px solid currentColor;
+  color: #a9fce7;
+  background: #213e40;
+  font-size: 11px;
+  line-height: 1;
+}
+.btn-atk:is([data-basic-target="target"],[data-basic-target="follow"]) .basic-target-pip { display: grid; }
+.btn-atk[data-basic-target="follow"] .basic-target-pip { color: #ffe4a2; background: #53392c; }
 
 .btn-atk .label {
   font-size: 10px;

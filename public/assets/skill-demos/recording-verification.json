@@ -9,7 +9,7 @@
     ],
     "defense": "roll",
     "duration": 5.083333,
-    "bytes": 149472
+    "bytes": 135819
   },
   "duo-1-base": {
     "frames": 122,
@@ -33,7 +33,7 @@
     ],
     "defense": "distance",
     "duration": 7.083333,
-    "bytes": 142596
+    "bytes": 137978
   },
   "duo-2-alt": {
     "frames": 137,
@@ -57,7 +57,7 @@
     ],
     "defense": "roll",
     "duration": 5.083333,
-    "bytes": 139848
+    "bytes": 127651
   },
   "duo-3-alt": {
     "frames": 132,
@@ -179,7 +179,7 @@
     ],
     "defense": "roll",
     "duration": 5.458333,
-    "bytes": 133136
+    "bytes": 133091
   },
   "girl-ult": {
     "frames": 186,

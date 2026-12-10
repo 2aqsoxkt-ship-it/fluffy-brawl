@@ -109,7 +109,7 @@ test('committing each support skill touches only the caster and never reveals a 
   }
 });
 
-test('temporary protection absorbs finite direct damage and Lv2 preserves action on a fully covered light hit', () => {
+test('temporary protection absorbs finite direct damage; Lv2 preserves action on a fully absorbed non-ultimate skill', () => {
   for (const level of [1,2]) {
     const m=fixture('duo');
     const [p,f] = m.players;
@@ -132,7 +132,19 @@ test('temporary protection absorbs finite direct damage and Lv2 preserves action
     assert.equal(activeStatus(p.statuses,'relayShield', m.worldTick).strength, 10);
     assert.equal(f.energy, 0);
     const afterHit = reports.find(row => row.events.some(e=>e.t==='hit' && e.src==='f')).players[0];
-    assert.equal(afterHit.hitstun===0, level===2);
+    assert.equal(afterHit.hitstun, 0, 'normally absorbed basics never interrupt, at either level');
+    const remaining = activeStatus(p.statuses,'relayShield',m.worldTick);
+    assert.equal(remaining.strength,10);
+    place(m, 0, 0, 0, Math.PI/2);
+    place(m, 1, 1.6, 0, -Math.PI/2);
+    press(m,{s1:true,actionMx:-1,actionMz:0},'f');
+    const skillReports=run(m,16);
+    const skillSnap=skillReports.find(row => row.events.some(e=>e.t==='hit' && e.src==='f' && e.skill==='office_s1'));
+    const skillHit=skillSnap?.events.find(e=>e.t==='hit' && e.src==='f' && e.skill==='office_s1');
+    assert.equal(skillHit?.dmg,0);
+    assert.equal(skillHit?.absorbed,10);
+    assert.ok(Math.abs(skillHit.kbx) > 0, 'ward does not cancel knockback');
+    assert.equal(skillSnap.players[0].hitstun===0, level===2);
     run(m, 75);
     assert.equal(activeStatus(p.statuses,'relayShield',m.worldTick),undefined);
   }

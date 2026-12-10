@@ -250,7 +250,7 @@ export class Screens {
             <h3 id="guide-touch-title">手机触控</h3>
             <dl>
               <div><dt>移动</dt><dd>左侧摇杆；推到外圈冲刺</dd></div>
-              <div><dt>普攻</dt><dd>点按普攻，长按后松手打蓄力重击</dd></div>
+              <div><dt>普攻</dt><dd>点按在地面攻击圈内自动选敌、转向。普攻只打伤害；长按后松手是蓄力重击。</dd></div>
               <div><dt>技能</dt><dd>点按施放；可瞄准的技能可拖动后松手</dd></div>
               <div><dt>防守</dt><dd>点「闪/挡」闪避，长按格挡</dd></div>
               <div><dt>其他</dt><dd>右侧大招、战术技；仅猫狗可以换位</dd></div>
@@ -267,7 +267,7 @@ export class Screens {
             </dl>
           </section>
         </div>
-        <footer class="control-guide-foot"><p>普攻按钮的圆环表示收招间隔，等圆环走完再继续连。技能耗蓝，冲刺耗体力；大招还要满能量。</p><button type="button" class="pill primary" data-guide="done">知道了</button></footer>
+        <footer class="control-guide-foot"><p>地面圆圈是普攻范围；按钮上的圆环是收招间隔，走完再接下一击。技能耗蓝，冲刺耗体力；大招还要满能量。</p><button type="button" class="pill primary" data-guide="done">知道了</button></footer>
       </section>`;
     this.controlGuide = { overlay, trigger, lobby, inert: lobby.inert };
     this.host.append(overlay);
@@ -473,9 +473,9 @@ export class Screens {
       office: '转椅回击能破防，并让对手减速。',
       girl: '擦身反斩会侧移半步，打完不留在原地。',
     };
-    const upgrades = ['命中后，可用闪避取消收招。', '命中留下标记，再用普攻击中可打断对手。', '命中后获得一次架势保护，抵抗下次非大招命中的硬直。'];
+    const upgrades = ['命中后，可用闪避取消收招。', '命中留下标记。你的下一次普攻击中标记目标时，消耗标记并提高伤害 25%。', '命中后获得一次架势保护，抵抗下次非大招命中的硬直。'];
     const supportUpgrades: Record<string, string> = {
-      'relay-shield': '普通非重击被护盾完全吸收时，不会打出硬直。',
+      'relay-shield': '护盾完全吸收非大招技能的伤害时，不会被这次命中打断。破防和技能附带效果仍然生效。',
       'desk-cleanse': '成功解除控制或封招时，恢复一格闪避。',
       'light-step': '施放时解除已有的禁跑。减速和冰冻不解除。',
     };

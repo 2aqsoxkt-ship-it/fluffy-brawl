@@ -182,6 +182,15 @@
 
 .co-readouts { position: absolute; inset: 0; }
 .co-cinematic:not([hidden]) ~ .co-readouts { opacity: .28; }
+.co-self-readouts {
+  position: absolute;
+  top: calc(32 * var(--vh, 1vh));
+  left: max(12px, calc(2.2 * var(--vw, 1vw)));
+  width: min(32%, 240px);
+  display: grid;
+  justify-items: start;
+  gap: 4px;
+}
 .co-outcome {
   --co-accent: #7ff5e6;
   --co-bg: #0d3238ef;
@@ -206,6 +215,7 @@
   opacity: var(--co-note-opacity);
   transform: translateX(calc(-4px + 4px * var(--co-note-rise)));
 }
+.co-self-readouts .co-outcome { position: static; max-width: 100%; }
 .co-outcome[data-party="opponent"] { right: max(12px, calc(2.2 * var(--vw, 1vw))); left: auto; }
 .co-outcome[data-party="ally"] { top: calc(49 * var(--vh, 1vh)); }
 

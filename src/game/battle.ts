@@ -1,6 +1,9 @@
 import * as THREE from 'three';
 import { Arena } from './arena.js';
 import { BattleCamera } from './camera.js';
+import { BasicAttackGuide } from './basic-attack-guide.js';
+import { basicAttackProfile, findBasicAttackTarget } from '../shared/basic-attack-targeting.js';
+import type { BasicAttackTarget } from '../shared/basic-attack-targeting.js';
 import { Fx } from './fx.js';
 import { FighterView } from './fighter.js';
 import type { ViewSnap } from './fighter.js';
@@ -23,6 +26,7 @@ import { SKILL_MECHANICS } from '../shared/skill-mechanics.js';
 import { continueActionTime, sameAction, sampleAction, turnStep } from './motion.js';
 import { combatMotionTiming } from './choreography.js';
 import { CombatOverlay } from './combat-overlay.js';
+import type { CombatOutcomeKind, CombatOutcomeLane } from './combat-overlay.js';
 import { ArenaRadar } from '../ui/arena-radar.js';
 import { FighterStatusStrip, STATUS_WORLD_CUES } from '../ui/fighter-status.js';
 import { STATUS_EFFECTS } from '../shared/status-effects.js';
@@ -71,9 +75,11 @@ export class Battle {
   private readonly visibleStatuses = new Map<string, Set<StatusEffectId>>();
   private readonly arenaRadar: ArenaRadar;
   private strikeRead = new StrikeRead();
+  private readonly basicGuide = new BasicAttackGuide();
+  private basicPreviewAt: Snapshot | null = null;
+  private basicPreview: BasicAttackTarget | null = null;
+  private basicInputLock: { seq: number; target: BasicAttackTarget | null } | null = null;
   private cutin: { key: string; charId: CharId; ownerId: string } | null = null;
-  private badgeRank = 0;
-  private badgeUntil = 0;
   private poseHeld = false;
   private poseClock = 0;
   private pendingPresentationTime = 0;
@@ -171,7 +177,7 @@ export class Battle {
     this.lights = { key, rimA, rimB };
 
     this.scene.add(this.arena.group);
-    this.scene.add(this.fx.group);
+    this.scene.add(this.fx.group, this.basicGuide.group);
 
     this.hud = new Hud(hudHost, fxHost, {
       onExit: cb.onExit,
@@ -255,6 +261,7 @@ export class Battle {
 
   warmCountdownGraphics(renderer: THREE.WebGLRenderer) {
     if (this.latest?.phase !== 'countdown') return;
+    if (this.basicGuide.warm(renderer, this.camera, this.scene)) return;
     if (this.fx.warmNext(renderer, this.camera, this.scene) || !this.canSpawnZones || this.zoneWarmStep >= 2) return;
     const delayed = this.zoneWarmStep++ > 0;
     // Zone materials depend on the presence of the coffee texture, not on radius or opacity.
@@ -302,6 +309,7 @@ export class Battle {
         this.views.get(player.id)?.resetLifePose();
       }
       if (player.id === this.localId && (returned || (previous?.alive && !player.alive))) {
+        if (returned) this.combatOverlay.clearOutcomes();
         this.pred = { x: player.x, z: player.z, face: player.face, init: true };
         this.override = this.localAction = null;
         this.input.resetForLifeChange();
@@ -340,11 +348,8 @@ export class Battle {
     }
   }
 
-  private present(kind: 'hit' | 'whiff' | 'damage' | 'block' | 'counter', label: string, rank: number) {
-    if (rank < this.badgeRank && this.time < this.badgeUntil) return;
-    this.badgeRank = rank;
-    this.badgeUntil = this.time + (rank >= 3 ? 0.32 : 0.15);
-    this.combatOverlay.showOutcome({ kind, party: 'self', label });
+  private present(kind: CombatOutcomeKind, label: string, rank: number, lane?: CombatOutcomeLane) {
+    this.combatOverlay.showOutcome({ kind, party: 'self', label, rank, lane });
   }
 
   private resolveAudioSkill(p: PlayerSnapshot, skill: string) {
@@ -463,14 +468,16 @@ export class Battle {
             this.fx.ringShock(v3.set(e.x, e.y - .34, e.z), .68, 0xffd892, .23);
             this.hud.float(v3.set(e.x, e.y, e.z), '护盾吸收 ' + e.absorbed, 'info');
             this.sfx.impact('block', { charId, skill: e.skill, local: localIsDst || localIsSrc });
-            if (localIsDst || localIsSrc) this.present('block', localIsDst ? '护盾接住' : '对手护盾吸收', 2);
+            if (localIsDst || localIsSrc) this.present('block', localIsDst ? '护盾接住' : '对手护盾吸收', 2,
+              localIsDst ? 'incoming' : 'outgoing');
             break;
           }
-          this.views.get(e.dst)?.hitFlash(localIsDst ? .92 : .72);
+          const basic = e.basic === true;
+          this.views.get(e.dst)?.hitFlash(basic ? (localIsDst ? .49 : .42) : localIsDst ? .92 : .72);
           this.fx.combatTrace({
             charId, kind: localIsDst ? 'damage' : 'hit', position: v3,
             face: Math.hypot(e.kbx, e.kbz) > .01 ? Math.atan2(e.kbx, e.kbz) : (source?.face ?? 0),
-            heavy: e.heavy,
+            heavy: e.heavy && !basic,
           });
           this.hud.float(v3, (localIsDst ? '−' : '') + e.dmg, e.heavy && !localIsDst ? 'crit' : 'dmg');
           this.sfx.impact(localIsDst ? 'take' : localIsSrc ? 'deal' : 'other', {
@@ -479,14 +486,18 @@ export class Battle {
           });
           if (localIsDst) {
             this.present('damage', '−' + e.dmg, 4);
-            this.shake = Math.max(this.shake, e.heavy ? 0.66 : 0.33);
-            if (this.cb.getCameraEffects()) this.hud.damageVignette();
-            this.vibrate(e.heavy ? [24, 18, 28] : 20);
+            if (!basic) {
+              this.shake = Math.max(this.shake, e.heavy ? 0.66 : 0.33);
+              if (this.cb.getCameraEffects()) this.hud.damageVignette();
+            }
+            this.vibrate(basic ? 8 : e.heavy ? [24, 18, 28] : 20);
           } else if (localIsSrc) {
             this.present('hit', (e.heavy ? '重击 · ' : '') + e.dmg, 2);
-            this.shake = Math.max(this.shake, e.heavy ? .36 : .16);
-            this.vibrate(e.heavy ? 26 : 10);
-            if (e.heavy) this.fovKick = Math.max(this.fovKick, 1.35);
+            if (!basic) {
+              this.shake = Math.max(this.shake, e.heavy ? .36 : .16);
+              if (e.heavy) this.fovKick = Math.max(this.fovKick, 1.35);
+            }
+            this.vibrate(basic ? 6 : e.heavy ? 26 : 10);
             this.hud.combo(e.combo);
           }
           break;
@@ -540,7 +551,7 @@ export class Battle {
           this.hud.float(v3, '格挡', 'info');
           this.sfx.impact('block', { charId: guard?.charId, skill: e.skill ?? source?.skill, local });
           if (e.dst === this.localId) {
-            this.present('block', '格挡成功', 3);
+            this.present('block', '格挡成功', 3, 'incoming');
             this.vibrate(13);
           } else if (e.src === this.localId) this.present('block', '对手挡住', 2);
           break;
@@ -595,7 +606,7 @@ export class Battle {
           this.sfx.impact('counter', { charId: st.charId, skill: st.skill, local: own || e.dst === this.localId, heavy: true });
           if (own) {
             this.present('counter', label, 3);
-            this.vibrate([10, 28, 20]);
+            this.vibrate(e.basic ? 10 : [10, 28, 20]);
           }
           break;
         }
@@ -702,7 +713,7 @@ export class Battle {
         case 'perfect': {
           if (e.src === this.localId) {
             this.slowmo = .16;
-            this.present('counter', '完美闪避 · 可反制', 3);
+            this.present('counter', '完美闪避 · 可反制', 3, 'incoming');
             this.vibrate(15);
           }
           this.sfx.dodge();
@@ -786,7 +797,7 @@ export class Battle {
     this.pendingPresentationTime = 0;
 
     const shot = this.cutin?.key ?? null;
-    // Normal impacts use recoil, sound and flash. Only the ultimate owns a full-pose hold.
+    // Ordinary attacks only confirm damage. Only the ultimate owns a full-pose hold.
     const held = shot !== null;
     const sdt = held ? 0 : this.slowmo > 0 ? dt * .65 : dt;
     this.poseClock += sdt;
@@ -811,6 +822,7 @@ export class Battle {
       this.arena.setBoosts(snap.boosts);
       this.arena.setUpgradePickups(snap.upgradePickups);
     }
+    this.updateBasicAttackGuide(snap, held);
     this.updateLobWarnings(snap, now);
     this.updateZones(sdt);
     this.arena.update(sdt, this.poseClock);
@@ -897,6 +909,7 @@ export class Battle {
     let skill = '';
     let dur = 0;
     let comboIndex = 1;
+    let basicAim: BasicAttackTarget | null = null;
     if (canPredictSkill && f.ult && me.energy >= ULT_COST && mana + 1e-8 >= (me.ultManaCost ?? kit.ult.manaCost)) {
       act = 'ult';
       dur = Math.max(20, ticks(kit.ult.dur) - 8) + 18;
@@ -927,14 +940,20 @@ export class Battle {
       skill = 'charge';
     } else if (f.attack && attackReady && (canAct || canAirChase)) {
       act = 'attack';
-      comboIndex = canAirChase ? 1 : Math.min(ch.combo.length, me.nextCombo ?? 1);
-      const step = ch.combo[comboIndex - 1];
+      comboIndex = canAirChase ? 1 : Math.min(ch.combo.length, Math.max(1, me.nextCombo ?? 1));
+      const step = basicAttackProfile(me.charId, comboIndex);
+      basicAim = this.previewBasicTarget(me);
+      this.basicInputLock = { seq: f.seq, target: basicAim };
       dur = ticks(step.windup) + ticks(step.active) + ticks(step.recovery);
       skill = 'combo' + comboIndex;
     }
     if (!act) return;
     let mx = f.actionMx ?? f.mx;
     let mz = f.actionMz ?? f.mz;
+    if (basicAim) {
+      mx = basicAim.x - me.x;
+      mz = basicAim.z - me.z;
+    }
     const slot = act === 'skill1' ? 0 : act === 'skill2' ? 1 : act === 'skill3' ? 2 : -1;
     if (slot !== -1 && kit.skills[slot].aim && f.aimX !== null && f.aimZ !== null) {
       mx = f.aimX - me.x;
@@ -943,7 +962,7 @@ export class Battle {
     const magnitude = Math.hypot(mx, mz);
     const face = act === 'dodge'
       ? magnitude >= .2 ? Math.atan2(mx, mz) : me.face + Math.PI
-      : magnitude > .15 ? Math.atan2(mx, mz) : null;
+      : magnitude > (basicAim ? .001 : .15) ? Math.atan2(mx, mz) : null;
     this.override = { action: act, actionSeq: f.seq, actT: 0, actDur: dur, startsAt: now, skill, comboIndex, face };
   }
 
@@ -1007,6 +1026,51 @@ export class Battle {
     this.pred.x = legal.x;
     this.pred.z = legal.z;
     if (!isFree) this.pred.face = this.override?.face ?? me.face;
+  }
+
+  private previewBasicTarget(me: PlayerSnapshot): BasicAttackTarget | null {
+    const snap = this.latest;
+    if (!snap) return null;
+    if (this.basicPreviewAt !== snap) {
+      this.basicPreviewAt = snap;
+      const follow = me.basicAttackFollow;
+      const tracked = follow ? snap.players.find(p => p.id === follow.targetId && p.alive && !p.falling) : undefined;
+      this.basicPreview = tracked ? { kind: 'player', id: tracked.id, x: tracked.x, y: tracked.y, z: tracked.z }
+        : findBasicAttackTarget(this.stage, me, snap.players, snap.world?.monsters ?? [], basicAttackProfile(me.charId, me.nextCombo).range);
+    }
+    return this.basicPreview;
+  }
+
+  private updateBasicAttackGuide(snap: Snapshot, held: boolean) {
+    const me = this.getLocalPlayer();
+    const own = this.views.get(this.localId);
+    const show = me && own && snap.phase === 'fight' && this.input.enabled && !held &&
+      !this.input.skillAiming && me.alive && !me.falling && me.hitstun <= 0 &&
+      me.action !== 'stun' && !hasActiveStatus(me, 'frozen') && !hasActiveStatus(me, 'disarmed');
+    const action = this.override?.action ?? me?.action;
+    const skill = this.override?.skill ?? me?.skill ?? '';
+    const basic = action === 'attack' && /^combo[1-4]$/.test(skill);
+    if (!show || !(basic || action === 'idle' || action === 'run' || action === 'dash' || action === 'guard'
+        || (action === 'skill3' && me?.airChaseReady))) {
+      this.basicGuide.update(this.stage, null);
+      this.input.setBasicTargetCue('none');
+      return;
+    }
+    const locked = !basic ? this.previewBasicTarget(me) :
+      this.override && this.basicInputLock?.seq === this.override.actionSeq ? this.basicInputLock?.target : me.basicAttackLock;
+    const player = locked?.kind === 'player' ? snap.players.find(p => p.id === locked.id && p.alive && !p.falling) : undefined;
+    const monster = locked?.kind === 'monster' ? snap.world?.monsters.find(p => p.id === locked.id && p.active) : undefined;
+    const visible = player ? this.views.get(player.id) : undefined;
+    const focus = player ? (visible?.root.visible ? visible.root.position : player) : monster;
+    const origin = own.root.position;
+    const range = basicAttackProfile(me.charId, basic ? Number(skill.slice(5)) : me.nextCombo).range;
+    const target = focus ? { x: focus.x, z: focus.z, radius: player ? getChar(player.charId).radius : (monster?.r ?? .6) } : undefined;
+    const follow = !basic && !!target && me.basicAttackFollow?.targetId === locked?.id;
+    const facing = basic ? (this.override?.face ?? me.face)
+      : target ? Math.atan2(target.x - origin.x, target.z - origin.z) : undefined;
+    this.basicGuide.update(this.stage, { origin, range, target, face: facing,
+      mode: basic ? 'swing' : follow ? 'follow' : target ? 'ready' : 'empty' });
+    this.input.setBasicTargetCue(target ? (follow ? 'follow' : 'target') : 'none');
   }
 
   private updateViews(dt: number, now: number, exact = false) {
@@ -1314,6 +1378,7 @@ export class Battle {
     }
     for (const warn of this.lobWarnings.values()) warn.marker.dispose();
     this.lobWarnings.clear();
+    this.basicGuide.dispose();
     this.fx.dispose();
     this.arena.dispose();
     this.scene.clear();

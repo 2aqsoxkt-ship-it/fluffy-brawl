@@ -19,8 +19,8 @@ export const demoCases: Case[] = HEROES.flatMap(charId => [
 export const clipId = ({ charId, slot, variant }: Case) => slot === 'ult' ? charId + '-ult' : `${charId}-${slot + 1}-${variant}`;
 const feature: Record<string, string> = {
   'duo-1-base': '撞中就交换领队',
-  'duo-1-alt': '吃下这次反打，撞击不停',
-  'duo-2-base': '飞扑打上标记',
+  'duo-1-alt': '起手减免一次普攻伤害，随后回血',
+  'duo-2-base': '抛猫标记，普攻可追一步',
   'duo-2-alt': '折返还能命中，并让对手沉默',
   'duo-3-base': '扑中后双星追上',
   'duo-3-alt': '再次按下，回到落点标记',
@@ -36,7 +36,7 @@ const feature: Record<string, string> = {
   'girl-1-alt': '铲中才急停退回',
   'girl-2-base': '重摆破开普通格挡',
   'girl-2-alt': '用轻扫截住冲刺',
-  'girl-3-base': '挑空后接一次空中普攻',
+  'girl-3-base': '挑空后接一次空中普攻，不再击飞',
   'girl-3-alt': '腾空后用闪避急停落地',
   'girl-ult': '追同一个目标，不换人',
 };

@@ -35,6 +35,8 @@ import { DEFAULT_MATCH_RULES, normalizeMatchRules } from './rules.js';
 import type { MatchRules } from './rules.js';
 import { normalizeSkillLoadout, resolveLoadout } from './loadouts.js';
 import { resolveSkillAim } from './skill-targeting.js';
+import { basicAttackPlayerVisible, basicAttackProfile, findBasicAttackTarget, withinBasicAttackReach } from './basic-attack-targeting.js';
+import type { BasicAttackFighter, BasicAttackLock } from './basic-attack-targeting.js';
 import { skillAftershockRadius } from './skill-mechanics.js';
 import type { SkillLoadout } from './loadouts.js';
 import { BLINK_RANGE, CLEANSE_CONTROL_IMMUNITY_SEC, CLEANSE_SLOW_IMMUNITY_SEC, getUtility, normalizeUtilityId, UTILITY_HEAL_FRACTION } from './utility.js';
@@ -117,6 +119,7 @@ export interface ActiveAction {
   skillId: string;
   aim: { x: number; z: number } | null;
   lockedTarget?: string;
+  basicAttackLock?: BasicAttackLock;
   heavy: boolean;
   breaker: boolean;
   armor: boolean;
@@ -560,7 +563,16 @@ export function snapshotForArenaViewer(m: MatchState, snap: Snapshot, viewerId: 
   if (!viewer) return snap;
   const hidden = new Set(m.players.filter(p => !arenaOpponentVisible(m, viewer, p)).map(p => p.id));
   if (!hidden.size) return snap;
-  return { ...snap, players:snap.players.filter(p=>!hidden.has(p.id)),
+  return { ...snap, players:snap.players.filter(p=>!hidden.has(p.id)).map(p => {
+    const hideLock = p.basicAttackLock?.kind === 'player' && hidden.has(p.basicAttackLock.id);
+    const hideFollow = !!p.basicAttackFollow && hidden.has(p.basicAttackFollow.targetId);
+    return !hideLock && !hideFollow ? p : { ...p,
+      basicAttackLock: hideLock ? undefined : p.basicAttackLock,
+      basicAttackFollow: hideFollow ? undefined : p.basicAttackFollow,
+      airChaseReady: hideFollow && p.basicAttackFollow?.kind === 'air-bridge' ? false : p.airChaseReady,
+      mechanicReady: hideFollow && p.mechanicReady?.id === 'fetch-tag' ? undefined : p.mechanicReady,
+    };
+  }),
     events:snap.events.filter(e=>{
       const src = 'src' in e ? e.src : undefined, dst = 'dst' in e ? e.dst : undefined;
       return src === viewerId || dst === viewerId || ((!src || !hidden.has(src)) && (!dst || !hidden.has(dst)));
@@ -640,6 +652,7 @@ interface ActionData {
   skill?: SkillDef;
   mechanic?: SkillMechanicId;
   lockedTarget?: string;
+  basicAttackLock?: BasicAttackLock;
   delivery?: ActiveAction['delivery'];
 }
 
@@ -673,6 +686,7 @@ function startAction(m: MatchState, p: SimPlayer, kind: ActionKind, d: ActionDat
     skillId: d.skillId,
     aim: d.aim,
     lockedTarget: d.lockedTarget,
+    basicAttackLock: d.basicAttackLock,
     heavy: d.heavy,
     breaker: !!d.breaker,
     armor: !!d.armor,
@@ -850,6 +864,10 @@ function stepPlayerStatuses(m: MatchState, p: SimPlayer) {
   });
 }
 
+function isBasicAttack(skillId: string) {
+  return /^combo[1-4]$/.test(skillId);
+}
+
 function applyHit(
   m: MatchState,
   src: SimPlayer,
@@ -868,13 +886,14 @@ function applyHit(
   effectLayer?: 'returning' | 'aftershock',
 ) {
   if (!dst.alive) return;
+  const basic = isBasicAttack(skillId);
   if (dst.invuln > 0) {
     if (dst.perfectT > 0 && dst.action === 'dodge') {
       dst.perfectT = 0;
       dst.counterT = sec(COUNTER_WINDOW_SEC);
       dst.counterSerial += 1;
       ev(m, { t: 'perfect', src: dst.id });
-      if (src.act) src.act.t = Math.max(0, src.act.t - 8);
+      if (!basic && src.act) src.act.t = Math.max(0, src.act.t - 8);
     }
     return;
   }
@@ -888,13 +907,15 @@ function applyHit(
     ? charge.counter.variant : undefined;
   const reply = counter ? COUNTER_REPLIES[counter] : undefined;
   const castId = charge.cast.id;
-  breaker ||= !!reply?.breaker;
+  breaker = !basic && (breaker || !!reply?.breaker);
+  let brokeGuard = false;
 
-  // 格挡判定：非破防技命中格挡时减伤 80% 并消耗护盾；破防技或护盾归零直接破盾眩晕
+  // 普攻能耗尽格挡值并造成擦伤，但耗尽本身不会造成击退或破防眩晕。
   if (dst.action === 'guard' && dst.shield > 0) {
     const shieldCost = breaker ? SHIELD_MAX : Math.round(dmg * 1.9 + 6);
     dst.shield = Math.max(0, dst.shield - shieldCost);
-    if (breaker || dst.shield <= 0) {
+    if (!basic && (breaker || dst.shield <= 0)) {
+      brokeGuard = true;
       dst.shield = 0;
       dst.guarding = false;
       dst.stunT = sec(GUARD_BREAK_STUN);
@@ -911,8 +932,10 @@ function applyHit(
     } else {
       const chip = absorbRelayShield(dst.statuses, m.worldTick, Math.max(1, Math.round(dmg * 0.2)));
       dst.hp = Math.max(1, dst.hp - chip);
-      dst.velX += dirX * 2.2;
-      dst.velZ += dirZ * 2.2;
+      if (!basic) {
+        dst.velX += dirX * 2.2;
+        dst.velZ += dirZ * 2.2;
+      }
       const point = { x: dst.pos.x, y: dst.pos.y + 0.8, z: dst.pos.z };
       charge.cast.blocked ??= { dst: dst.id, point };
       ev(m, { t: 'block', src: src.id, dst: dst.id, ...point, castId, skill: skillId });
@@ -925,34 +948,36 @@ function applyHit(
   if (counter && reply) {
     src.counterT = 0;
     dmg = Math.round(dmg * reply.damageMul);
-    kb *= reply.knockbackMul;
-    launch = Math.max(launch, reply.launch);
-    hitstun = Math.max(hitstun, sec(reply.hitstunSec));
-    heavy = true;
+    if (!basic) {
+      kb *= reply.knockbackMul;
+      launch = Math.max(launch, reply.launch);
+      hitstun = Math.max(hitstun, sec(reply.hitstunSec));
+      heavy = true;
+    }
     if (counter === 'duo-switch' || counter === 'duo-sling') {
       const nextLead = counter === 'duo-switch' ? 1 : 0;
       if (src.lead !== nextLead) {
         src.lead = nextLead;
         ev(m, { t: 'swap', src: src.id, lead: nextLead });
       }
-      if (counter === 'duo-sling') {
+      if (!basic && counter === 'duo-sling') {
         [dirX, dirZ] = [dirX * 0.56 - dirZ * 0.83, dirZ * 0.56 + dirX * 0.83];
       }
-    } else if (counter === 'office-reverse' && m.worldTick >= dst.slowImmunityUntil) {
+    } else if (!basic && counter === 'office-reverse' && m.worldTick >= dst.slowImmunityUntil) {
       dst.slowT = Math.max(dst.slowT, sec(0.85));
       dst.slowMul = Math.max(dst.slowMul, 0.32);
     } else if (counter === 'girl-step') {
       sidestepCounter(m, src, dirX, dirZ);
     }
-    ev(m, { t: 'counter', src: src.id, dst: dst.id, castId, variant: counter });
+    ev(m, { t: 'counter', src: src.id, dst: dst.id, castId, variant: counter, basic: basic || undefined });
   }
 
-  const marked = dst.marked?.by === src.id && dst.marked.until >= m.worldTick && /^combo[1-4]$/.test(skillId);
+  const marked = basic && dst.marked?.by === src.id && dst.marked.until >= m.worldTick;
   if (marked) {
     dst.marked = null;
-    hitstun = Math.max(hitstun, sec(0.38));
+    dmg = Math.round(dmg * 1.25);
   }
-  const braced = dst.braceUntil > m.worldTick && !skillId.endsWith('_ult');
+  const braced = !basic && dst.braceUntil > m.worldTick && !skillId.endsWith('_ult');
   if (braced) dst.braceUntil = 0;
   const cover = dst.act?.charge.mechanic === 'bodyguard' && !dst.act.charge.mechanicSpent &&
     (dst.act.phase === 'windup' || (dst.act.phase === 'active' && dst.act.t <= 2)) &&
@@ -962,22 +987,24 @@ function applyHit(
     applyCombatStatus(m, dst, 'recovering', dst.id);
     mechanicCue(m, dst, 'bodyguard', 'trigger', dst.pos, src.id);
   }
-  const armor = cover || braced || (!!dst.act?.armor && (!marked || dst.act.kind === 'ult'));
+  const armor = cover || braced || !!dst.act?.armor;
   const scale = Math.max(0.55, 1 - src.comboCount * 0.05);
   const real = Math.max(1, Math.round(dmg * scale * (armor ? 0.7 : 1)));
 
   const firstHit = !charge.connected;
   charge.connected = true;
   const healthDamage = absorbRelayShield(dst.statuses, m.worldTick, real);
-  const shieldKeptAction = healthDamage === 0 && !projectile && !heavy && skillId.startsWith('combo')
+  const shieldKeptAction = healthDamage === 0 && !brokeGuard && !skillId.endsWith('_ult')
     && dst.kit.skills[0].support === 'relay-shield' && dst.skillLevels[0] === 2;
   const healthRemoved = Math.min(dst.hp, healthDamage);
   dst.hp = Math.max(0, dst.hp - healthDamage);
-  if (healthRemoved > 0) removeStatusEffect(dst.statuses, 'frozen'); // A committed follow-up shatters the ice.
-  if (!armor && effectLayer === 'aftershock') applyCombatStatus(m, dst, 'frozen', src.id);
-  if (effectLayer === 'returning') applyCombatStatus(m, dst, 'silenced', src.id);
-  if (firstHit && !armor && charge.mechanic === 'boundary-sweep') applyCombatStatus(m, dst, 'disarmed', src.id);
-  if (charge.mechanic === 'coffee-field') applyCombatStatus(m, dst, 'poisoned', src.id);
+  if (!basic) {
+    if (healthRemoved > 0) removeStatusEffect(dst.statuses, 'frozen');
+    if (!armor && effectLayer === 'aftershock') applyCombatStatus(m, dst, 'frozen', src.id);
+    if (effectLayer === 'returning') applyCombatStatus(m, dst, 'silenced', src.id);
+    if (firstHit && !armor && charge.mechanic === 'boundary-sweep') applyCombatStatus(m, dst, 'disarmed', src.id);
+    if (charge.mechanic === 'coffee-field') applyCombatStatus(m, dst, 'poisoned', src.id);
+  }
   src.dmgDealt += healthDamage;
   src.comboCount += 1;
   src.comboT = 44;
@@ -987,7 +1014,8 @@ function applyHit(
     charge.remaining -= gain;
     src.energy = Math.min(ULT_COST, src.energy + gain + (counter ? ULT_COUNTER_HIT_GAIN : 0));
   }
-  switch (charge.mechanic) {
+  const mechanic = basic ? undefined : charge.mechanic;
+  switch (mechanic) {
     case 'relay-shoulder':
       if (firstHit && src.alive && src.lead === charge.lead) {
         src.lead = src.lead === 0 ? 1 : 0;
@@ -1049,7 +1077,7 @@ function applyHit(
     case 'rocket-lane':
     case 'crowd-vortex':
     case 'lob-warning':
-      if (firstHit) mechanicCue(m, src, charge.mechanic, 'trigger', dst.pos, dst.id);
+      if (firstHit) mechanicCue(m, src, mechanic, 'trigger', dst.pos, dst.id);
       break;
   }
   if (charge.level === 2 && skillId.endsWith('_s2')) dst.marked = { by: src.id, until: m.worldTick + sec(3.25) };
@@ -1060,9 +1088,9 @@ function applyHit(
   dst.lastHitTick = m.worldTick;
   revealArenaPlayer(m.world, dst.id, m.worldTick);
   dst.lastHitBy = src.id;
-  dst.hitDir = { x: dirX, z: dirZ };
+  if (!basic) dst.hitDir = { x: dirX, z: dirZ };
 
-  if (!armor && !shieldKeptAction && dst.stunT <= 0) {
+  if (!basic && !armor && !shieldKeptAction && dst.stunT <= 0) {
     dst.hitstun = Math.max(dst.hitstun, hitstun);
     dst.action = 'hit';
     dst.actT = 0;
@@ -1077,15 +1105,16 @@ function applyHit(
     dst.ultimateControlUntil = Math.max(dst.ultimateControlUntil, m.worldTick + Math.max(dst.hitstun, dst.stunT));
   }
 
-  const weight = getChar(dst.charId).weight;
-  const impulse = (kb / weight) * (heavy ? 1.05 : 0.9);
-  dst.velX += dirX * impulse;
-  dst.velZ += dirZ * impulse;
-  if (launch > 0) {
-    dst.vy = launch;
-    dst.pos.y = Math.max(dst.pos.y, groundHeight(m.stage, dst.pos.x, dst.pos.z) + 0.02);
+  const impulse = basic ? 0 : (kb / getChar(dst.charId).weight) * (heavy ? 1.05 : 0.9);
+  if (!basic) {
+    dst.velX += dirX * impulse;
+    dst.velZ += dirZ * impulse;
+    if (launch > 0) {
+      dst.vy = launch;
+      dst.pos.y = Math.max(dst.pos.y, groundHeight(m.stage, dst.pos.x, dst.pos.z) + 0.02);
+    }
+    dst.face = Math.atan2(-dirX, -dirZ);
   }
-  dst.face = Math.atan2(-dirX, -dirZ);
 
   ev(m, {
     t: 'hit',
@@ -1095,11 +1124,12 @@ function applyHit(
     absorbed: real > healthDamage ? real - healthDamage : undefined,
     combo: src.comboCount,
     heavy,
+    basic: basic || undefined,
     x: dst.pos.x,
     y: dst.pos.y + getChar(dst.charId).height * 0.62,
     z: dst.pos.z,
-    kbx: dirX * impulse,
-    kbz: dirZ * impulse,
+    kbx: basic ? 0 : dirX * impulse,
+    kbz: basic ? 0 : dirZ * impulse,
     skill: skillId,
     castId,
   });
@@ -1366,7 +1396,8 @@ function tryStartCharge(m: MatchState, p: SimPlayer) {
 function airChaseTarget(m: MatchState, p: SimPlayer): SimPlayer | null {
   if (!p.airFollow || m.worldTick > p.airFollow.until) return null;
   const o = m.players.find(o => o.id === p.airFollow?.target);
-  if (!o?.alive || dist(p.pos.x, p.pos.z, o.pos.x, o.pos.z) > 3.9
+  if (!o?.alive || o.falling || o.invuln > 0 || !arenaOpponentVisible(m, p, o) ||
+      dist(p.pos.x, p.pos.z, o.pos.x, o.pos.z) > 3.9
       || o.pos.y - groundHeight(m.stage, o.pos.x, o.pos.z) < 0.45
       || Math.abs(groundHeight(m.stage, o.pos.x, o.pos.z) - groundHeight(m.stage, p.pos.x, p.pos.z)) > 0.9
       || stageShotBlocked(m.stage, chest(p), chest(o))) return null;
@@ -1377,7 +1408,7 @@ function trackedOpponent(m: MatchState, p: SimPlayer): SimPlayer | null {
   const mark = p.relayTarget;
   if (!mark || mark.until <= m.worldTick) return null;
   const o = getPlayer(m, mark.id);
-  if (!o?.alive || activeStatus(o.statuses, 'tracked', m.worldTick)?.sourceId !== p.id ||
+  if (!o?.alive || o.falling || o.invuln > 0 || activeStatus(o.statuses, 'tracked', m.worldTick)?.sourceId !== p.id ||
       !bodyOverlap(p, o) || !arenaOpponentVisible(m, p, o) || stageShotBlocked(m.stage, chest(p), chest(o))) return null;
   const dx = o.pos.x - p.pos.x, dz = o.pos.z - p.pos.z;
   const distance = Math.hypot(dx, dz);
@@ -1388,31 +1419,62 @@ function trackedOpponent(m: MatchState, p: SimPlayer): SimPlayer | null {
   return o;
 }
 
+function basicAttackFighter(p: SimPlayer): BasicAttackFighter {
+  return { id: p.id, charId: p.charId, ...p.pos, alive: p.alive, falling: p.falling, invuln: p.invuln };
+}
+
+function visibleBasicAttackLock(m: MatchState, p: SimPlayer): BasicAttackLock | undefined {
+  const lock = p.alive && p.action === 'attack' ? p.act?.basicAttackLock : undefined;
+  if (!lock) return undefined;
+  if (lock.kind === 'monster') return playableArenaMonsters(m.world).some(mob => mob.id === lock.id && mob.active) ? lock : undefined;
+  const foe = getPlayer(m, lock.id);
+  return foe && arenaOpponentVisible(m, p, foe) &&
+    basicAttackPlayerVisible(m.stage, basicAttackFighter(p), basicAttackFighter(foe)) ? lock : undefined;
+}
+
+function trackedAttackFollow(m: MatchState, p: SimPlayer): { target: SimPlayer; point: Vec3 } | null {
+  const target = trackedOpponent(m, p);
+  if (!target) return null;
+  const dx = target.pos.x - p.pos.x, dz = target.pos.z - p.pos.z;
+  const d = Math.hypot(dx, dz) || 1;
+  const length = Math.max(0, Math.min(1.32, d - 1.32));
+  const hop = mechanicTravel(m, p, dx / d, dz / d, length, true);
+  return hop.moved >= length - .03 || (hop.moved > .24 && d - hop.moved < 1.72)
+    ? { target, point: hop.point } : null;
+}
+
+function nextBasicAttackFollow(m: MatchState, p: SimPlayer): PlayerSnapshot['basicAttackFollow'] {
+  if (!p.alive || p.falling) return undefined;
+  const air = airChaseTarget(m, p);
+  if (air) return { kind: 'air-bridge', targetId: air.id };
+  const tracked = trackedAttackFollow(m, p);
+  return tracked ? { kind: 'fetch-tag', targetId: tracked.target.id } : undefined;
+}
+
 function tryStartAttack(m: MatchState, p: SimPlayer) {
   const ch = getChar(p.charId);
   const chase = airChaseTarget(m, p);
   p.airFollow = null;
   const inChain = p.comboWindow > 0 && p.comboIndex > 0;
   const idx = inChain ? Math.min(p.comboIndex, ch.combo.length - 1) : 0;
-  const step: AttackStep = ch.combo[idx];
+  const step = basicAttackProfile(p.charId, idx + 1);
   commitAttackCadence(m, p, step);
-  const tracked = trackedOpponent(m, p);
-  let assist: SimPlayer | null = null;
+  const tracked = chase ? null : trackedAttackFollow(m, p);
+  const assist = tracked?.target ?? null;
   if (tracked) {
-    const dx = tracked.pos.x - p.pos.x, dz = tracked.pos.z - p.pos.z;
-    const d = Math.hypot(dx, dz) || 1;
-    const length = Math.max(0, Math.min(1.32, d - 1.32));
-    const hop = mechanicTravel(m, p, dx / d, dz / d, length, true);
-    if (hop.moved >= length - .03 || (hop.moved > .24 && d - hop.moved < 1.72)) {
-      p.pos = hop.point;
-      assist = tracked;
-      p.relayTarget = null;
-      removeStatusEffect(tracked.statuses, 'tracked');
-      mechanicCue(m, p, 'fetch-tag', 'trigger', p.pos, tracked.id);
-    }
+    p.pos = tracked.point;
+    p.relayTarget = null;
+    mechanicCue(m, p, 'fetch-tag', 'trigger', p.pos, tracked.target.id);
   }
-  const target = chase ?? assist ?? assistTarget(m, p, 2.55, Math.PI * 0.24, true);
-  if (target) p.face = Math.atan2(target.pos.x - p.pos.x, target.pos.z - p.pos.z);
+  // Marked follow-ups are explicit skill mechanics. A plain swing selects once from its real ring.
+  const selected = chase || assist ? null : findBasicAttackTarget(m.stage, basicAttackFighter(p),
+    m.players.filter(o => o !== p && arenaOpponentVisible(m, p, o)).map(basicAttackFighter),
+    playableArenaMonsters(m.world), step.range);
+  const target = chase ?? assist ?? (selected?.kind === 'player' ? getPlayer(m, selected.id) : null);
+  const point = target?.pos ?? selected;
+  if (point && dist(p.pos.x, p.pos.z, point.x, point.z) > 1e-6) {
+    p.face = Math.atan2(point.x - p.pos.x, point.z - p.pos.z);
+  }
 
   const airborne = target && target.pos.y - groundHeight(m.stage, target.pos.x, target.pos.z) > 0.65
     && dist(p.pos.x, p.pos.z, target.pos.x, target.pos.z) < 3.6;
@@ -1444,14 +1506,15 @@ function tryStartAttack(m: MatchState, p: SimPlayer) {
       range: step.range + (chase ? 0.45 : assist ? 0.50 : 0),
       arc: step.arc,
       radius: 0,
-      kb: step.kb,
-      hitstun: sec(step.hitstun),
-      launch: step.launch,
+      kb: 0,
+      hitstun: 0,
+      launch: 0,
       lunge: step.lunge * (chase ? 1 : 0.65),
       hits: 1,
       interval: 0,
       skillId: 'combo' + (idx + 1),
       aim: null,
+      basicAttackLock: selected ? { kind: selected.kind, id: selected.id } : undefined,
       heavy: !!step.heavy,
       armor: p.charId === 'office' && p.dashing,
     },
@@ -1713,14 +1776,15 @@ function beginUltimateCinematic(m: MatchState): boolean {
 }
 
 function meleeCheck(m: MatchState, p: SimPlayer, a: ActiveAction) {
+  const basic = isBasicAttack(a.skillId);
   a.charge.cast.released = true;
   a.charge.cast.lastPoint = { ...p.pos };
   revealArenaPlayer(m.world,p.id,m.worldTick);
   for (const o of m.players) {
     if (o.id === p.id || !o.alive || (a.charge.mechanic === 'chaser-bounds' && o.id !== a.lockedTarget)) continue;
     const d = dist(p.pos.x, p.pos.z, o.pos.x, o.pos.z);
-    const reach = a.range + getChar(o.charId).radius;
-    if (d > reach) continue;
+    const radius = getChar(o.charId).radius;
+    if (basic ? !withinBasicAttackReach(p.pos, o.pos, a.range, radius) : d > a.range + radius) continue;
     const ang = Math.atan2(o.pos.x - p.pos.x, o.pos.z - p.pos.z);
     const diff = Math.abs(wrapAngle(ang - p.face));
     if (a.arc < 360 && diff > (a.arc * Math.PI) / 360) continue;
@@ -1748,7 +1812,8 @@ function meleeCheck(m: MatchState, p: SimPlayer, a: ActiveAction) {
     const key=':arena:'+mob.id;
     if (!mob.active || (a.hits===1 && a.hitIds.has(key)) || a.charge.mechanic==='chaser-bounds') continue;
     const d=dist(p.pos.x,p.pos.z,mob.x,mob.z), ang=Math.atan2(mob.x-p.pos.x,mob.z-p.pos.z);
-    if (d>a.range+mob.r || (a.arc<360 && Math.abs(wrapAngle(ang-p.face))>a.arc*Math.PI/360) ||
+    if ((basic ? !withinBasicAttackReach(p.pos, mob, a.range, mob.r) : d > a.range + mob.r) ||
+        (a.arc<360 && Math.abs(wrapAngle(ang-p.face))>a.arc*Math.PI/360) ||
         Math.abs(p.pos.y-mob.y)>1.0 || stageShotBlocked(m.stage,chest(p),{x:mob.x,y:mob.y+.8,z:mob.z})) continue;
     if (hitMatchMonster(m,p,mob,a.dmg,a.charge)) a.hitIds.add(key);
   }
@@ -2188,7 +2253,9 @@ function tryPerchReturn(m: MatchState, p: SimPlayer): boolean {
   return true;
 }
 
-function mechanicOpportunity(m: MatchState, p: SimPlayer): PlayerSnapshot['mechanicReady'] {
+function mechanicOpportunity(
+  m: MatchState, p: SimPlayer, follow: PlayerSnapshot['basicAttackFollow'],
+): PlayerSnapshot['mechanicReady'] {
   if (!p.alive || p.falling) return undefined;
   const perch = eligiblePerch(m, p);
   if (perch) {
@@ -2198,7 +2265,7 @@ function mechanicOpportunity(m: MatchState, p: SimPlayer): PlayerSnapshot['mecha
   if (p.airFollow && p.airFollow.until > m.worldTick) {
     return { id: 'air-bridge', remainingSec: (p.airFollow.until - m.worldTick) / TICK_RATE };
   }
-  const tracked = trackedOpponent(m, p);
+  const tracked = follow?.kind === 'fetch-tag' ? getPlayer(m, follow.targetId) : null;
   if (tracked && p.relayTarget) {
     return { id: 'fetch-tag', remainingSec: (p.relayTarget.until - m.worldTick) / TICK_RATE, ...tracked.pos };
   }
@@ -2559,6 +2626,7 @@ function buildSnapshot(m: MatchState, eventsStart: number): Snapshot {
     countdown: Math.max(0, COUNTDOWN - Math.floor(m.tick / TICK_RATE)),
     players: m.players.map((p) => {
       const ch = getChar(p.charId);
+      const basicAttackFollow = nextBasicAttackFollow(m, p);
       return {
         id: p.id,
         charId: p.charId,
@@ -2587,15 +2655,17 @@ function buildSnapshot(m: MatchState, eventsStart: number): Snapshot {
           hits: p.act.delivery === 'melee' ? p.act.hits : 1,
         } : undefined,
         nextCombo: p.comboWindow > 0 && p.comboIndex > 0 ? Math.min(p.comboIndex + 1, ch.combo.length) : 1,
+        basicAttackLock: visibleBasicAttackLock(m, p),
+        basicAttackFollow,
         attackCooldown: Math.max(0, p.attackReadyTick - m.worldTick) / TICK_RATE,
         attackCooldownTotal: p.attackCadenceTicks / TICK_RATE,
         skillMechanic: p.act?.charge.mechanic,
-        mechanicReady: mechanicOpportunity(m, p),
+        mechanicReady: mechanicOpportunity(m, p, basicAttackFollow),
         utilityId: p.utilityId,
         utilityCooldown: Math.max(0, p.utilityReadyTick - m.worldTick) / TICK_RATE,
         utilityCooldownTotal: getUtility(p.utilityId).cooldownSec,
         utilityReady: utilityUsable(m, p),
-        airChaseReady: p.action === 'skill3' && p.act?.phase === 'recover' && !!airChaseTarget(m, p),
+        airChaseReady: p.action === 'skill3' && p.act?.phase === 'recover' && basicAttackFollow?.kind === 'air-bridge',
         skillWaitTicks: skillWaitTicks(m,p),
         emergencySkillSlot: emergencySkillSlot(m, p),
         moveBoost: activeStatus(p.statuses, 'lightStep', m.worldTick)?.strength,

@@ -79,7 +79,7 @@ test('ordinary-skill admission keeps real cooldown, mana and finite aim as hard 
 test('a tap during actual hitstun does not counter by itself after control ends', () => {
   const m=setup({near:true});
   const p=m.players[0];
-  send(m,1,{attack:true,actionMx:-1},'q');
+  send(m,1,{s1:true,actionMx:-1},'q');
   let received;
   for(let i=0;i<15&&!received;i++) {
     const next=stepMatch(m);

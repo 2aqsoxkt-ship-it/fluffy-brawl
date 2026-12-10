@@ -102,6 +102,7 @@ export class TouchInput {
   private bufferableSkills = new Set<ActionInput>();
   private dodgeBlock: CastBlock | null = null;
   private inputLocked = false;
+  private basicTargetCue: 'none' | 'target' | 'follow' = 'none';
   private emergencySkill: SkillControlKind | undefined;
   private disarmed = false;
   private onUpgrade?: (slot: SkillUpgradeSlot) => void;
@@ -155,7 +156,7 @@ export class TouchInput {
         <button class="btn btn-s2" data-a="s2"><span class="tag"></span><span class="ico">②</span><em class="label">技能2</em><div class="cd"></div><span class="cdt"></span></button>
         <button class="btn btn-s1" data-a="s1"><span class="tag"></span><span class="ico">①</span><em class="label">技能1</em><div class="cd"></div><span class="cdt"></span></button>
         <button class="btn btn-dodge" data-a="dodge"><span class="ico">↯</span><em class="label">闪/挡</em><div class="charges"><i></i><i></i></div><div class="cd"></div><span class="cdt"></span></button>
-        <button class="btn btn-atk" data-a="attack"><span class="ico">✊</span><em class="label">普攻/蓄</em><div class="cd" aria-hidden="true"></div><span class="cdt" aria-hidden="true"></span></button>
+        <button class="btn btn-atk" data-a="attack"><span class="ico">✊</span><em class="label">普攻/蓄</em><span class="basic-target-pip" aria-hidden="true">◈</span><div class="cd" aria-hidden="true"></div><span class="cdt" aria-hidden="true"></span></button>
         <button type="button" class="btn btn-utility" data-a="utility" aria-label="闪步，战术技，快捷键 F" aria-keyshortcuts="F" aria-disabled="true"><span class="utility-hint" aria-hidden="true">F</span><span class="ico" aria-hidden="true">↗</span><em class="label">闪步</em><div class="cd" aria-hidden="true"></div><span class="cdt" aria-hidden="true"></span></button>
       </div>
       <div class="aim-line" aria-hidden="true"></div>
@@ -805,13 +806,23 @@ export class TouchInput {
     const atk = this.buttons.get('attack')!;
     const attackLeft = me.attackCooldown ?? 0;
     this.setCd('attack', attackLeft, me.attackCooldownTotal ?? 0);
-    const attackLabel = attackLeft > 0 ? '普攻冷却中，按住可准备蓄力' : '普攻，长按蓄力';
+    const attackLabel = attackLeft > 0 ? '普攻冷却中，按住可准备蓄力'
+      : '普攻，圈内自动索敌并转向；长按为蓄力重击';
     if (atk.getAttribute('aria-label') !== attackLabel) atk.setAttribute('aria-label', attackLabel);
     atk.classList.toggle('combo', me.combo > 0 && me.action === 'attack');
     atk.classList.toggle('counter-ready', counterOn);
     atk.classList.toggle('mechanic-ready', special === 'fetch-tag' || special === 'air-bridge');
     this.root.classList.toggle('dim', !me.alive);
     this.charId = me.charId;
+  }
+
+  get skillAiming() { return !!this.aim?.moved; }
+
+  setBasicTargetCue(cue: 'none' | 'target' | 'follow') {
+    if (this.basicTargetCue === cue) return;
+    this.basicTargetCue = cue;
+    const button = this.buttons.get('attack');
+    if (button) button.dataset.basicTarget = cue;
   }
 
   private syncSkillAvailability(kind: SkillControlKind, button = this.buttons?.get(kind)) {

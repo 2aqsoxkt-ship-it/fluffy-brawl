@@ -178,6 +178,7 @@ test('青岚 slide follows held retreat direction; launcher on-hit opens an actu
   }
   assert.ok(followTick > 0 && followTick < 14);
   assert.deepEqual(gainedHits.map(x => x.skill), ['girl_s3','combo1']);
+  assert.deepEqual([gainedHits[1].basic, gainedHits[1].kbx, gainedHits[1].kbz], [true,0,0]);
 });
 
 test('sprinting exhausts after about 4.5s; holding cannot stutter or restart until a release and recovery', () => {
@@ -316,7 +317,7 @@ test('grounded chips arrive after 8s, rotate after pickup, can be spent once and
   assert.deepEqual(stepMatch(fixture()).players[0].skillLevels, [1,1,1,1]);
 });
 
-test('upgrade perks change confirmed-hit follow-ups and cleanses, not damage constants', () => {
+test('upgrade perks change confirmed-hit follow-ups, mark damage, guard timing and cleanses', () => {
   function slide(level, connected) {
     const m = fixture();
     m.players[0].skillLevels[0] = level;
@@ -336,9 +337,10 @@ test('upgrade perks change confirmed-hit follow-ups and cleanses, not damage con
   run(mark, 32, pts);
   assert.equal(mark.players[1].marked?.by, 'p');
   setPlayerInput(mark, 'p', { ...makeInput(2), attack: true, actionMx: 1, actionMz: 0 });
-  run(mark, 3, pts);
+  const follow = run(mark, 3, pts).find(hit);
   assert.equal(mark.players[1].marked, null);
-  assert.ok(mark.players[1].hitstun > 8);
+  assert.equal(follow.dmg, Math.round(getChar('girl').combo[0].dmg * 1.25));
+  assert.equal(mark.players[1].hitstun, 0);
 
   const brace = fixture(); brace.players[0].skillLevels[2] = 2;
   setPlayerInput(brace, 'p', { ...makeInput(1), s3: true, actionMx: 1, actionMz: 0 });
@@ -346,6 +348,11 @@ test('upgrade perks change confirmed-hit follow-ups and cleanses, not damage con
   assert.equal(stepMatch(brace).players[0].braced, true);
   setPlayerInput(brace, 'f0', { ...makeInput(1), attack: true, actionMx: -1, actionMz: 0 });
   run(brace, 6, pts);
+  assert.equal(stepMatch(brace).players[0].braced, true, 'a basic cannot waste the brace');
+  assert.equal(brace.players[0].hitstun, 0);
+  setPlayerInput(brace, 'f0', { ...makeInput(2), s3: true, actionMx: -1, actionMz: 0 });
+  const bracedHit = run(brace, 10, pts).find(e => e.t === 'hit' && e.src === 'f0');
+  assert.ok(bracedHit, 'a genuine skill strike should consume brace');
   assert.equal(stepMatch(brace).players[0].braced, false);
   assert.equal(brace.players[0].hitstun, 0);
 

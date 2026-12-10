@@ -14,7 +14,7 @@ type Alternate = Partial<Omit<SkillDef, 'id' | 'kind' | 'icon'>> &
 const alternates: Record<CharId, readonly [Alternate, Alternate, Alternate]> = {
   duo: [
     {
-      name: '护主短撞', desc: '少蓄力、快收招，撞得较短较轻。能扛一次普通来袭，随后分次恢复；不能破防。',
+      name: '护主短撞', desc: '少蓄力、快收招，撞得较短较轻。起手时减少一次前 3 段普攻的伤害并分次回血；不能破防。',
       manaCost: 12, cd: 4.3, dmg: 10, windup: 0.09, recovery: 0.23,
       lunge: 6.4, range: 1.9, kb: 6.6, tags: ['短撞', '扛一次普攻'],
     },
@@ -77,7 +77,7 @@ const supports: Readonly<Record<CharId, { slot: SkillSlot; skill: SkillDef }>> =
   duo: { slot: 0, skill: support({
     id: 'support_relay_shield', name: '接力护阵', icon: '🛡️', manaCost: 21, cd: 8.5, windup: .09, recovery: .18,
     tags: ['自身', '护盾', '无伤害'],
-    desc: '展开 18 点自身护盾，持续 2.3 秒。只吸收直接攻击伤害；升级后，护盾完全挡住的普通轻击不会打断你。',
+    desc: '展开 18 点自身护盾，持续 2.3 秒。只吸收直接攻击伤害；升级后，完全挡住非大招技能的伤害时保住当前动作，破防和附带效果仍然生效。',
   }, 'relay-shield') },
   office: { slot: 1, skill: support({
     id: 'support_desk_cleanse', name: '清空工单', icon: '✨', manaCost: 24, cd: 12, windup: .07, recovery: .13,
