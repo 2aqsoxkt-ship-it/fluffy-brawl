@@ -62,6 +62,9 @@ export interface OfficeChair {
   tablet: THREE.Group;
   height: number;
   stowed: number;
+  rollPhase: number;
+  rollMarks: THREE.InstancedMesh;
+  firstRollMark: number;
   materials: THREE.Material[];
   geometries: THREE.BufferGeometry[];
 }
@@ -75,6 +78,30 @@ export function keepChairCastersUpright(chair: OfficeChair, body: THREE.Object3D
   }
   chair.base.quaternion.copy(body.quaternion).invert();
   chair.base.position.set(0, -body.position.y, 0).applyQuaternion(chair.base.quaternion).divide(body.scale);
+}
+
+const wheelPos = new THREE.Vector3(), wheelSize = new THREE.Vector3();
+const wheelRot = new THREE.Quaternion(), wheelMatrix = new THREE.Matrix4();
+const wheelEuler = new THREE.Euler(0, 0, 0, 'YXZ');
+const wheelYaw = Array.from({ length: 5 }, (_, i) => i * Math.PI * 2 / 5);
+
+/** Draw the visible rubber tread travel without moving the caster assembly or adding a draw call. */
+export function rollOfficeCasters(chair: OfficeChair, metres: number) {
+  if (metres <= .00001) return;
+  const h = chair.height, ring = .031 * h;
+  chair.rollPhase = (chair.rollPhase + metres / ring) % (Math.PI * 2);
+  wheelSize.set(.021 * h, .008 * h, .014 * h);
+  for (let i = 0; i < wheelYaw.length; i++) {
+    const yaw = wheelYaw[i], x = Math.sin(yaw), z = Math.cos(yaw);
+    for (let mark = 0; mark < 2; mark++) {
+      const pitch = chair.rollPhase + mark * Math.PI + i * .29;
+      const along = .229 * h + ring * Math.sin(pitch);
+      wheelPos.set(x * along + z * .021 * h, .032 * h + ring * Math.cos(pitch), z * along - x * .021 * h);
+      wheelRot.setFromEuler(wheelEuler.set(pitch, yaw, 0));
+      chair.rollMarks.setMatrixAt(chair.firstRollMark + i * 2 + mark, wheelMatrix.compose(wheelPos, wheelRot, wheelSize));
+    }
+  }
+  chair.rollMarks.instanceMatrix.needsUpdate = true;
 }
 
 /** At rest the office cat holds the slate; when fighting it tucks into the chair's side sleeve. */
@@ -116,6 +143,7 @@ export function createOfficeChair(height: number, gradientMap: THREE.Texture): O
     mesh.computeBoundingSphere();
     mesh.computeBoundingBox();
     parent.add(mesh);
+    return mesh;
   };
   const shell = 0x352a29, padding = 0x68483a, seam = 0xb49074, steel = 0x756b6b, rubber = 0x282626;
   const casterParts: ChairPart[] = [];
@@ -129,7 +157,14 @@ export function createOfficeChair(height: number, gradientMap: THREE.Texture): O
       [rubber, x * .229 - tx, .032, z * .229 - tz, .069,.032,.069, 0, a, Math.PI * .5],
       [steel, x * .232, .039, z * .232, .041,.061,.041, 0, a, Math.PI * .5]);
   }
-  make(base, box, casterParts);
+  const firstRollMark = casterParts.length;
+  for (const a of wheelYaw) {
+    const x = Math.sin(a), z = Math.cos(a);
+    for (const y of [.063, .001]) casterParts.push([0x525054, x * .229 + z * .021, y,
+      z * .229 - x * .021, .021, .008, .014, 0, a, 0]);
+  }
+  const rollMarks = make(base, box, casterParts);
+  rollMarks.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
   make(base, wheel, [[steel,0,.159,0,.081,.222,.081], [padding,0,.067,0,.116,.076,.116],
     [seam,0,.201,0,.097,.030,.097], ...casterTreads]);
   make(swivel, capsule, [
@@ -158,7 +193,8 @@ export function createOfficeChair(height: number, gradientMap: THREE.Texture): O
     [0x838279,0,-.014,.021,.051,.027,.005],
     [0x454040,-.175,.096,.021,.031,.028,.005],
   ]);
-  const chair: OfficeChair = { base, swivel, tablet, height, stowed: 0, materials: [material], geometries: [box, capsule, wheel] };
+  const chair: OfficeChair = { base, swivel, tablet, height, stowed: 0, rollPhase: 0, rollMarks, firstRollMark,
+    materials: [material], geometries: [box, capsule, wheel] };
   poseOfficeTablet(chair, false, 0);
   return chair;
 }

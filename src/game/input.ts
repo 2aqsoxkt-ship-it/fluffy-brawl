@@ -1,6 +1,8 @@
 import * as THREE from 'three';
-import type { InputFrame, PlayerSnapshot, Snapshot } from '../shared/types.js';
+import type { InputFrame, PlayerSnapshot, SkillDef, Snapshot } from '../shared/types.js';
 import { getChar } from '../shared/characters.js';
+import { getSkillTargeting, skillAftershockRadius } from '../shared/skill-mechanics.js';
+import { resolveSkillAim } from '../shared/skill-targeting.js';
 import { DEFAULT_SKILL_LOADOUT, resolveLoadout } from '../shared/loadouts.js';
 import type { SkillLoadout } from '../shared/loadouts.js';
 import type { SkillUpgradeSlot } from '../shared/upgrades.js';
@@ -26,6 +28,12 @@ const SKILL_CONTROLS = [
   { kind: 'ult', slot: 'ult', index: 3 },
 ] as const;
 type SkillControlKind = typeof SKILL_CONTROLS[number]['kind'];
+type AimMode = 'ground' | 'ranged-direction';
+interface AimGesture {
+  kind: ActionKind; id: number;
+  startX: number; startY: number; moved: boolean; cx: number; cy: number;
+  mode: AimMode; range: number; radius: number;
+}
 
 interface PendingPress {
   kind: ActionInput;
@@ -67,6 +75,8 @@ export class TouchInput {
   private aimNdc = new THREE.Vector2();
   private aimHit = new THREE.Vector3();
   private projectedAim = new THREE.Vector3();
+  private projectedGuide = new THREE.Vector3();
+  private casterPosition: THREE.Vector3 | null = null;
   guardHeld = false;
   camera: THREE.Camera | null = null;
   stage: StageDefinition = DEFAULT_STAGE;
@@ -76,6 +86,8 @@ export class TouchInput {
   private knob: HTMLDivElement;
   private pad: HTMLDivElement;
   private reticle: HTMLDivElement;
+  private aimLine: HTMLDivElement;
+  private aimLabel: HTMLSpanElement;
   private aimCancel: HTMLDivElement;
   private inputTip: HTMLDivElement;
   private tipTimer: number | null = null;
@@ -104,7 +116,7 @@ export class TouchInput {
   private dodgeDownAt = 0;
   private dodgeTimer: number | null = null;
   private dodgeDotsEl!: HTMLDivElement;
-  private aim: { kind: ActionKind; id: number; startX: number; startY: number; moved: boolean; cx: number; cy: number } | null = null;
+  private aim: AimGesture | null = null;
   private keys = new Set<string>();
   private charId: 'duo' | 'office' | 'girl' = 'girl';
   private keyHandler: (e: KeyboardEvent) => void;
@@ -145,7 +157,8 @@ export class TouchInput {
         <button class="btn btn-atk" data-a="attack"><span class="ico">✊</span><em class="label">普攻/蓄</em><div class="cd" aria-hidden="true"></div><span class="cdt" aria-hidden="true"></span></button>
         <button type="button" class="btn btn-utility" data-a="utility" aria-label="闪步，战术技，快捷键 F" aria-keyshortcuts="F" aria-disabled="true"><span class="utility-hint" aria-hidden="true">F</span><span class="ico" aria-hidden="true">↗</span><em class="label">闪步</em><div class="cd" aria-hidden="true"></div><span class="cdt" aria-hidden="true"></span></button>
       </div>
-      <div class="aim-reticle"><div class="r-ring"></div><div class="r-dot"></div></div>
+      <div class="aim-line" aria-hidden="true"></div>
+      <div class="aim-reticle" aria-hidden="true"><div class="r-ring"></div><div class="r-aftershock"></div><div class="r-dot"></div><span class="aim-mode-label"></span></div>
       <div class="aim-cancel" aria-hidden="true">拖到这里取消</div>
       <div class="control-input-tip" role="status" aria-live="polite"></div>
     `;
@@ -155,6 +168,8 @@ export class TouchInput {
     this.knob = this.root.querySelector('.stick-knob')!;
     this.pad = this.root.querySelector('.pad')!;
     this.reticle = this.root.querySelector('.aim-reticle')!;
+    this.aimLine = this.root.querySelector('.aim-line')!;
+    this.aimLabel = this.root.querySelector('.aim-mode-label')!;
     this.aimCancel = this.root.querySelector('.aim-cancel')!;
     this.inputTip = this.root.querySelector('.control-input-tip')!;
     this.dodgeDotsEl = this.root.querySelector('.btn-dodge .charges') as HTMLDivElement;
@@ -233,10 +248,12 @@ export class TouchInput {
   }
 
   setChar(charId: 'duo' | 'office' | 'girl', loadout?: SkillLoadout) {
+    const key = this.kitKey(charId, loadout);
+    if (this.skillKitKey !== key) this.cancelAim();
     this.charId = charId;
     const ch = getChar(charId);
     this.skillKit = resolveLoadout(charId, loadout);
-    this.skillKitKey = this.kitKey(charId, loadout);
+    this.skillKitKey = key;
     const slots: [ActionKind, number][] = [
       ['s1', 0],
       ['s2', 1],
@@ -248,14 +265,20 @@ export class TouchInput {
       if (!btn || !s) continue;
       btn.querySelector('.ico')!.textContent = s.icon;
       btn.querySelector('.label')!.textContent = s.name.slice(0, 6);
+      const target = getSkillTargeting(s.id);
+      btn.dataset.targetMode = target.mode;
+      btn.title = target.controls;
       const tag = btn.querySelector('.tag') as HTMLElement | null;
       if (tag) {
-        tag.textContent = s.tags[0] || '';
+        tag.textContent = s.aim ? (target.mode === 'ranged-direction' ? '拖动定向' : '拖动选点') : s.tags[0] || '';
         tag.classList.toggle('breaker', !!s.breaker);
       }
     }
     const ultBtn = this.buttons.get('ult')!;
     ultBtn.querySelector('.label')!.textContent = '大招';
+    const ultTarget = getSkillTargeting(this.skillKit.ult.id);
+    ultBtn.dataset.targetMode = ultTarget.mode;
+    ultBtn.title = ultTarget.controls;
     ultBtn.style.setProperty('--c', ch.color2);
     const swap = this.buttons.get('swap')!;
     swap.classList.toggle('hidden', charId !== 'duo');
@@ -387,12 +410,19 @@ export class TouchInput {
     this.stick.classList.toggle('dash', this.dash);
   }
 
+  private aimableSkill(kind: ActionKind): SkillDef | undefined {
+    if (kind !== 's1' && kind !== 's2' && kind !== 's3') return undefined;
+    const kit = this.skillKit ?? resolveLoadout(this.charId);
+    const skill = kit.skills[kind === 's1' ? 0 : kind === 's2' ? 1 : 2];
+    return skill.aim && !this.skillBlocks.has(kind) ? skill : undefined;
+  }
+
   private bindButton(el: HTMLButtonElement, kind: ActionKind) {
-    const aimable = kind === 's1' || kind === 's2' || kind === 's3';
     el.addEventListener('pointerdown', (e) => {
       if (e.button !== 0 || !this.enabled) return;
       this.syncViewport();
-      if (this.activePointers.has(kind) || (aimable && this.aim)) return;
+      const aimingSkill = this.aimableSkill(kind);
+      if (this.activePointers.has(kind) || (aimingSkill && this.aim)) return;
       if (!this.canPress(kind, true)) {
         this.showBlocked(kind);
         return;
@@ -422,8 +452,17 @@ export class TouchInput {
             el.classList.add('guarding');
           }
         }, GUARD_HOLD_MS);
-      } else if (aimable) {
-        this.aim = { kind, id: e.pointerId, startX: e.clientX, startY: e.clientY, moved: false, cx: e.clientX, cy: e.clientY };
+      } else if (aimingSkill) {
+        const mode = getSkillTargeting(aimingSkill.id).mode === 'ranged-direction' ? 'ranged-direction' : 'ground';
+        this.reticle.dataset.aimMode = mode;
+        const aftershock = skillAftershockRadius(aimingSkill.mechanic, aimingSkill.radius);
+        this.reticle.classList.toggle('aim-aftershock', aftershock !== undefined);
+        if (aftershock !== undefined) this.reticle.style.setProperty('--aftershock-scale', String(aftershock / aimingSkill.radius));
+        this.aimLabel.textContent = mode === 'ranged-direction' ? '投掷方向' : aftershock ? '落点 · 二次脉冲' : '落点';
+        this.aim = {
+          kind, id: e.pointerId, startX: e.clientX, startY: e.clientY, moved: false,
+          cx: e.clientX, cy: e.clientY, mode, range: aimingSkill.range, radius: aimingSkill.radius,
+        };
       } else {
         this.fire(kind);
       }
@@ -508,12 +547,17 @@ export class TouchInput {
 
   private clearAimVisuals() {
     this.aim = null;
-    this.reticle.classList.remove('show');
+    this.hideAimPreview();
     this.aimCancel?.classList.remove('show', 'active');
     this.cancelAimRect = null;
   }
 
-  private trackAim(aim: NonNullable<TouchInput['aim']>, e: PointerEvent) {
+  private hideAimPreview() {
+    this.reticle.classList.remove('show');
+    this.aimLine.classList.remove('show');
+  }
+
+  private trackAim(aim: AimGesture, e: PointerEvent) {
     if (!aim.moved && Math.hypot(e.clientX - aim.startX, e.clientY - aim.startY) >= AIM_DRAG_PX) {
       aim.moved = true;
       this.aimCancel.classList.add('show');
@@ -525,15 +569,20 @@ export class TouchInput {
 
   private cancelAimRect: DOMRect | null = null;
 
-  private overCancel(aim: NonNullable<TouchInput['aim']>) {
+  private overCancel(aim: AimGesture) {
     const rect = this.cancelAimRect ??= this.aimCancel.getBoundingClientRect();
     return aim.cx >= rect.left && aim.cx <= rect.right && aim.cy >= rect.top && aim.cy <= rect.bottom;
   }
 
-  private aimPoint(aim: NonNullable<TouchInput['aim']>, pt = this.toAppPoint(aim.cx, aim.cy)) {
+  private aimPoint(aim: AimGesture, pt = this.toAppPoint(aim.cx, aim.cy)) {
     if (this.overCancel(aim)) return null;
     if (pt.x < 0 || pt.y < 0 || pt.x > pt.w || pt.y > pt.h) return null;
-    return this.screenToGround(pt.x, pt.y, pt.w, pt.h, this.aimHit);
+    const raw = this.screenToGround(pt.x, pt.y, pt.w, pt.h, this.aimHit);
+    const origin = this.casterPosition;
+    if (!raw || !origin) return null;
+    const { x, z } = resolveSkillAim(this.stage, origin, aim.range, raw);
+    if (aim.mode === 'ranged-direction' && Math.hypot(x - origin.x, z - origin.z) < .15) return null;
+    return this.aimHit.set(x, groundHeight(this.stage, x, z) + .06, z);
   }
 
   get hasPendingPress() { return this.pending.length > 0; }
@@ -544,12 +593,33 @@ export class TouchInput {
     if (!this.camera || !aim?.moved) return;
     const pt = this.toAppPoint(aim.cx, aim.cy);
     const p = this.aimPoint(aim, pt);
-    if (!p) { this.reticle.classList.remove('show'); return; }
-    const v = this.projectedAim.copy(p).project(this.camera);
-    const x = ((v.x * .5 + .5) * pt.w).toFixed(1);
-    const y = ((.5 - v.y * .5) * pt.h).toFixed(1);
-    const transform = `translate3d(${x}px, ${y}px, 0) translate(-50%, -50%)`;
+    if (!p) { this.hideAimPreview(); return; }
+    const camera = this.camera;
+    const v = this.projectedAim.copy(p).project(camera);
+    const x = (v.x * .5 + .5) * pt.w;
+    const y = (.5 - v.y * .5) * pt.h;
+    const transform = 'translate3d(' + x.toFixed(1) + 'px, ' + y.toFixed(1) + 'px, 0) translate(-50%, -50%)';
     if (this.reticle.style.transform !== transform) this.reticle.style.transform = transform;
+    const guide = this.projectedGuide;
+    if (aim.mode === 'ranged-direction' && this.casterPosition) {
+      guide.copy(this.casterPosition).project(camera);
+      const ox = (guide.x * .5 + .5) * pt.w, oy = (.5 - guide.y * .5) * pt.h;
+      const dx = x - ox, dy = y - oy;
+      const lineTransform = 'translate3d(' + ox.toFixed(1) + 'px, ' + oy.toFixed(1) + 'px, 0) rotate(' +
+        Math.atan2(dy, dx).toFixed(4) + 'rad) scaleX(' + Math.max(0, Math.hypot(dx, dy) - 9).toFixed(1) + ')';
+      if (this.aimLine.style.transform !== lineTransform) this.aimLine.style.transform = lineTransform;
+      this.aimLine.classList.add('show');
+    } else {
+      this.aimLine.classList.remove('show');
+      guide.copy(p); guide.x += aim.radius; guide.project(camera);
+      const wx = (guide.x - v.x) * pt.w * .5, wy = (guide.y - v.y) * pt.h * .5;
+      guide.copy(p); guide.z += aim.radius; guide.project(camera);
+      const zx = (guide.x - v.x) * pt.w * .5, zy = (guide.y - v.y) * pt.h * .5;
+      const w = Math.max(24, Math.min(230, 2 * Math.hypot(wx, zx))).toFixed(1) + 'px';
+      const h = Math.max(16, Math.min(135, 2 * Math.hypot(wy, zy))).toFixed(1) + 'px';
+      if (this.reticle.style.getPropertyValue('--aim-w') !== w) this.reticle.style.setProperty('--aim-w', w);
+      if (this.reticle.style.getPropertyValue('--aim-h') !== h) this.reticle.style.setProperty('--aim-h', h);
+    }
     this.reticle.classList.add('show');
   }
 
@@ -575,6 +645,12 @@ export class TouchInput {
   private onKey(e: KeyboardEvent, down: boolean) {
     if (!this.enabled) return;
     const k = e.key.toLowerCase();
+    if (down && k === 'escape' && this.aim) {
+      this.cancelAim();
+      this.showTip('已取消');
+      e.preventDefault();
+      return;
+    }
     if (k === ' ' && e.target === this.buttons?.get('utility') && e.target != null) return;
     if (k === 'f') {
       if (e.ctrlKey || e.metaKey || e.altKey || e.isComposing || e.defaultPrevented
@@ -645,6 +721,9 @@ export class TouchInput {
   update(snap: Snapshot, localId: string) {
     const me: PlayerSnapshot | undefined = snap.players.find((p) => p.id === localId);
     if (!me) return;
+    if (Number.isFinite(me.x) && Number.isFinite(me.y) && Number.isFinite(me.z)) {
+      (this.casterPosition ??= new THREE.Vector3()).set(me.x, me.y + .06, me.z);
+    }
     if (!this.skillKit || this.skillKitKey !== this.kitKey(me.charId, me.loadout)) this.setChar(me.charId, me.loadout);
     const kit = this.skillKit!;
     this.setCd('s1', me.cd1, kit.skills[0].cd);
@@ -695,9 +774,11 @@ export class TouchInput {
         : '体 ' + cost + (level === 2 ? ' · Lv2' : '');
       if (meta.textContent !== text) meta.textContent = text;
       const button = this.buttons.get(kind)!;
+      const targeting = getSkillTargeting(definition.id);
       button.classList.toggle('mechanic-ready', actionReady && !block);
       const label = actionReady && !block ? '再按技能三返回起点' :
-        definition.name + '，体力 ' + cost + (level === 2 ? '，已强化' : '') +
+        definition.name + '，' + targeting.label + ('aim' in definition && definition.aim ? '，可拖动瞄准' : '') +
+        '，体力 ' + cost + (level === 2 ? '，已强化' : '') +
         (this.bufferableSkills.has(kind) ? '，可预输入' : block ? '，' + CAST_BLOCK_TEXT[block] : '');
       if (button.getAttribute('aria-label') !== label) button.setAttribute('aria-label', label);
       this.syncSkillAvailability(kind, button);
@@ -710,7 +791,7 @@ export class TouchInput {
       const title = '强化' + definition.name;
       if (upgrade.getAttribute('aria-label') !== title) upgrade.setAttribute('aria-label', title);
     }
-    if (this.aim && !this.canPress(this.aim.kind)) this.cancelAim();
+    if (this.aim && (!this.canPress(this.aim.kind) || this.skillBlocks.has(this.aim.kind))) this.cancelAim();
     for (let i = this.pending.length - 1; i >= 0; i -= 1) {
       if (!this.canPress(this.pending[i].kind)) this.pending.splice(i, 1);
     }

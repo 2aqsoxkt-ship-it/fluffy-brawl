@@ -31,6 +31,10 @@ async function loadTs(file, globals = {}, modules = {}) {
 const castReadiness = await loadTs('../src/game/cast-readiness.ts', {}, {
   '../shared/constants.js': { ULT_COST: 100 },
 });
+const skillTargetImports = {
+  '../shared/skill-mechanics.js': await loadTs('../src/shared/skill-mechanics.ts'),
+  '../shared/skill-targeting.js': await loadTs('../src/shared/skill-targeting.ts', {}, { './stages.js': stages }),
+};
 
 async function mockAssets() {
   const attempts = [];
@@ -99,6 +103,7 @@ test('overdrag remains saturated and short button presses retain their own direc
   const { TouchInput, stickVector } = await loadTs('../src/game/input.ts', {}, {
     three: THREE,
     './cast-readiness.js': castReadiness,
+    ...skillTargetImports,
     '../shared/utility.js': { getUtility },
     '../shared/characters.js': { getChar: () => null },
     '../shared/loadouts.js': { DEFAULT_SKILL_LOADOUT: ['base', 'base', 'base'], resolveLoadout: () => null },
@@ -778,6 +783,7 @@ test('drag aiming hits the actual crest and valley even outside the old height b
   const { TouchInput } = await loadTs('../src/game/input.ts', {}, {
     three: THREE,
     './cast-readiness.js': castReadiness,
+    ...skillTargetImports,
     '../shared/utility.js': { getUtility },
     '../shared/characters.js': { getChar: () => null },
     '../shared/loadouts.js': { DEFAULT_SKILL_LOADOUT: ['base', 'base', 'base'], resolveLoadout: () => null },
@@ -826,6 +832,7 @@ test('releasing held controls drops queued skills, cancels hold timers and frees
   const { TouchInput } = await loadTs('../src/game/input.ts', { clearTimeout: id => cancelled.push(id) }, {
     three: THREE,
     './cast-readiness.js': castReadiness,
+    ...skillTargetImports,
     '../shared/utility.js': { getUtility },
     '../shared/characters.js': { getChar: () => null },
     '../shared/loadouts.js': { DEFAULT_SKILL_LOADOUT: ['base', 'base', 'base'], resolveLoadout: () => null },
@@ -842,7 +849,7 @@ test('releasing held controls drops queued skills, cancels hold timers and frees
   });
   const input = Object.assign(Object.create(TouchInput.prototype), {
     enabled: true, pending: [{ kind: 's1' }], keys: new Set(['w', 'h']),
-    stick: { classList: cls() }, knob: { style: {} }, reticle: { classList: cls() },
+    stick: { classList: cls() }, knob: { style: {} }, reticle: { classList: cls() }, aimLine: { classList: cls() },
     dirX: 1, dirZ: 0, mag: 1, dash: true, guardHeld: true, atkCharged: true,
     holdAttack: 31, dodgeTimer: 32, dodgeGuardActive: true, aim: { kind: 's1', id: 6 },
     stickId: 4, stickZone: captor(4), activePointers: new Map([['attack', 5], ['s1', 6]]),

@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import type { LimbAnimInput } from './rig.js';
 import { combatBiped, combatQuad, sampleCombatMotion, sampleMotionLayers } from './choreography.js';
-import { travelStride } from './motion.js';
+import { groundStep, travelStride } from './motion.js';
 import type { MotionLayer } from './choreography.js';
 
 export interface TripoBipedBones {
@@ -35,6 +35,8 @@ interface FootSupport {
   points: THREE.Vector3[];
   chain?: readonly THREE.Object3D[];
   calfIndex?: number;
+  anchor: THREE.Vector3;
+  planted: boolean;
 }
 
 export interface TripoQuadBones {
@@ -67,6 +69,7 @@ const ramp = (a: number, b: number, x: number) => {
   const t = clamp01((x - a) / (b - a));
   return t * t * (3 - 2 * t);
 };
+const bootStep = (phase: number, offset = 0) => groundStep(phase, offset - .25);
 const LEFT_CALF = 'tripoRearLeftCalf';
 const LEFT_THIGH = 'tripoRearLeftThigh';
 const RIGHT_THIGH = 'tripoRearRightThigh';
@@ -267,7 +270,8 @@ function collectFootSupport(
   path.reverse();
   const calfIndex = path.indexOf(calf);
   const chain = path[0] === thigh && calfIndex > 0 && calfIndex < path.length - 1 ? path : undefined;
-  return { thigh, calf, foot, points, chain, calfIndex: chain ? calfIndex : undefined };
+  return { thigh, calf, foot, points, chain, calfIndex: chain ? calfIndex : undefined,
+    anchor: new THREE.Vector3(), planted: false };
 }
 
 const solveHip = new THREE.Vector3(), solveKnee = new THREE.Vector3(), solveAnkle = new THREE.Vector3();
@@ -275,7 +279,6 @@ const solveTarget = new THREE.Vector3(), reach = new THREE.Vector3(), pole = new
 const wantedKnee = new THREE.Vector3(), axisA = new THREE.Vector3(), axisB = new THREE.Vector3();
 const savedFoot = new THREE.Quaternion(), worldAim = new THREE.Quaternion(), parentQ = new THREE.Quaternion();
 const parentInv = new THREE.Quaternion();
-const groundUp = new THREE.Vector3(0, 1, 0);
 const scratchPosition = new THREE.Vector3(), scratchScale = new THREE.Vector3();
 
 function footHeight(foot: FootSupport) {
@@ -307,7 +310,7 @@ function aimBone(bone: THREE.Object3D, current: THREE.Vector3, target: THREE.Vec
   return true;
 }
 
-function raiseBoot(leg: FootSupport, delta: number) {
+function aimBoot(leg: FootSupport, delta: number, dx = 0, dz = 0, preserveBend = false) {
   const usingChain = !!leg.chain;
   solveHip.setFromMatrixPosition(leg.thigh.matrixWorld);
   solveKnee.setFromMatrixPosition(leg.calf.matrixWorld);
@@ -316,12 +319,18 @@ function raiseBoot(leg: FootSupport, delta: number) {
   if (upper < .005 || lower < .005) return;
   if (usingChain) knownWorldRotation(leg.foot, savedFoot);
   else leg.foot.getWorldQuaternion(savedFoot);
-  solveTarget.copy(solveAnkle).addScaledVector(groundUp, delta);
+  solveTarget.set(solveAnkle.x + dx, solveAnkle.y + delta, solveAnkle.z + dz);
   reach.subVectors(solveTarget, solveHip);
   const dist = Math.max(Math.abs(upper - lower) + .0001, Math.min(upper + lower - .0001, reach.length()));
   reach.normalize();
   solveTarget.copy(solveHip).addScaledVector(reach, dist);
-  pole.subVectors(solveKnee, solveHip).addScaledVector(reach, -pole.dot(reach));
+  pole.subVectors(solveKnee, solveHip);
+  if (preserveBend) {
+    // Keep the authored bend side when the planted target crosses below a close-to-straight knee.
+    axisB.subVectors(solveAnkle, solveHip).normalize();
+    pole.addScaledVector(axisB, -pole.dot(axisB));
+  }
+  pole.addScaledVector(reach, -pole.dot(reach));
   if (pole.lengthSq() < .000001) {
     // At full extension the bend plane is numerically undefined; use the
     // authored boot's forward direction instead of snapping across the body.
@@ -342,19 +351,45 @@ function raiseBoot(leg: FootSupport, delta: number) {
   leg.foot.updateWorldMatrix(false, !usingChain);
 }
 
-/** Returns any residual visual lift after solving the two individual legs. No simulation state changes. */
-export function plantTripoFeet(rig: TripoRig, floorY: number) {
+export function clearTripoFooting(rig: TripoRig) {
+  if (rig.kind === 'biped' && rig.support) for (const shoe of rig.support) shoe.planted = false;
+}
+
+/** Returns residual visual lift. For a ground gait keep the supporting boot near its contact point. */
+export function plantTripoFeet(rig: TripoRig, floorY: number, phase?: number, weight = 0) {
   if (rig.kind !== 'biped' || !rig.support) return 0;
   // Only the ancestry of an ankle is read by the current solve. Three will
   // normally update the rest of the rig, including the toes, before rendering.
   // Retain the full-tree path for unfamiliar asset hierarchies.
   if (!rig.support[0].chain || !rig.support[1].chain) rig.root.updateWorldMatrix(true, true);
   let remainder = 0;
-  for (const shoe of rig.support) {
+  for (let i = 0; i < rig.support.length; i++) {
+    const shoe = rig.support[i];
     if (shoe.chain) shoe.foot.updateWorldMatrix(true, false);
+    const step = phase === undefined || weight <= 0 ? undefined : bootStep(phase, i * .5);
+    const clearance = step ? (.15 * step.lift + .105 * Math.sqrt(step.lift)) * weight : 0;
     const delta = floorY + .004 - footHeight(shoe);
-    if (delta < .0005) continue;
-    raiseBoot(shoe, Math.min(delta, .38));
+    let dx = 0, dz = 0, reach = Math.max(0, delta + clearance);
+    const contact = (step?.plant ?? 0) * weight;
+    if (contact < .06) shoe.planted = false;
+    else {
+      const { elements: m } = shoe.foot.matrixWorld;
+      dx = shoe.anchor.x - m[12]; dz = shoe.anchor.z - m[14];
+      // When turning sharply or changing life, do not pull the toe toward a distant old footprint.
+      if (!shoe.planted || dx * dx + dz * dz > .34 * .34) {
+        shoe.anchor.set(m[12], floorY, m[14]);
+        shoe.planted = true;
+        dx = dz = 0;
+      }
+      const cap = .23;
+      const limit = Math.min(1, cap / Math.max(cap, Math.hypot(dx, dz)));
+      dx *= contact * limit; dz *= contact * limit;
+    }
+    // A touchdown should settle vertically before the firm part of a stance.
+    // Do not carry the waist downward just because the other boot is swinging.
+    if (delta < 0 && step && step.lift === 0) reach = Math.max(-.15, delta) * Math.min(1, .74 * weight + contact);
+    if (Math.abs(reach) < .0005 && dx * dx + dz * dz < .000001) continue;
+    aimBoot(shoe, Math.min(reach, .38), dx, dz, !!step);
     remainder = Math.max(remainder, floorY + .004 - footHeight(shoe));
   }
   return Math.max(0, Math.min(.10, remainder));
@@ -579,10 +614,17 @@ export function poseTripoRig(rig: TripoRig, a: LimbAnimInput) {
   }
 
   if (rig.kind === 'quad') {
-    const tailSpeed = a.action === 'run' || a.action === 'dash' ? 16 : 7.5;
-    applyModelRot(rig.spine0, 0.08, Math.sin(t * tailSpeed) * 0.32, 0);
-    applyModelRot(rig.spine1, 0.14, Math.sin(t * tailSpeed + 0.6) * 0.55, 0);
-    applyModelRot(rig.tail, .12, Math.sin(t * tailSpeed + .33) * .33, 0);
+    const running = a.action === 'run' || a.action === 'dash';
+    const tailSpeed = running ? 12 : 6;
+    const rhythm = Math.sin(a.stridePhase ?? t * tailSpeed);
+    if (rig.tail) {
+      // 白团的胸骨是前腿祖先。摆尾只用尾骨，胸口跟脚步小幅转动。
+      applyModelRot(rig.spine0, .025, rhythm * (running ? .055 : .025), 0);
+      applyModelRot(rig.tail, .10, Math.sin(t * tailSpeed + .33) * .31, 0);
+    } else {
+      applyModelRot(rig.spine0, .045, Math.sin(t * tailSpeed) * .20, 0);
+      applyModelRot(rig.spine1, .095, Math.sin(t * tailSpeed + .6) * .37, 0);
+    }
 
     if (!a.alive) {
       applyModelRot(rig.head0, 0.35, 0, 0.2);
@@ -601,20 +643,21 @@ export function poseTripoRig(rig: TripoRig, a: LimbAnimInput) {
       case 'dash': {
         const freq = a.action === 'dash' ? 16 : 12;
         const grip = a.strideSpeed === undefined ? 1 : clamp01(a.strideSpeed / 5.2);
-        const amp = (a.action === 'dash' ? .78 : .56) * grip;
+        const amp = (a.action === 'dash' ? .76 : .60) * grip;
         const ph = (a.stridePhase ?? t * freq) + (a.isSub ? 1.08 : 0);
-        const fL = Math.sin(ph);
-        const fR = Math.sin(ph + Math.PI);
-        const bL = Math.sin(ph + Math.PI - .22);
-        const bR = Math.sin(ph - .22);
-        applyModelRot(rig.fl0, fL * amp, 0, 0);
-        applyModelRot(rig.fl1, Math.max(0, -fL) * 0.55 * grip, 0, 0);
-        applyModelRot(rig.fr0, fR * amp, 0, 0);
-        applyModelRot(rig.fr1, Math.max(0, -fR) * 0.55 * grip, 0, 0);
-        applyModelRot(rig.bl0, bL * amp, 0, 0);
-        applyModelRot(rig.bl1, Math.max(0, bL) * 0.5 * grip, 0, 0);
-        applyModelRot(rig.br0, bR * amp, 0, 0);
-        applyModelRot(rig.br1, Math.max(0, bR) * 0.5 * grip, 0, 0);
+        const fL = groundStep(ph), fR = groundStep(ph, .5);
+        const bL = groundStep(ph, .46), bR = groundStep(ph, -.04);
+        // 原 GLB 前脚掌在肘轴前、后脚掌在膝轴后。按相反方向折叠，
+        // 送步时前脚上抬而不是往地里拧，后脚在支撑段保持伸展。
+        const frontTuck = rig.tail ? .48 : .78;
+        applyModelRot(rig.fl0, -fL.forward * amp - fL.lift * .10 * grip, 0, 0);
+        applyModelRot(rig.fl1, -fL.lift * frontTuck * grip, 0, 0);
+        applyModelRot(rig.fr0, -fR.forward * amp - fR.lift * .10 * grip, 0, 0);
+        applyModelRot(rig.fr1, -fR.lift * frontTuck * grip, 0, 0);
+        applyModelRot(rig.bl0, -bL.forward * amp * .87 - bL.lift * .12 * grip, 0, 0);
+        applyModelRot(rig.bl1, (bL.lift * .38 - bL.plant * .19) * grip, 0, 0);
+        applyModelRot(rig.br0, -bR.forward * amp * .87 - bR.lift * .12 * grip, 0, 0);
+        applyModelRot(rig.br1, (bR.lift * .38 - bR.plant * .19) * grip, 0, 0);
         applyModelRot(rig.head0, (-0.1 + Math.sin(ph) * 0.12) * grip, 0, 0);
         break;
       }
@@ -691,8 +734,9 @@ export function poseTripoRig(rig: TripoRig, a: LimbAnimInput) {
     case 'dash': {
       const freq = a.action === 'dash' ? 15 : 11.5;
       const traction = a.strideSpeed === undefined ? 1 : clamp01(a.strideSpeed / (a.action === 'dash' ? 8.5 : 6.2));
-      const amp = (a.action === 'dash' ? 0.78 : 0.58) * traction;
-      const s = Math.sin(a.stridePhase ?? t * freq);
+      const amp = (a.action === 'dash' ? .83 : .68) * traction;
+      const phase = a.stridePhase ?? t * freq;
+      const s = Math.sin(phase);
       if (a.charId === 'office') {
         applyModelRot(rig.spine1, .085 * traction, .06 * s * traction, -.03 * s * traction);
         applyModelRot(rig.head, -.075 * traction, -.09 * s * traction, 0);
@@ -702,17 +746,22 @@ export function poseTripoRig(rig: TripoRig, a: LimbAnimInput) {
         applyModelRot(rig.foreArmR, -.43, 0, 0);
         break;
       }
-      applyModelRot(rig.hip, .05 * traction, s * .12 * traction, .04 * s * traction);
+      const left = bootStep(phase), right = bootStep(phase, .5);
+      const thighL = -left.forward * amp, thighR = -right.forward * amp;
+      const kneeL = (.10 + .94 * left.lift) * traction, kneeR = (.10 + .94 * right.lift) * traction;
+      applyModelRot(rig.hip, .03 * traction, s * .09 * traction, .035 * s * traction);
       applyModelRot(rig.spine1, (a.action === 'dash' ? 0.22 : 0.12) * traction, -s * 0.14 * traction, 0);
       applyModelRot(rig.spine2, .065 * traction, -s * .105 * traction, -.028 * s * traction);
       applyModelRot(rig.head, -0.12, 0, 0);
-      applyModelRot(rig.thighL, s * amp, 0, 0);
-      applyModelRot(rig.calfL, Math.max(0, -s) * 0.68 * traction, 0, 0);
-      applyModelRot(rig.thighR, -s * amp, 0, 0);
-      applyModelRot(rig.calfR, Math.max(0, s) * 0.68 * traction, 0, 0);
-      applyModelRot(rig.armL, -s * amp * 0.85, 0, -0.28);
+      applyModelRot(rig.thighL, thighL, 0, .022);
+      applyModelRot(rig.calfL, kneeL, 0, 0);
+      applyModelRot(rig.thighR, thighR, 0, -.022);
+      applyModelRot(rig.calfR, kneeR, 0, 0);
+      applyModelRot(rig.footL, -.64 * thighL - .58 * kneeL, 0, 0);
+      applyModelRot(rig.footR, -.64 * thighR - .58 * kneeR, 0, 0);
+      applyModelRot(rig.armL, -thighL * .87, 0, -.24);
       applyModelRot(rig.foreArmL, -.57 + .23 * s * traction, .056 * s * traction, 0);
-      applyModelRot(rig.armR, s * amp * 0.85, 0, 0.28);
+      applyModelRot(rig.armR, -thighR * .87, 0, .24);
       applyModelRot(rig.foreArmR, -.57 - .23 * s * traction, .056 * s * traction, 0);
       break;
     }

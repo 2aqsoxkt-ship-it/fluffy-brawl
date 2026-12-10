@@ -1,5 +1,5 @@
 import type { CharacterDef, SkillDef, CharId, CounterVariant } from './types.js';
-import { getSkillMechanic } from './skill-mechanics.js';
+import { canDragSkill, getSkillMechanic } from './skill-mechanics.js';
 
 /** 接近中的反击：每种方式只作用于一次确认命中。 */
 export const COUNTER_REPLIES = {
@@ -25,7 +25,6 @@ const skill = (s: Partial<SkillDef> & Pick<SkillDef, 'id' | 'name' | 'icon' | 'c
   hitstun: 0.25,
   launch: 0,
   lunge: 0,
-  aim: false,
   hits: 1,
   interval: 0,
   projSpeed: 18,
@@ -34,6 +33,7 @@ const skill = (s: Partial<SkillDef> & Pick<SkillDef, 'id' | 'name' | 'icon' | 'c
   staminaCost: 18,
   tags: [],
   ...s,
+  aim: canDragSkill(s.id),
   mechanic: getSkillMechanic(s.id)?.id,
   desc: getSkillMechanic(s.id)?.description ?? s.desc ?? '',
 });
@@ -98,7 +98,6 @@ export const CHARS: CharacterDef[] = [
         windup: 0.16,
         active: 0.1,
         recovery: 0.28,
-        aim: true,
         projSpeed: 24,
         fxKind: 'cat',
         tags: ['直线', '单目标'],
@@ -204,11 +203,10 @@ export const CHARS: CharacterDef[] = [
         windup: 0.18,
         active: 0.12,
         recovery: 0.28,
-        aim: true,
         slow: 0.42,
         slowDur: 2.95,
         tags: ['减速', '区域'],
-        desc: '在指定落点留下一滩咖啡，踏入减速 45%；趁敌人没离开，用大风车破防',
+        desc: '在指定落点留下一滩咖啡，踏入减速 42%；趁敌人没离开，用大风车破防',
       }),
       skill({
         id: 'office_s3',
@@ -225,7 +223,6 @@ export const CHARS: CharacterDef[] = [
         windup: 0.14,
         active: 0.1,
         recovery: 0.26,
-        aim: true,
         projSpeed: 11,
         fxKind: 'coffee',
         tags: ['预警', '范围重击'],

@@ -10,6 +10,12 @@ const source = stripTypeScriptTypes(readFileSync(new URL('../src/game/input.ts',
 const readinessSource = stripTypeScriptTypes(readFileSync(new URL('../src/game/cast-readiness.ts', import.meta.url), 'utf8'), { mode: 'transform' })
   .replace(/^import .*$/gm, '').replace(/^export /gm, '');
 const readiness = new vm.Script(readinessSource + '\n;({castBlock,CAST_BLOCK_TEXT,hasActiveStatus});').runInNewContext({ ULT_COST: 100 });
+const targetingSource = stripTypeScriptTypes(readFileSync(new URL('../src/shared/skill-mechanics.ts', import.meta.url), 'utf8'), { mode: 'transform' })
+  .replace(/^export /gm, '');
+const targeting = new vm.Script(targetingSource + '\n;({getSkillTargeting,canDragSkill,skillAftershockRadius});').runInNewContext({});
+const targetGeometrySource = stripTypeScriptTypes(readFileSync(new URL('../src/shared/skill-targeting.ts', import.meta.url), 'utf8'), { mode: 'transform' })
+  .replace(/^import .*$/gm, '').replace(/^export /gm, '');
+const geometry = new vm.Script(targetGeometrySource + '\n;({resolveSkillAim});').runInNewContext({stageEdgeContact: () => null});
 
 class EventTarget {
   listeners = new Map();
@@ -56,23 +62,27 @@ class Elem extends EventTarget {
   hasPointerCapture(id) { return this.captured.has(id); }
   releasePointerCapture(id) { this.captured.delete(id); }
 }
-function fixture() {
+function fixture({range=40, charId='office', stamina=100} = {}) {
   const window = Object.assign(new EventTarget(), { innerWidth: 844, innerHeight: 390, visualViewport: new EventTarget() });
   const timers = new Map(); let nextTimer = 0, now = 0;
   window.setTimeout = f => { timers.set(++nextTimer, f); return nextTimer; };
   const document = Object.assign(new EventTarget(), { body: new Elem(), createElement: () => new Elem() });
-  const skill = { name: '技能', icon: '✦', tags: [], cd: 4, staminaCost: 20 };
+  const skill = id => ({ id, name: '技能', icon: '✦', tags: [], cd: 4, staminaCost: 20,
+    aim: targeting.canDragSkill(id), range, radius: 1.8 });
   const ctx = { window, document, HTMLElement: Elem, performance: {now: () => now}, clearTimeout: id => timers.delete(id),
     THREE, DEFAULT_STAGE: {}, DODGE_RECHARGE_SEC: 2, ACTION_BUFFER_TICKS: 8, TICK_RATE: 30,
     DEFAULT_SKILL_LOADOUT: ['base','base','base'],
-    resolveLoadout: () => ({ skills: [skill,skill,skill], ult: skill }), getChar: () => ({ color2:'#fff' }),
-    ...readiness,
+    resolveLoadout: id => ({ skills: [1,2,3].map(i=>skill(id+'_s'+i)), ult: skill(id+'_ult') }), getChar: () => ({ color2:'#fff' }),
+    groundHeight: () => 0,
+    ...readiness, ...targeting, ...geometry,
     getUtility: () => ({ id: 'blink', name: '闪步', cooldownSec: 20 }),
   };
   const { TouchInput } = new vm.Script(source + '\n;({TouchInput});').runInNewContext(ctx);
   const input = new TouchInput(new Elem(), () => {});
   input.camera = new THREE.PerspectiveCamera();
   input.screenToGround = (x,y) => y >= 100 ? new THREE.Vector3(x/20, 0, y/20) : null;
+  input.update({phase:'fight',players:[{id:'self',charId,x:0,y:0,z:0,alive:true,action:'idle',
+    energy:100,stamina,dodgeCharges:2,cd1:0,cd2:0,cd3:0}]},'self');
   const user = (el, kind, e = {}) => {
     const record = { timeStamp: now, ...e };
     // Bubble to the shared owner after element-level listeners.
@@ -83,26 +93,41 @@ function fixture() {
   return { input, window, document, btn, user, timers, at: time => now = time };
 }
 
+test('橘总自旋边走边点按，不能出现远程标记或发送落点', () => {
+  const { input, user, btn, window } = fixture();
+  input.setChar('office');
+  user(input.stickZone,'pointerdown',{pointerId:11,clientX:110,clientY:270});
+  user(window,'pointermove',{pointerId:11,clientX:135,clientY:270});
+  user(btn('s1'),'pointerdown',{pointerId:12,clientX:750,clientY:270});
+  user(window,'pointermove',{pointerId:12,clientX:460,clientY:210});
+  input.refreshAim();
+  assert.equal(input.reticle.classList.contains('show'), false);
+  user(window,'pointerup',{pointerId:12,clientX:460,clientY:210});
+  const command=input.buildFrame(1);
+  assert.deepEqual([command.s1,command.aimX,command.aimZ],[true,null,null]);
+  assert.ok(input.moveVector().x>0.9, 'left thumb still moves');
+});
+
 test('final flick coordinates determine manual aim even without an intermediate pointermove', () => {
   const { input, user, btn } = fixture();
-  user(btn('s1'), 'pointerdown', {clientX: 750, clientY: 270});
-  user(btn('s1'), 'pointerup', {clientX: 460, clientY: 210});
+  user(btn('s3'), 'pointerdown', {clientX: 750, clientY: 270});
+  user(btn('s3'), 'pointerup', {clientX: 460, clientY: 210});
   const manual = input.buildFrame(1);
-  assert.deepEqual([manual.s1, manual.aimX, manual.aimZ], [true, 23, 10.5]);
+  assert.deepEqual([manual.s3, manual.aimX, manual.aimZ], [true, 23, 10.5]);
 });
 
 test('dragging into invalid ground or the explicit cancel target queues no cast, never stale auto-aim', () => {
   const { input, user, btn } = fixture();
-  user(btn('s1'), 'pointerdown', {clientX: 750, clientY: 270});
-  user(btn('s1'), 'pointermove', {clientX: 450, clientY: 210});
+  user(btn('s3'), 'pointerdown', {clientX: 750, clientY: 270});
+  user(btn('s3'), 'pointermove', {clientX: 450, clientY: 210});
   input.refreshAim();
-  user(btn('s1'), 'pointerup', {clientX: 480, clientY: 20});
-  assert.equal(input.buildFrame(1).s1, false);
+  user(btn('s3'), 'pointerup', {clientX: 480, clientY: 20});
+  assert.equal(input.buildFrame(1).s3, false);
   input.screenToGround = () => new THREE.Vector3(1,0,1);
-  user(btn('s1'), 'pointerdown', {clientX: 750, clientY: 270});
-  user(btn('s1'), 'pointermove', {clientX: 735, clientY: 40});
-  user(btn('s1'), 'pointerup', {clientX: 735, clientY: 40});
-  assert.equal(input.buildFrame(2).s1, false);
+  user(btn('s3'), 'pointerdown', {clientX: 750, clientY: 270});
+  user(btn('s3'), 'pointermove', {clientX: 735, clientY: 40});
+  user(btn('s3'), 'pointerup', {clientX: 735, clientY: 40});
+  assert.equal(input.buildFrame(2).s3, false);
 });
 
 test('two thumbs remain independent when one leaves its element; axis flip drops both and sends neutral once', () => {
@@ -246,4 +271,66 @@ test('busy tail can send one buffered press while real cooldown remains blocked 
   user(btn('ult'), 'pointerdown');
   user(btn('ult'), 'pointerup');
   assert.equal(sent.length,1,'the ultimate must not buffer during busy recovery');
+});
+
+
+test('仅远程直线或真实地面目标可以拖动，其他槽位松手不补发坐标', () => {
+  const range=7;
+  for (const [charId, expected] of [['duo',[false,true,false]],['office',[false,true,true]],['girl',[false,false,false]]]) {
+    for (let slot=1;slot<=3;slot++) {
+      const {input,user,window,btn}=fixture({range,charId});
+      const key='s'+slot;
+      user(btn(key),'pointerdown',{pointerId:12,clientX:750,clientY:270});
+      user(window,'pointermove',{pointerId:12,clientX:460,clientY:210});
+      input.refreshAim();
+      assert.equal(input.reticle.classList.contains('show'),expected[slot-1],charId+key);
+      assert.equal(input.aimLine.classList.contains('show'),charId==='duo'&&slot===2);
+      user(window,'pointerup',{pointerId:12,clientX:460,clientY:210});
+      const frame=input.buildFrame(1);
+      assert.equal(frame[key],true);
+      if (expected[slot-1]) assert.ok(Math.abs(Math.hypot(frame.aimX,frame.aimZ)-range)<1e-9);
+      else assert.deepEqual([frame.aimX,frame.aimZ],[null,null]);
+      assert.equal(input.buildFrame(2)[key], false);
+    }
+  }
+});
+
+test('触屏点按远程仍自动选点，桌面快捷键同样不伪造落点', () => {
+  const {input,user,window,btn}=fixture({charId:'office'});
+  user(btn('s3'),'pointerdown',{pointerId:12,clientX:740,clientY:270});
+  user(window,'pointerup',{pointerId:12,clientX:740,clientY:270});
+  const tap=input.buildFrame(1);
+  assert.deepEqual([tap.s3,tap.aimX,tap.aimZ],[true,null,null]);
+  user(window,'keydown',{key:'l'});
+  const bp=input.buildFrame(2);
+  assert.deepEqual([bp.s2,bp.aimX,bp.aimZ],[true,null,null]);
+});
+
+test('真远程的拖动被体力、冷却、控制和换招阻断，旧触点不得回弹出招', () => {
+  for (const stats of [{stamina:10},{cd3:.6},{hitstun:.8},{statuses:[{id:'silenced',remainingSec:.9}]}]) {
+    const {input,user,window,btn}=fixture();
+    user(btn('s3'),'pointerdown',{pointerId:12,clientX:740,clientY:270});
+    user(window,'pointermove',{pointerId:12,clientX:460,clientY:220});
+    input.refreshAim();
+    assert.equal(input.reticle.classList.contains('show'),true);
+    input.update({phase:'fight',players:[{id:'self',charId:'office',alive:true,action:'idle',energy:100,
+      stamina:100,dodgeCharges:2,cd1:0,cd2:0,cd3:0,...stats}]},'self');
+    assert.equal(input.reticle.classList.contains('show'),false);
+    user(window,'pointerup',{pointerId:12,clientX:460,clientY:220});
+    assert.equal(input.buildFrame(1).s3,false);
+  }
+  const {input,user,window,btn}=fixture();
+  user(btn('s3'),'pointerdown',{pointerId:12,clientX:740,clientY:270});
+  user(window,'pointermove',{pointerId:12,clientX:460,clientY:220});
+  input.refreshAim();
+  input.setChar('office',['base','base','alt']);
+  assert.equal(input.reticle.classList.contains('show'),false);
+  user(window,'pointerup',{pointerId:12,clientX:460,clientY:220});
+  assert.equal(input.buildFrame(1).s3,false);
+  user(btn('s3'),'pointerdown',{pointerId:12,clientX:740,clientY:270});
+  user(window,'pointermove',{pointerId:12,clientX:460,clientY:220});
+  user(window,'keydown',{key:'Escape'});
+  assert.equal(input.reticle.classList.contains('show'),false);
+  user(window,'pointerup',{pointerId:12,clientX:460,clientY:220});
+  assert.equal(input.buildFrame(2).s3,false);
 });

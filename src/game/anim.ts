@@ -85,13 +85,13 @@ function travelPose(a: AnimInput, p: Pose) {
     p.z = -Math.abs(Math.cos(ph)) * .013 * grip;
   } else if (girl) {
     // 青岚：大幅前倾疾跑 + 明显踏步摆动
-    const ph = a.stridePhase ?? t * (a.dashing ? 16 : 12);
+    const ph = (a.stridePhase ?? t * (a.dashing ? 16 : 12)) - Math.PI / 2;
     const motion = a.strideSpeed === undefined ? 1 : clamp01(a.strideSpeed / (a.dashing ? 8.5 : 6.2));
     const transfer = Math.sin(ph);
     // The chest lags the support foot; the body settles at contact rather than clipping a bounce cusp.
     const push = transfer * transfer;
     p.x = transfer * .034 * motion;
-    p.y = push * .027 * motion;
+    p.y = (.032 * push - .045) * motion;
     p.z = (push - .5) * .037 * motion;
     p.rotX = ((a.dashing ? .23 : .14) + (.5 - push) * .082) * motion;
     p.rotZ = Math.sin(ph - .22) * .087 * motion;
@@ -101,7 +101,7 @@ function travelPose(a: AnimInput, p: Pose) {
     const ph = a.stridePhase ?? t * 11.5;
     const grip = a.strideSpeed === undefined ? 1 : clamp01(a.strideSpeed / 5.2);
     const hop = Math.sin(ph) ** 2;
-    p.y = hop * (a.dashing ? 0.063 : 0.035) * grip;
+    p.y = (0.023 + hop * (a.dashing ? .032 : .021)) * grip;
     p.x = Math.sin(ph) * .018 * grip;
     p.z = Math.cos(ph * 2) * .022 * grip;
     p.rotX = (Math.sin(ph) * .10 + (a.dashing ? .12 : .055)) * grip;
@@ -109,7 +109,7 @@ function travelPose(a: AnimInput, p: Pose) {
     p.rotY = -.087 * Math.sin(ph) * grip;
     p.subX = -.61 - Math.sin(ph) * 0.035 * grip;
     p.subZ = -.16 + Math.cos(ph) * 0.05 * grip;
-    p.subY = Math.sin(ph + 1.1) ** 2 * (a.dashing ? .078 : .048) * grip;
+    p.subY = (0.018 + Math.sin(ph + 1.1) ** 2 * (a.dashing ? .038 : .027)) * grip;
     p.subRotY = .10 + Math.sin(ph) * .062 * grip;
   }
 }

@@ -31,6 +31,7 @@ import type { ActionTime } from './motion.js';
 import { enteredNewLife } from './life-boundary.js';
 import { hasActiveStatus } from './cast-readiness.js';
 import { REMOTE_RESERVE_SEC, RemotePlaybackClock, remotePoseCut, remoteSnapshotSpan } from './remote-playback.js';
+import { predictLocalFloor } from '../net/local-move-prediction.js';
 
 type BattlePose = ViewSnap & Pick<PlayerSnapshot, 'actionTiming' | 'actionCastId' | 'braced'>;
 
@@ -937,13 +938,30 @@ export class Battle {
     const moving = vec.mag > 0.06;
     const dash = vec.dash && (me.stamina ?? 100) > .75 && !me.sprintLocked;
 
-    if (factor > 0 && moving) {
-      let sp = ch.speed * speedMul * factor;
-      if (isFree && dash) sp *= dashSpeedMultiplier(me.charId);
-      this.pred.x += vec.x * sp * dt;
-      this.pred.z += vec.z * sp * dt;
-      if (isFree) this.pred.face = Math.atan2(vec.x, vec.z);
+    let speed = factor > 0 && moving ? ch.speed * speedMul * factor : 0;
+    if (speed && isFree && dash) speed *= dashSpeedMultiplier(me.charId);
+    if (speed && isFree) this.pred.face = Math.atan2(vec.x, vec.z);
+
+    // A local sample carries the precise fixed-tick time, not a receive time.
+    // Centre on half a fixed tick: neither extrapolate a whole tick ahead
+    // nor pull towards a stepwise old position each display callback.
+    // Authored displacement, launches and hard control keep their old path.
+    const ordinaryFloor = this.cb.advanceSession && this.input.enabled && factor > 0
+      && !me.falling && !hasActiveStatus(me, 'frozen')
+      && me.y - groundHeight(this.stage, me.x, me.z) <= .035
+      && Math.hypot(me.x - this.pred.x, me.z - this.pred.z) < .25
+      && (me.action === 'idle' || me.action === 'run' || me.action === 'dash' || me.action === 'attack');
+    if (ordinaryFloor) {
+      const age = Math.max(0, Math.min(TICK, now - (this.buffer.at(-1)?.recv ?? now)));
+      const pose = predictLocalFloor(this.pred, me, { x: vec.x * speed, z: vec.z * speed }, dt, age - TICK / 2);
+      const legal = clampStageMove(this.stage, pose.x, pose.z, ch.radius);
+      this.pred.x = legal.x;
+      this.pred.z = legal.z;
+      if (!isFree) this.pred.face = this.override?.face ?? me.face;
+      return;
     }
+    this.pred.x += vec.x * speed * dt;
+    this.pred.z += vec.z * speed * dt;
     const dx = me.x - this.pred.x;
     const dz = me.z - this.pred.z;
     const err = Math.hypot(dx, dz);

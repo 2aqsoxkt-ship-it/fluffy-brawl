@@ -66,6 +66,29 @@ export function travelStride(phase: number | undefined, speed: number | undefine
   return { step: Math.sin(cycle) * strength, lift: Math.cos(cycle) * strength };
 }
 
+export interface GroundStep {
+  forward: number;
+  lift: number;
+  plant: number;
+}
+
+/** One planted sweep followed by one return. Opposite feet use a half-cycle offset. */
+export function groundStep(phase: number, offset = 0, duty = .55): GroundStep {
+  const cycle = phase / TAU + offset;
+  const u = cycle - Math.floor(cycle);
+  if (u < duty) {
+    const s = u / duty;
+    return { forward: 1 - 2 * s, lift: 0,
+      plant: transitionWeight(s, .15) * transitionWeight(1 - s, .20) };
+  }
+  const s = (u - duty) / (1 - duty);
+  return { forward: -Math.cos(Math.PI * s), lift: Math.sin(Math.PI * s) ** 2, plant: 0 };
+}
+
+export function visualStrideScale(charId: 'duo' | 'office' | 'girl', dash: boolean) {
+  return charId === 'duo' ? (dash ? .64 : .61) : charId === 'girl' ? .73 : 1;
+}
+
 export function transitionWeight(elapsed: number, duration: number) {
   const t = clamp(elapsed / duration, 0, 1);
   return t * t * (3 - 2 * t);

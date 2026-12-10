@@ -1,0 +1,12 @@
+# Local movement position and stop
+
+Local practice and challenge already use immediate direction, velocity and stop at the 30 Hz authoritative tick. Presentation previously integrated fresh input but continuously corrected towards the last discrete position, even on browser callbacks with no new simulation tick. On release that offset could continue settling long after the authority had stopped.
+
+Ordinary on-floor input now uses the phase of the exact local tick timestamp. The reference is centred on half a tick, so it does not overrun the actual stop with a full-tick lead. Direction remains responsive because the frame's correction cannot outweigh new input. After release, a short ease converges to the true stopped position. The server simulation, movement tuning, online prediction and timed attack inputs do not change. Frozen/paused, staggered, dodging, airborne and major repositioning keep the existing presentation route.
+
+## Verification
+
+- `node --test scripts/local-move-prediction.test.mjs`: same authority positions over five display rates and seven input/tick phases; both directions start immediately, reverse immediately, the local stop converges below 8 mm in at most about 100 ms, and the worst extra slide falls. Uses a deterministic old render-path fixture alongside the candidate.
+- Windows Chromium RTX, ordinary lobby → 单机练习, Harbor, Duo, stationary Office bot. Repeated actual touches; align to the browser's pointer-up event. For 11 walk-only releases per bundle, with the authoritative position fixed after the first displayed post-release frame, maximum remaining presentation movement dropped from 13.69 to 5.10 cm. The worst residual at 100 ms was 7.9 cm before and zero after; latest candidate convergence was 72 ms to 8 mm. Draw interval p95 was 18.7 ms in each build (no FPS claim). Command phase varies naturally between browser runs, so the deterministic comparison is the tighter phase control.
+- A rejected full-tick look-ahead could lead the true authority and pull back by up to 10.8 cm in a release. The retained half-tick reference passed the release and direction checks without that tradeoff.
+- `scripts/verify-remote-playback.cjs <isolated-dist>`: two Chromium contexts take the normal friend-room route; delayed/dropped packets, instant blink and same-round reconnect retain the existing online behavior. This does not measure improvement on a real network or phone.

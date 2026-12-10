@@ -1,5 +1,5 @@
 import { getChar } from '../shared/characters.js';
-import { getSkillMechanic } from '../shared/skill-mechanics.js';
+import { getSkillMechanic, getSkillTargeting } from '../shared/skill-mechanics.js';
 import {
   DEFAULT_SKILL_LOADOUT, normalizeSkillLoadout, resolveLoadout, SKILL_SLOTS, skillOptions,
   sparingSkillLoadout,
@@ -173,9 +173,11 @@ function optionCard(skill: SkillDef, variant: SkillVariant, checked: boolean): H
   version.textContent = variant === 'base' ? '原版' : '变招';
   const title = document.createElement('strong');
   title.textContent = `${skill.icon} ${skill.name}`;
+  const target = getSkillTargeting(skill.id);
   const metrics = document.createElement('div');
   metrics.className = 'loadout-metrics';
   for (const stat of [
+    target.label,
     `体力 ${skill.staminaCost}`,
     `基础伤害 ${skill.dmg}${skill.hits > 1 ? '×' + skill.hits : ''}`,
     `冷却 ${round(skill.cd)} 秒`,
@@ -189,7 +191,9 @@ function optionCard(skill: SkillDef, variant: SkillVariant, checked: boolean): H
   const desc = document.createElement('p');
   const mechanic = getSkillMechanic(skill.id, variant);
   desc.textContent = mechanic ? mechanic.label + '：' + mechanic.description : skill.desc;
-  copy.append(version, title, metrics, desc);
+  const control = document.createElement('p');
+  control.textContent = '操作：' + target.controls;
+  copy.append(version, title, metrics, desc, control);
   if (mechanic) {
     const counter = document.createElement('p');
     counter.className = 'skill-counter-copy';

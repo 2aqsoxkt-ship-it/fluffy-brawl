@@ -389,8 +389,8 @@
   position: absolute;
   left: 0;
   top: 0;
-  width: 74px;
-  height: 74px;
+  width: var(--aim-w, 74px);
+  height: var(--aim-h, 44px);
   transform: translate(-50%, -50%);
   pointer-events: none;
   opacity: 0;
@@ -399,6 +399,50 @@
 
 .aim-reticle.show {
   opacity: 1;
+}
+
+.aim-line {
+  position: absolute;
+  inset: 0 auto auto 0;
+  width: 1px;
+  height: 2px;
+  pointer-events: none;
+  opacity: 0;
+  transform-origin: left center;
+  background: var(--accent);
+}
+.aim-line.show { opacity: .86; }
+.aim-reticle[data-aim-mode="ranged-direction"] { width: 16px; height: 16px; }
+.aim-reticle[data-aim-mode="ranged-direction"] .r-ring {
+  border-radius: 4px;
+  transform: rotate(45deg);
+  animation: none;
+}
+.aim-reticle[data-aim-mode="ranged-direction"] .r-ring::before,
+.aim-reticle[data-aim-mode="ranged-direction"] .r-ring::after { display: none; }
+
+.r-aftershock { display: none; }
+.aim-reticle.aim-aftershock .r-aftershock {
+  display: block;
+  position: absolute;
+  inset: 0;
+  border: 1px dashed #ffd8a0;
+  border-radius: 50%;
+  transform: scale(var(--aftershock-scale, 1));
+}
+.aim-reticle.aim-aftershock .aim-mode-label { top: calc(100% + 9px); }
+
+.aim-mode-label {
+  position: absolute;
+  top: calc(100% + 5px);
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 2px 5px;
+  color: #eaf8ff;
+  background: #101c31e8;
+  border-radius: 4px;
+  white-space: nowrap;
+  font: 700 10px/1.2 var(--font);
 }
 
 .r-ring {

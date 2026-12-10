@@ -14,7 +14,7 @@ type Alternate = Partial<Omit<SkillDef, 'id' | 'kind' | 'icon'>> &
 const alternates: Record<CharId, readonly [Alternate, Alternate, Alternate]> = {
   duo: [
     {
-      name: '护主短撞', desc: '少蓄力、快收招，适合贴近时省体力反击。撞得较短、较轻；阿黄领队仍可破防。',
+      name: '护主短撞', desc: '少蓄力、快收招，撞得较短较轻。能扛一次普通来袭，随后分次恢复；不能破防。',
       staminaCost: 12, cd: 4.3, dmg: 10, windup: 0.09, recovery: 0.23,
       lunge: 6.4, range: 1.9, kb: 6.6, tags: ['短撞', '扛一次普攻'],
     },
@@ -31,12 +31,12 @@ const alternates: Record<CharId, readonly [Alternate, Alternate, Alternate]> = {
   ],
   office: [
     {
-      name: '快转清场', desc: '少打一段、转完更快，适合小范围抢先出招；没有霸体，仍能在自己的咖啡池里破防。',
+      name: '快转清场', desc: '少打一段、转完更快。首次命中把人拉近并短暂缴械；没有霸体，也不能破防。',
       staminaCost: 15, cd: 5, dmg: 7, range: 2.26, radius: 2.26,
       windup: 0.08, active: 0.49, recovery: 0.17, hits: 2, armor: false, tags: ['快收招', '聚拢'],
     },
     {
-      name: '浓缩聚拢圈', desc: '落点更小、维持更短，但池内减速更强。适合预判对方走位后用转椅追打。',
+      name: '浓缩聚拢圈', desc: '落点更小，预警后只爆发一次并拉向中心，不留下持续减速。',
       staminaCost: 21, cd: 8.4, dmg: 11, range: 6.6, radius: 1.37,
       windup: 0.22, recovery: 0.35, slow: 0.62, slowDur: 2.55, tags: ['延时警示', '单次拉拽'],
     },
@@ -58,7 +58,7 @@ const alternates: Record<CharId, readonly [Alternate, Alternate, Alternate]> = {
       windup: 0.12, recovery: 0.23, lunge: 3.3, kb: 7.3, breaker: false, tags: ['快出手', '截停冲刺'],
     },
     {
-      name: '重升龙旋风踢', desc: '蓄力后踢得更高、伤害更重；冲刺距离短、空招收得慢。命中仍可接一次空中普攻。',
+      name: '重升龙旋风踢', desc: '蓄力后踢得更高，自己也会腾空。命中后能消耗一次闪避快速落地，空招没有急落。',
       staminaCost: 26, cd: 6.4, dmg: 17, range: 1.96, radius: 1.56,
       windup: 0.17, recovery: 0.35, lunge: 4.2, launch: 10.9, tags: ['腾空', '闪避急落'],
     },

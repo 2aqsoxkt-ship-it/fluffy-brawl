@@ -31,6 +31,8 @@ import { COUNTER_REPLIES, counterReplyFor, getChar } from './characters.js';
 import { DEFAULT_MATCH_RULES, normalizeMatchRules } from './rules.js';
 import type { MatchRules } from './rules.js';
 import { normalizeSkillLoadout, resolveLoadout } from './loadouts.js';
+import { resolveSkillAim } from './skill-targeting.js';
+import { skillAftershockRadius } from './skill-mechanics.js';
 import type { SkillLoadout } from './loadouts.js';
 import { BLINK_RANGE, CLEANSE_CONTROL_IMMUNITY_SEC, CLEANSE_SLOW_IMMUNITY_SEC, getUtility, normalizeUtilityId, UTILITY_HEAL_FRACTION } from './utility.js';
 import { activeStatus, applyStatusEffect, cleanseStatusEffects, createStatusState, removeStatusEffect, statusSnapshots, tickStatusEffects } from './status-effects.js';
@@ -1431,32 +1433,17 @@ function tryStartSkill(m: MatchState, p: SimPlayer, which: 0 | 1 | 2, press: Act
   }
 
   if (s.aim) {
-    if (press.aimX !== null && press.aimZ !== null) {
-      const dx = press.aimX - p.pos.x;
-      const dz = press.aimZ - p.pos.z;
-      const d = Math.hypot(dx, dz) || 1;
-      const dirX = dx / d;
-      const dirZ = dz / d;
-      const dd = Math.min(d, s.range);
-      data.aim = { x: p.pos.x + dirX * dd, z: p.pos.z + dirZ * dd };
-      p.face = Math.atan2(dirX, dirZ);
-    } else if (target) {
-      p.face = Math.atan2(target.pos.x - p.pos.x, target.pos.z - p.pos.z);
-      data.aim = { x: target.pos.x, z: target.pos.z };
-    } else {
-      data.aim = { x: p.pos.x + Math.sin(p.face) * 5, z: p.pos.z + Math.cos(p.face) * 5 };
-    }
+    const manual = press.aimX !== null && press.aimZ !== null
+      && Number.isFinite(press.aimX) && Number.isFinite(press.aimZ);
+    const desired = manual ? { x: press.aimX!, z: press.aimZ! } : target
+      ? target.pos : { x: p.pos.x + Math.sin(p.face) * 5, z: p.pos.z + Math.cos(p.face) * 5 };
+    data.aim = resolveSkillAim(m.stage, p.pos, s.range, desired);
+    const dx = data.aim.x - p.pos.x, dz = data.aim.z - p.pos.z;
+    if (Math.hypot(dx, dz) > .01) p.face = Math.atan2(dx, dz);
   } else if (s.id === 'girl_s1' && Math.hypot(press.mx, press.mz) > 0.15) {
     p.face = Math.atan2(press.mx, press.mz);
   } else if (target) {
     p.face = Math.atan2(target.pos.x - p.pos.x, target.pos.z - p.pos.z);
-  }
-  if (data.aim) {
-    const dx = data.aim.x - p.pos.x, dz = data.aim.z - p.pos.z;
-    const scale = Math.min(1, s.range / (Math.hypot(dx, dz) || 1));
-    data.aim = { x: p.pos.x + dx * scale, z: p.pos.z + dz * scale };
-    const edge = stageEdgeContact(m.stage, data.aim.x, data.aim.z, 0.04);
-    if (edge) data.aim = { x: edge.x, z: edge.z };
   }
 
   const kind: ActionKind = which === 0 ? 'skill1' : which === 1 ? 'skill2' : 'skill3';
@@ -1837,8 +1824,9 @@ function stepProjectiles(m: MatchState) {
       }
       pr.done = true;
       pr.charge.cast.lastPoint = { x: pr.x, y: pr.y, z: pr.z };
-      if (owner && pr.lob && !blocked && pr.charge.mechanic === 'lob-aftershock') {
-        const y = groundHeight(m.stage, pr.x, pr.z), r = pr.radius + .22;
+      const aftershockRadius = pr.lob && !blocked ? skillAftershockRadius(pr.charge.mechanic, pr.radius) : undefined;
+      if (owner && aftershockRadius !== undefined) {
+        const y = groundHeight(m.stage, pr.x, pr.z), r = aftershockRadius;
         m.zones.push({ id: m.nextId++, kind: 'coffee', owner: owner.id, x: pr.x, y, z: pr.z, r,
           t: 0, dur: sec(.83), pulseAt: sec(.60), mechanic: 'lob-aftershock', dmg: Math.max(2, Math.round(pr.dmg * .43)),
           kb: 4, hitstun: sec(.22), skillId: pr.skillId, charge: pr.charge, slow: 0, hitIds: new Set() });

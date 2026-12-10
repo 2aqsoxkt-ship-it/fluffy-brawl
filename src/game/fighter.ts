@@ -9,13 +9,13 @@ import type { ActionKind, CharId } from '../shared/types.js';
 import { getChar } from '../shared/characters.js';
 import type { EventAccentId } from './utility-moves.js';
 import type { SkillLoadout } from '../shared/loadouts.js';
-import { advanceStride, sameAction, firstWindupBlendTime, transitionWeight, turnStep, visualCastLead, roleSwitchArc } from './motion.js';
+import { advanceStride, sameAction, firstWindupBlendTime, transitionWeight, turnStep, visualCastLead, roleSwitchArc, visualStrideScale } from './motion.js';
 import { moveSpeedFactor } from '../shared/sim.js';
 import { sampleCombatMotion, sampleMotionLayers } from './choreography.js';
 import type { CombatMotionInput, UtilityMotion } from './choreography.js';
 import type { OfficeChair } from './model-standby.js';
-import { keepChairCastersUpright, poseOfficeTablet } from './model-standby.js';
-import { plantTripoFeet } from './tripoRig.js';
+import { keepChairCastersUpright, poseOfficeTablet, rollOfficeCasters } from './model-standby.js';
+import { clearTripoFooting, plantTripoFeet } from './tripoRig.js';
 
 export interface ViewSnap {
   x: number;
@@ -272,7 +272,7 @@ export class FighterView {
     this.motionAction = act;
     const distance = initialized ? Math.hypot(snap.x - this.root.position.x, snap.z - this.root.position.z) : 0;
     this.stride = advanceStride(this.stride, distance, dt, (locomotion || travelAttack) && snap.y - ground < .10, act.action === 'dash',
-      this.charId === 'duo' ? .7 : 1);
+      visualStrideScale(this.charId, act.action === 'dash'));
     const anim: AnimInput = {
       action: act.action,
       actT: act.actT,
@@ -354,6 +354,9 @@ export class FighterView {
       if (chair) {
         keepChairCastersUpright(chair, this.body, snap.alive);
         poseOfficeTablet(chair, act.action !== 'idle' && act.action !== 'respawn' && !locomotion, dt);
+        if ((locomotion || travelAttack) && snap.y - ground < .10 && distance < dt * 13 + .30) {
+          rollOfficeCasters(chair, distance / this.root.scale.x);
+        }
       }
     }
 
@@ -382,10 +385,14 @@ export class FighterView {
 
     this.root.position.set(snap.x, snap.y, snap.z);
     this.root.rotation.y = initialized && snap.alive && dt > 0
-      ? turnStep(this.root.rotation.y, snap.face, dt, locomotion || act.action === 'idle' ? 24 : 36) : snap.face;
-    if (this.charId === 'girl' && snap.alive && snap.y - ground < .38) {
+      ? turnStep(this.root.rotation.y, snap.face, dt, locomotion ? 37 : act.action === 'idle' ? 28 : 36) : snap.face;
+    if (this.charId === 'girl') {
       const rig = this.models[0]?.rigs[0]?.tripo;
-      if (rig) this.body.position.y += plantTripoFeet(rig, ground) / this.root.scale.y;
+      if (rig && snap.alive && snap.y - ground < .38) {
+        const grip = snap.y - ground < .10 ? Math.min(1, this.stride.speed / 1.2) : 0;
+        const support = grip * (locomotion ? 1 : (anim.travelAttack ? (anim.motion?.gaitCarry ?? 0) * .65 : 0));
+        this.body.position.y += plantTripoFeet(rig, ground, this.stride.phase, support) / this.root.scale.y;
+      } else if (rig) clearTripoFooting(rig);
     }
     const groundOffset = (snap.groundY ?? 0) - snap.y;
     this.ring.position.y = groundOffset + 0.04;
