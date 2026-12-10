@@ -1,7 +1,7 @@
 {
   "name": "fluffy-brawl",
   "private": true,
-  "version": "1.9.0",
+  "version": "1.9.1",
   "type": "module",
   "description": "毛茸茸乱斗 Fluffy Brawl Mobile - 横屏 3D 联机动作格斗手游",
   "scripts": {
