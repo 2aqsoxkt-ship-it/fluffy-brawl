@@ -5,6 +5,7 @@ import { BOT_NAMES, MAX_PLAYERS } from '../src/shared/constants.js';
 import { BotBrain } from '../src/shared/bot.js';
 import type { CharId, InputFrame, MatchStartMsg, PlayerBrief, PlayerSnapshot, RoomModelPreparation, RoomPhase, RoomStateMsg, Snapshot } from '../src/shared/types.js';
 import { createMatch, getPlayer, setPlayerInput, stepMatch, snapshotForArenaViewer, upgradePlayerSkill } from '../src/shared/sim.js';
+import { gzipSnapshot, hasSnapshotGzip } from './snapshot-codec.js';
 import type { MatchState } from '../src/shared/sim.js';
 import type { ClientMsg, PlayerResult, ServerMsg } from '../src/shared/protocol.js';
 import { DEFAULT_STAGE } from '../src/shared/stages.js';
@@ -399,7 +400,16 @@ export class RoomManager {
 }
 
 export function send(ws: WebSocket, msg: ServerMsg) {
-  if (ws.readyState === 1) ws.send(JSON.stringify(msg), { compress: msg.t === 'snap' });
+  if (ws.readyState !== 1) return;
+  const json = JSON.stringify(msg);
+  if (msg.t === 'snap' && hasSnapshotGzip(ws)) {
+    const binary = gzipSnapshot(json);
+    if (binary) {
+      ws.send(binary, { binary: true, compress: false });
+      return;
+    }
+  }
+  ws.send(json, { compress: msg.t === 'snap' });
 }
 
 export const manager = new RoomManager();

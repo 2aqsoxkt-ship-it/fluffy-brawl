@@ -675,6 +675,8 @@ async function mockLocalPractice(step = () => ({ phase: 'fight' })) {
     requestAnimationFrame: (frame) => { queued = frame; return 1; },
     cancelAnimationFrame: () => { queued = undefined; },
   }, {
+    '../shared/protocol.js': { SNAPSHOT_GZIP_V1: 'gzip-v1' },
+    './snapshot-codec.js': { decodeSnapshot: () => assert.fail('local play does not receive a socket frame') },
     '../shared/bot.js': { BotBrain },
     '../shared/characters.js': { getChar: (name) => ({ name }) },
     '../shared/sim.js': {

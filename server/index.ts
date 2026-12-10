@@ -9,6 +9,7 @@ import { promisify } from 'node:util';
 import { WebSocketServer } from 'ws';
 import type { WebSocket } from 'ws';
 import { Room, manager, send } from './rooms.js';
+import { selectSnapshotCodec } from './snapshot-codec.js';
 import type { Member } from './rooms.js';
 import type { ClientMsg } from '../src/shared/protocol.js';
 import type { CharId } from '../src/shared/types.js';
@@ -254,6 +255,7 @@ wss.on('connection', (ws: WebSocket, req) => {
     switch (msg.t) {
       case 'hello': {
         if (member) return;
+        const snapshotCodec = selectSnapshotCodec(ws, msg.snapshotCodec);
         ctx.name = typeof msg.name === 'string' ? msg.name.trim().slice(0, 12) || '玩家' : '玩家';
         let token = typeof msg.token === 'string' && manager.tokens.has(msg.token) ? msg.token : null;
         let restored: Member | null = null;
@@ -298,7 +300,7 @@ wss.on('connection', (ws: WebSocket, req) => {
           restored.connected = true;
           bind(restored, ws);
           manager.sockets.set(ws, restored);
-          send(ws, { t: 'welcome', id: restored.id, token, name: restored.name });
+          send(ws, { t: 'welcome', id: restored.id, token, name: restored.name, snapshotCodec });
           restoredRoom.invalidateModelPreparation();
           restoredRoom.sendState();
           promptRoomRefresh(restoredRoom, restored);
@@ -309,7 +311,7 @@ wss.on('connection', (ws: WebSocket, req) => {
             if (snap) send(ws, { t:'snap',snap,serverTime:Date.now() });
           }
         } else {
-          send(ws, { t: 'welcome', id: restored.id, token, name: restored.name });
+          send(ws, { t: 'welcome', id: restored.id, token, name: restored.name, snapshotCodec });
         }
         break;
       }

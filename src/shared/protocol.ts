@@ -12,8 +12,13 @@ import type { SkillLoadout } from './loadouts.js';
 import type { SkillUpgradeSlot } from './upgrades.js';
 import type { UtilityId } from './utility.js';
 
+export const SNAPSHOT_GZIP_V1 = 'gzip-v1' as const;
+export type SnapshotWireCodec = typeof SNAPSHOT_GZIP_V1;
+export const MAX_SNAPSHOT_GZIP_BYTES = 16 * 1024;
+export const MAX_SNAPSHOT_JSON_BYTES = 64 * 1024;
+
 export type ClientMsg =
-  | { t: 'hello'; token: string | null; name: string; prepareOriginalModels?: true }
+  | { t: 'hello'; token: string | null; name: string; prepareOriginalModels?: true; snapshotCodec?: SnapshotWireCodec }
   | { t: 'quick'; maxPlayers: 2 | 3; charId: CharId; stageId?: StageId; loadout?: SkillLoadout; utilityId?: UtilityId }
   | { t: 'create'; maxPlayers: 2 | 3; charId: CharId; stageId?: StageId; rules?: MatchRules; loadout?: SkillLoadout; utilityId?: UtilityId }
   | { t: 'join'; code: string; charId: CharId; loadout?: SkillLoadout; utilityId?: UtilityId }
@@ -44,7 +49,7 @@ export interface PlayerResult {
 }
 
 export type ServerMsg =
-  | { t: 'welcome'; id: string; token: string; name: string }
+  | { t: 'welcome'; id: string; token: string; name: string; snapshotCodec?: SnapshotWireCodec }
   | { t: 'room'; room: RoomStateMsg }
   | { t: 'left' }
   | { t: 'matchStart'; start: MatchStartMsg }

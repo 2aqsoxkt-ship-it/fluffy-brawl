@@ -1,5 +1,7 @@
 import type { CharId, InputFrame, MatchStartMsg, PlayerBrief, RoomStateMsg, Snapshot } from '../shared/types.js';
 import type { NetEvents, ServerMsg, SessionLike } from '../shared/protocol.js';
+import { SNAPSHOT_GZIP_V1 } from '../shared/protocol.js';
+import { decodeSnapshot } from './snapshot-codec.js';
 import { BotBrain } from '../shared/bot.js';
 import { createMatch, setPlayerInput, stepMatch, snapshotForArenaViewer, upgradePlayerSkill } from '../shared/sim.js';
 import type { MatchState } from '../shared/sim.js';
@@ -55,6 +57,7 @@ export class NetSession extends Emitter implements SessionLike {
   private pingTimer: number | null = null;
   private reconnectTimer: number | null = null;
   private queue: InputFrame | null = null;
+  private forcePlainSnapshots = false;
 
   constructor(private url: string) {
     super();
@@ -66,23 +69,50 @@ export class NetSession extends Emitter implements SessionLike {
     this.setStatus('connecting');
     const ws = new WebSocket(this.url);
     this.ws = ws;
+    let offeredGzip = false;
+    let acceptedGzip = false;
+    if (!this.forcePlainSnapshots) {
+      try {
+        ws.binaryType = 'arraybuffer';
+        offeredGzip = ws.binaryType === 'arraybuffer' && typeof ArrayBuffer !== 'undefined';
+      } catch { /* Older browsers keep receiving JSON text. */ }
+    }
     ws.onopen = () => {
       if (this.ws !== ws) return;
       this.retry = 0;
       this.setStatus('online');
-      this.raw({ t: 'hello', token: this.token, name: this.name, prepareOriginalModels: true });
+      this.raw({ t: 'hello', token: this.token, name: this.name, prepareOriginalModels: true,
+        snapshotCodec: offeredGzip ? SNAPSHOT_GZIP_V1 : undefined });
       if (this.pingTimer) clearInterval(this.pingTimer);
       this.pingTimer = window.setInterval(() => this.raw({ t: 'ping', ts: Date.now() }), 2500);
       this.raw({ t: 'ping', ts: Date.now() });
     };
     ws.onmessage = (ev) => {
       if (this.ws !== ws) return;
+      if (typeof ev.data !== 'string') {
+        if (!acceptedGzip) return;
+        let snapshot;
+        try {
+          if (!(ev.data instanceof ArrayBuffer)) throw new Error('Unsupported binary snapshot event');
+          // Synchronous bounded decode: a following text message cannot overtake this tick.
+          snapshot = decodeSnapshot(ev.data);
+        } catch {
+          acceptedGzip = false;
+          this.forcePlainSnapshots = true;
+          ws.close(4101, 'Snapshot format');
+          return;
+        }
+        this.handle(snapshot);
+        return;
+      }
       let msg: ServerMsg;
       try {
-        msg = JSON.parse(String(ev.data));
+        msg = JSON.parse(ev.data);
       } catch {
         return;
       }
+      if (!msg || typeof msg !== 'object') return;
+      if (msg.t === 'welcome') acceptedGzip = offeredGzip && msg.snapshotCodec === SNAPSHOT_GZIP_V1;
       this.handle(msg);
     };
     ws.onclose = () => {
