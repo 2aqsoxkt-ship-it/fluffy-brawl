@@ -74,6 +74,7 @@ function stageReplay(use: Demo['hit']) {
 
 const statusLabel: Record<string, string> = {
   recovering: '缓慢回血', tracked: '已标记', silenced: '沉默', disarmed: '缴械',
+  relayShield:'护盾生效', lightStep:'移速提升', controlWard:'控制保护',
   frozen: '冻结', poisoned: '中毒', slowed: '减速', rooted: '定身', invulnerable: '无敌',
 };
 
@@ -88,7 +89,7 @@ function captionFor(d: Demo, clip: Demo['hit'], tick: number) {
   ctx.fillRect(0, 0, W, 51);
   ctx.fillStyle = '#edf6ff';
   ctx.fillText(hero, 18, 33, 440);
-  const pill = clip.court === 'hit' ? '01  命中实录' : '02  反制实录';
+  const pill = 'support' in d && d.support ? (clip.court === 'hit' ? '01  增益实录' : '02  使用时机') : (clip.court === 'hit' ? '01  命中实录' : '02  反制实录');
   ctx.font = '700 16px "Microsoft YaHei UI", sans-serif';
   ctx.textAlign = 'right';
   ctx.fillStyle = clip.court === 'hit' ? '#a4f3ff' : '#ffdc9b';
@@ -97,7 +98,7 @@ function captionFor(d: Demo, clip: Demo['hit'], tick: number) {
   const status = [...new Set(snapshot.players.flatMap(p =>
     (p as typeof p & { statuses?: Array<{ id: string }> }).statuses?.map(s => statusLabel[s.id]).filter(Boolean) ?? []))].join(' · ');
   const line = !hasCast && tick < 9
-    ? clip.court === 'hit' ? '看起手动作与实际效果' : d.defenseCaption
+    ? clip.court === 'hit' ? ('support' in d && d.support ? '观察施放前后的变化' : '看起手动作与实际效果') : d.defenseCaption
     : clip.court === 'hit' ? d.hitCaption : d.defenseCaption;
   ctx.fillStyle = '#101924f0';
   ctx.fillRect(0, H - 47, W, 47);

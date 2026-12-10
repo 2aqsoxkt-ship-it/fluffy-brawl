@@ -23,6 +23,18 @@
     "duration": 5.083333,
     "bytes": 155199
   },
+  "duo-1-support": {
+    "frames": 170,
+    "fps": 24,
+    "title": "接力护阵",
+    "mechanic": "relay-shield",
+    "cues": [
+      "relay-shield:applied"
+    ],
+    "defense": "distance",
+    "duration": 7.083333,
+    "bytes": 142596
+  },
   "duo-2-alt": {
     "frames": 137,
     "fps": 24,
@@ -107,6 +119,18 @@
     "defense": "roll",
     "duration": 5.041667,
     "bytes": 146932
+  },
+  "girl-1-support": {
+    "frames": 170,
+    "fps": 24,
+    "title": "轻装疾行",
+    "mechanic": "light-step",
+    "cues": [
+      "light-step:applied"
+    ],
+    "defense": "distance",
+    "duration": 7.083333,
+    "bytes": 160913
   },
   "girl-2-alt": {
     "frames": 122,
@@ -215,6 +239,18 @@
     "defense": "roll",
     "duration": 5.083333,
     "bytes": 119477
+  },
+  "office-2-support": {
+    "frames": 170,
+    "fps": 24,
+    "title": "清空工单",
+    "mechanic": "desk-cleanse",
+    "cues": [
+      "desk-cleanse:applied"
+    ],
+    "defense": "distance",
+    "duration": 7.083333,
+    "bytes": 89589
   },
   "office-3-alt": {
     "frames": 158,

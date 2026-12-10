@@ -1,7 +1,8 @@
 import { getChar } from '../src/shared/characters.js';
-import { resolveLoadout } from '../src/shared/loadouts.js';
+import { resolveLoadout, skillPicks } from '../src/shared/loadouts.js';
 import type { SkillSlot, SkillVariant } from '../src/shared/loadouts.js';
 import { makeInput } from '../src/shared/protocol.js';
+import { applyStatusEffect } from '../src/shared/status-effects.js';
 import { getSkillMechanic } from '../src/shared/skill-mechanics.js';
 import { createMatch, setPlayerInput, stepMatch } from '../src/shared/sim.js';
 import type { MatchState } from '../src/shared/sim.js';
@@ -12,7 +13,7 @@ type Key = SkillSlot | 'ult';
 type Case = { charId: CharId; slot: Key; variant: SkillVariant };
 const HEROES = ['duo', 'office', 'girl'] as const;
 export const demoCases: Case[] = HEROES.flatMap(charId => [
-  ...([0, 1, 2] as const).flatMap(slot => (['base', 'alt'] as const).map(variant => ({ charId, slot, variant }))),
+  ...([0, 1, 2] as const).flatMap(slot => skillPicks(charId, slot).map(({ variant }) => ({ charId, slot, variant }))),
   { charId, slot: 'ult' as const, variant: 'base' as const },
 ]);
 export const clipId = ({ charId, slot, variant }: Case) => slot === 'ult' ? charId + '-ult' : `${charId}-${slot + 1}-${variant}`;
@@ -176,11 +177,65 @@ function play(c: Case, defense: Defense | 'hit', delay: number, distanceShift = 
   return { frames: frames.slice(0, lastFrame), court: defense, keyAt, startAt, tags };
 }
 
+const SUPPORT_COPY = {
+  'duo-1-support': ['接招前开护盾，先扣护盾再扣血量', '护盾到时消失，别把护盾当成无敌'],
+  'office-2-support': ['冰冻时点按，解除控制并获得短时保护', '主动使用也有短时保护，不会打到对手'],
+  'girl-1-support': ['点按加速，不必冲刺也能拉开距离', '增益到时回到正常速度，冲刺仍用体力'],
+} as const;
+
+function playSupport(c: Case, second: boolean): Shot {
+  const loadout = loadoutFor(c), id = clipId(c);
+  const m = createMatch([{ id:'p', name:getChar(c.charId).short, charId:c.charId, loadout },
+    { id:'f', name:'演示对手', charId:c.charId === 'girl' ? 'office' : 'girl' }], 51, 'harbor');
+  m.phase = 'fight';
+  m.boosts.forEach(b => { b.active = false; });
+  m.upgradeChipDelay = 1000;
+  const p = m.players[0], f = m.players[1];
+  const first = 13;
+  point(m, 0, 0, 0);
+  point(m, 1, id === 'duo-1-support' && !second ? 1.28 : 2.85, second ? -1 : 0);
+  const press = (who: 'p' | 'f', input: Partial<InputFrame>) => {
+    const actor = who === 'p' ? p : f;
+    setPlayerInput(m, who, makeInput((actor.input.latest?.seq ?? 0) + 1, input));
+  };
+  const frames: Snapshot[] = [];
+  let keyAt = first, confirmed = false, maxBoost = 0, consumedShield = false;
+  const tags: string[] = [];
+  for (let tick = 0; tick < (second ? 110 : 75); tick++) {
+    if (tick === first - 6 && id === 'office-2-support' && !second) applyStatusEffect(p.statuses, 'frozen', m.worldTick, f.id);
+    if (tick === first) press('p', { [c.slot === 1 ? 's2' : 's1']: true });
+    if (id === 'duo-1-support' && !second && tick === first + 9) press('f', { attack:true, actionMx:-1, actionMz:0 });
+    if (id === 'girl-1-support' && tick === first + 10) press('p', { mx:second ? 0 : -.8,mz:second ? .8 : 0 });
+    if (id === 'girl-1-support' && tick === first + (second ? 72 : 35)) press('p', {});
+    const snap = stepMatch(m);
+    frames.push(snap);
+    const audience = snap.players[0];
+    maxBoost = Math.max(maxBoost, audience.moveBoost ?? 0);
+    if (audience.statuses?.some(s => s.id === 'relayShield' && s.strength !== undefined && s.strength < 18)) consumedShield = true;
+    if (snap.events.some(e => e.src === 'p' && e.t === 'support')) {
+      confirmed = true;
+      keyAt = tick;
+      tags.push(...snap.events.flatMap(e => e.src === 'p' && e.t === 'support' ? [e.kind + ':applied'] : []));
+    }
+    if (snap.events.some(e => e.t === 'hit' && e.src === 'p')) throw Error('Support deal damage ' + id);
+  }
+  if (!confirmed || f.hp !== f.maxHp || (id === 'duo-1-support' && !second && !consumedShield) ||
+      id === 'girl-1-support' && maxBoost <= 0 ||
+      id === 'office-2-support' && !second && (!frames[first - 1].players[0].statuses?.some(s => s.id === 'frozen') ||
+        frames[keyAt].players[0].statuses?.some(s => s.id === 'frozen'))) throw Error('Support not verified: ' + id + ' @' + keyAt);
+  return { frames, court:second ? 'distance' : 'hit', keyAt, startAt:first, tags };
+}
+
 export function planDemo(c: Case) {
   const id = clipId(c);
   const protagonist = getChar(c.charId);
   const kit = resolveLoadout(c.charId, loadoutFor(c));
   const move = c.slot === 'ult' ? kit.ult : kit.skills[c.slot];
+  if (c.variant === 'support') {
+    const copy = SUPPORT_COPY[id as keyof typeof SUPPORT_COPY];
+    return { id, hero: protagonist.short, label: move.name, hitCaption: copy[0], defenseCaption: copy[1],
+      mechanicId: 'support' in move ? move.support : undefined, hit: playSupport(c, false), defense: playSupport(c, true), support:true };
+  }
   const mechanic = getSkillMechanic(move.id, c.variant);
   const hit = play(c, 'hit', 0);
   const opponents: [Defense, number, number?][] = [

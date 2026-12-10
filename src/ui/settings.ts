@@ -1,6 +1,6 @@
 import type { GamePreferences } from '../game/preferences.js';
 
-type ToggleKey = 'sound' | 'haptics' | 'cameraEffects';
+type ToggleKey = 'sound' | 'voice' | 'haptics' | 'cameraEffects';
 
 interface SettingsActions {
   get: () => GamePreferences;
@@ -40,6 +40,10 @@ export class SettingsPanel {
             <div class="gs-row">
               <div><span id="gs-sound-name">游戏音效</span><small id="gs-sound-hint">普攻、技能和界面提示音</small></div>
               <button type="button" class="gs-switch" role="switch" data-preference="sound" aria-labelledby="gs-sound-name" aria-describedby="gs-sound-hint" aria-checked="false"></button>
+            </div>
+            <div class="gs-row">
+              <div><span id="gs-voice-name">战斗语音</span><small id="gs-voice-hint">关键招式偶尔说一句，可单独关闭</small></div>
+              <button type="button" class="gs-switch" role="switch" data-preference="voice" aria-labelledby="gs-voice-name" aria-describedby="gs-voice-hint" aria-checked="false"></button>
             </div>
             <div class="gs-row">
               <div><span id="gs-haptic-name">触感震动</span><small id="gs-haptic-hint">受击与技能反馈（设备支持时）</small></div>
@@ -86,6 +90,7 @@ export class SettingsPanel {
     this.status = overlay.querySelector('.gs-status')!;
     this.switches = {
       sound: overlay.querySelector('[data-preference="sound"]')!,
+      voice: overlay.querySelector('[data-preference="voice"]')!,
       haptics: overlay.querySelector('[data-preference="haptics"]')!,
       cameraEffects: overlay.querySelector('[data-preference="cameraEffects"]')!,
     };

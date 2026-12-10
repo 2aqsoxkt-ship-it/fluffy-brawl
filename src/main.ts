@@ -140,6 +140,7 @@ class App {
       },
     });
     this.sfx.enabled = this.preferences.sound;
+    this.sfx.voiceEnabled = this.preferences.voice;
 
     const wsProto = location.protocol === 'https:' ? 'wss:' : 'ws:';
     const wsUrl = (import.meta.env.VITE_WS_URL as string | undefined) || `${wsProto}//${location.host}/ws`;
@@ -400,6 +401,7 @@ class App {
     const previous = this.preferences;
     this.preferences = { ...previous, ...patch };
     this.sfx.enabled = this.preferences.sound;
+    this.sfx.voiceEnabled = this.preferences.voice;
     if (previous.haptics && !this.preferences.haptics) {
       try { navigator.vibrate?.(0); } catch { /* 部分浏览器仅允许特定手势触发震动。 */ }
     }

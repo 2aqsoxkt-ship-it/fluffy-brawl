@@ -9,7 +9,7 @@ const source = stripTypeScriptTypes(readFileSync(new URL('../src/game/input.ts',
   .replace(/^import .*$/gm, '').replace(/^export /gm, '');
 const readinessSource = stripTypeScriptTypes(readFileSync(new URL('../src/game/cast-readiness.ts', import.meta.url), 'utf8'), { mode: 'transform' })
   .replace(/^import .*$/gm, '').replace(/^export /gm, '');
-const readiness = new vm.Script(readinessSource + '\n;({castBlock,CAST_BLOCK_TEXT,hasActiveStatus});').runInNewContext({ ULT_COST: 100 });
+const readiness = new vm.Script(readinessSource + '\n;({castBlock,CAST_BLOCK_TEXT,hasActiveStatus});').runInNewContext({ MANA_MAX: 100, ULT_COST: 100 });
 const targetingSource = stripTypeScriptTypes(readFileSync(new URL('../src/shared/skill-mechanics.ts', import.meta.url), 'utf8'), { mode: 'transform' })
   .replace(/^export /gm, '');
 const targeting = new vm.Script(targetingSource + '\n;({getSkillTargeting,canDragSkill,skillAftershockRadius});').runInNewContext({});
@@ -62,17 +62,17 @@ class Elem extends EventTarget {
   hasPointerCapture(id) { return this.captured.has(id); }
   releasePointerCapture(id) { this.captured.delete(id); }
 }
-function fixture({range=40, charId='office', stamina=100} = {}) {
+function fixture({range=40, charId='office', stamina=100, mana=100} = {}) {
   const window = Object.assign(new EventTarget(), { innerWidth: 844, innerHeight: 390, visualViewport: new EventTarget() });
   const timers = new Map(); let nextTimer = 0, now = 0;
   window.setTimeout = f => { timers.set(++nextTimer, f); return nextTimer; };
   const document = Object.assign(new EventTarget(), { body: new Elem(), createElement: () => new Elem() });
-  const skill = id => ({ id, name: '技能', icon: '✦', tags: [], cd: 4, staminaCost: 20,
+  const skill = id => ({ id, name: '技能', icon: '✦', tags: [], cd: 4, manaCost: 20,
     aim: targeting.canDragSkill(id), range, radius: 1.8 });
   const ctx = { window, document, HTMLElement: Elem, performance: {now: () => now}, clearTimeout: id => timers.delete(id),
     THREE, DEFAULT_STAGE: {}, DODGE_RECHARGE_SEC: 2, ACTION_BUFFER_TICKS: 8, TICK_RATE: 30,
     DEFAULT_SKILL_LOADOUT: ['base','base','base'],
-    resolveLoadout: id => ({ skills: [1,2,3].map(i=>skill(id+'_s'+i)), ult: skill(id+'_ult') }), getChar: () => ({ color2:'#fff' }),
+    resolveLoadout: (id, loadout) => ({ skills: [1,2,3].map(i=>skill(id==='office' && i===2 && loadout?.[1]==='support' ? 'support_desk_cleanse' : id+'_s'+i)), ult: skill(id+'_ult') }), getChar: () => ({ color2:'#fff' }),
     groundHeight: () => 0,
     ...readiness, ...targeting, ...geometry,
     getUtility: () => ({ id: 'blink', name: '闪步', cooldownSec: 20 }),
@@ -82,7 +82,7 @@ function fixture({range=40, charId='office', stamina=100} = {}) {
   input.camera = new THREE.PerspectiveCamera();
   input.screenToGround = (x,y) => y >= 100 ? new THREE.Vector3(x/20, 0, y/20) : null;
   input.update({phase:'fight',players:[{id:'self',charId,x:0,y:0,z:0,alive:true,action:'idle',
-    energy:100,stamina,dodgeCharges:2,cd1:0,cd2:0,cd3:0}]},'self');
+    energy:100,mana,stamina,dodgeCharges:2,cd1:0,cd2:0,cd3:0}]},'self');
   const user = (el, kind, e = {}) => {
     const record = { timeStamp: now, ...e };
     // Bubble to the shared owner after element-level listeners.
@@ -246,7 +246,7 @@ test('busy tail can send one buffered press while real cooldown remains blocked 
   const { input, user, btn } = fixture();
   const sent = [];
   input.setImmediatePressHandler(() => sent.push(input.buildFrame(sent.length+1)));
-  const state = {id:'self',alive:true,charId:'duo',action:'skill2',energy:100,stamina:80,dodgeCharges:2,cd1:0,cd2:0,cd3:0};
+  const state = {id:'self',alive:true,charId:'duo',action:'skill2',energy:100,mana:80,stamina:100,dodgeCharges:2,cd1:0,cd2:0,cd3:0};
   const snapshot = values => input.update({phase:'fight', players:[{...state,...values}]}, 'self');
   snapshot({skillWaitTicks:9});
   user(btn('s1'), 'pointerdown');
@@ -262,11 +262,11 @@ test('busy tail can send one buffered press while real cooldown remains blocked 
   user(btn('s1'), 'pointerup');
   assert.equal(sent.length, 1);
   assert.equal(input.inputTip.textContent, '冷却中');
-  snapshot({skillWaitTicks:4,stamina:19});
+  snapshot({skillWaitTicks:4,mana:19,stamina:100});
   user(btn('s1'), 'pointerdown');
   user(btn('s1'), 'pointerup');
   assert.equal(sent.length,1);
-  assert.equal(input.inputTip.textContent, '体力不足');
+  assert.equal(input.inputTip.textContent, '蓝量不足');
   snapshot({skillWaitTicks:2});
   user(btn('ult'), 'pointerdown');
   user(btn('ult'), 'pointerup');
@@ -306,15 +306,15 @@ test('触屏点按远程仍自动选点，桌面快捷键同样不伪造落点',
   assert.deepEqual([bp.s2,bp.aimX,bp.aimZ],[true,null,null]);
 });
 
-test('真远程的拖动被体力、冷却、控制和换招阻断，旧触点不得回弹出招', () => {
-  for (const stats of [{stamina:10},{cd3:.6},{hitstun:.8},{statuses:[{id:'silenced',remainingSec:.9}]}]) {
+test('真远程的拖动被蓝量、冷却、控制和换招阻断，旧触点不得回弹出招', () => {
+  for (const stats of [{mana:10,stamina:100},{cd3:.6},{hitstun:.8},{statuses:[{id:'silenced',remainingSec:.9}]}]) {
     const {input,user,window,btn}=fixture();
     user(btn('s3'),'pointerdown',{pointerId:12,clientX:740,clientY:270});
     user(window,'pointermove',{pointerId:12,clientX:460,clientY:220});
     input.refreshAim();
     assert.equal(input.reticle.classList.contains('show'),true);
     input.update({phase:'fight',players:[{id:'self',charId:'office',alive:true,action:'idle',energy:100,
-      stamina:100,dodgeCharges:2,cd1:0,cd2:0,cd3:0,...stats}]},'self');
+      mana:100,stamina:100,dodgeCharges:2,cd1:0,cd2:0,cd3:0,...stats}]},'self');
     assert.equal(input.reticle.classList.contains('show'),false);
     user(window,'pointerup',{pointerId:12,clientX:460,clientY:220});
     assert.equal(input.buildFrame(1).s3,false);
@@ -333,4 +333,28 @@ test('真远程的拖动被体力、冷却、控制和换招阻断，旧触点�
   assert.equal(input.reticle.classList.contains('show'),false);
   user(window,'pointerup',{pointerId:12,clientX:460,clientY:220});
   assert.equal(input.buildFrame(2).s3,false);
+});
+
+test('空体力不妨碍按技能；冰冻中只允许权威放行的净化，且没有伪瞄准', () => {
+  const { input, user, window, btn }=fixture({ stamina:0 });
+  user(btn('s2'),'pointerdown',{pointerId:91});
+  user(window,'pointerup',{pointerId:91});
+  assert.equal(input.buildFrame(1).s2,true);
+  const base={ id:'self',charId:'office',loadout:['base','support','base'],
+    x:0,y:0,z:0,alive:true,action:'stun',hitstun:.2,energy:100,mana:100,stamina:0,
+    statuses:[{id:'frozen',remainingSec:.3}],dodgeCharges:2,cd1:0,cd2:0,cd3:0,skillWaitTicks:9 };
+  input.update({phase:'fight',players:[{...base,emergencySkillSlot:1}]},'self');
+  assert.equal(btn('s2').getAttribute('aria-disabled'),'false');
+  user(btn('s1'),'pointerdown',{pointerId:92});
+  assert.equal(input.buildFrame(2).s1,false);
+  user(btn('s2'),'pointerdown',{pointerId:93});
+  assert.equal(input.aim,null);
+  const cast=input.buildFrame(3);
+  assert.equal(cast.s2,true);
+  assert.equal(cast.aimX,null);
+  user(window,'pointerup',{pointerId:93});
+  input.update({phase:'fight',players:[{...base,mana:0}]},'self');
+  assert.equal(btn('s2').getAttribute('aria-disabled'),'true');
+  user(btn('s2'),'pointerdown',{pointerId:94});
+  assert.equal(input.buildFrame(4).s2,false);
 });

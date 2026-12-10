@@ -102,6 +102,7 @@ export class TouchInput {
   private bufferableSkills = new Set<ActionInput>();
   private dodgeBlock: CastBlock | null = null;
   private inputLocked = false;
+  private emergencySkill: SkillControlKind | undefined;
   private disarmed = false;
   private onUpgrade?: (slot: SkillUpgradeSlot) => void;
   private skillKit?: ReturnType<typeof resolveLoadout>;
@@ -509,7 +510,7 @@ export class TouchInput {
   private canPress(kind: ActionInput, holding = false) {
     if (!this.enabled) return false;
     if (kind === 'utility') return this.utilityReady;
-    if (this.inputLocked || ((kind === 'attack' || kind === 'charge') && this.disarmed)) return false;
+    if ((this.inputLocked && kind !== this.emergencySkill) || ((kind === 'attack' || kind === 'charge') && this.disarmed)) return false;
     if (kind === 'dodge') return holding || !this.dodgeBlock;
     return !this.skillBlocks?.has(kind) || this.bufferableSkills?.has(kind) === true;
   }
@@ -739,6 +740,8 @@ export class TouchInput {
     const locked = !fighting || me.falling || Boolean(snap.cinematic) || hasActiveStatus(me, 'frozen');
     if (locked && !this.inputLocked) this.clearHeldControls();
     this.inputLocked = locked;
+    this.emergencySkill = fighting && !snap.cinematic && me.emergencySkillSlot !== undefined
+      ? SKILL_CONTROLS[me.emergencySkillSlot]?.kind : undefined;
     this.disarmed = hasActiveStatus(me, 'disarmed');
     this.dodgeBlock = me.dodgeCharges <= 0 ? 'cooldown'
       : me.canDodgeCancel === false ? 'control' : null;
@@ -751,15 +754,15 @@ export class TouchInput {
     const cooldowns = [me.cd1, me.cd2, me.cd3] as const;
     for (const { kind, index } of SKILL_CONTROLS) {
       const definition = index === 3 ? kit.ult : kit.skills[index];
-      const cost = index === 3 ? me.ultStaminaCost ?? definition.staminaCost
-        : me.skillCosts?.[index] ?? definition.staminaCost;
+      const cost = index === 3 ? me.ultManaCost ?? definition.manaCost
+        : me.skillManaCosts?.[index] ?? definition.manaCost;
       const actionReady = index === 2 && canReturn;
       const cd = index === 3 ? 0 : cooldowns[index];
       let block = castBlock(me, fighting, Boolean(snap.cinematic), index, cost, cd);
       const ordinaryWait = me.skillWaitTicks;
       // A legacy snapshot can only advertise immediate casts. Modern servers
       // report the exact window; do not buffer a second ultimate or a hard block.
-      if (index < 3 && !actionReady && ordinaryWait !== undefined && ordinaryWait > 0 && !block) block = 'busy';
+      if (index < 3 && index !== me.emergencySkillSlot && !actionReady && ordinaryWait !== undefined && ordinaryWait > 0 && !block) block = 'busy';
       if (index < 3 && (block === 'busy' || block === 'cooldown') && ordinaryWait !== undefined &&
           Math.max(ordinaryWait, Math.ceil(cd * TICK_RATE - 1e-6)) <= ACTION_BUFFER_TICKS) {
         this.bufferableSkills.add(kind);
@@ -770,19 +773,19 @@ export class TouchInput {
       else this.skillBlocks.delete(kind);
       const level = me.skillLevels?.[index] ?? 1;
       const meta = this.skillMeta.get(kind)!;
-      const text = actionReady && !block ? '再点返跳' : block === 'stamina' ? '体力不足'
-        : '体 ' + cost + (level === 2 ? ' · Lv2' : '');
+      const text = actionReady && !block ? '免费返跳' : block === 'mana' ? CAST_BLOCK_TEXT.mana
+        : '蓝 ' + cost + (level === 2 ? ' · Lv2' : '');
       if (meta.textContent !== text) meta.textContent = text;
       const button = this.buttons.get(kind)!;
       const targeting = getSkillTargeting(definition.id);
-      button.classList.toggle('mechanic-ready', actionReady && !block);
+      button.classList.toggle('mechanic-ready', (actionReady || index === me.emergencySkillSlot) && !block);
       const label = actionReady && !block ? '再按技能三返回起点' :
         definition.name + '，' + targeting.label + ('aim' in definition && definition.aim ? '，可拖动瞄准' : '') +
-        '，体力 ' + cost + (level === 2 ? '，已强化' : '') +
+        '，蓝量 ' + cost + (level === 2 ? '，已强化' : '') +
         (this.bufferableSkills.has(kind) ? '，可预输入' : block ? '，' + CAST_BLOCK_TEXT[block] : '');
       if (button.getAttribute('aria-label') !== label) button.setAttribute('aria-label', label);
       this.syncSkillAvailability(kind, button);
-      button.classList.toggle('skill-no-stamina', block === 'stamina');
+      button.classList.toggle('skill-no-mana', block === 'mana');
       button.classList.toggle('skill-level-two', level === 2);
       if (index !== 3) button.classList.toggle('link-ready', !block && linkOn);
       const upgrade = this.upgradeButtons.get(kind)!;

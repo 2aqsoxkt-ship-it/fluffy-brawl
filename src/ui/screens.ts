@@ -267,7 +267,7 @@ export class Screens {
             </dl>
           </section>
         </div>
-        <footer class="control-guide-foot"><p>普攻按钮的圆环表示收招间隔，等圆环走完再继续连。技能和冲刺消耗体力；大招还要满能量。</p><button type="button" class="pill primary" data-guide="done">知道了</button></footer>
+        <footer class="control-guide-foot"><p>普攻按钮的圆环表示收招间隔，等圆环走完再继续连。技能耗蓝，冲刺耗体力；大招还要满能量。</p><button type="button" class="pill primary" data-guide="done">知道了</button></footer>
       </section>`;
     this.controlGuide = { overlay, trigger, lobby, inert: lobby.inert };
     this.host.append(overlay);
@@ -474,6 +474,11 @@ export class Screens {
       girl: '擦身反斩会侧移半步，打完不留在原地。',
     };
     const upgrades = ['命中后，可用闪避取消收招。', '命中留下标记，再用普攻击中可打断对手。', '命中后获得一次架势保护，抵抗下次非大招命中的硬直。'];
+    const supportUpgrades: Record<string, string> = {
+      'relay-shield': '普通非重击被护盾完全吸收时，不会打出硬直。',
+      'desk-cleanse': '成功解除控制或封招时，恢复一格闪避。',
+      'light-step': '施放时解除已有的禁跑。减速和冰冻不解除。',
+    };
     const layer = document.createElement('div');
     layer.className = 'skill-guide-overlay';
     layer.innerHTML = `
@@ -482,11 +487,11 @@ export class Screens {
           <button type="button" aria-label="关闭招式说明">×</button>
         </header>
         <div class="skill-guide-grid">
-          ${resolved.skills.map((s,i) => `<article><h3><span>${nums[i]}</span> ${escapeHtml(s.name)} <small>${s.cd} 秒 · ${s.staminaCost ?? '–'} 体力</small></h3>
-            ${mechanic(s.id,i) || `<p>${escapeHtml(s.desc)}</p>`}${controls(s.id)}<p class="skill-guide-level"><b>升到 Lv2</b> ${escapeHtml(upgrades[i])}</p>
+          ${resolved.skills.map((s,i) => `<article><h3><span>${nums[i]}</span> ${escapeHtml(s.name)} <small>${s.cd} 秒 · ${s.manaCost} 蓝</small></h3>
+            ${mechanic(s.id,i) || `<p>${escapeHtml(s.desc)}</p>`}${controls(s.id)}<p class="skill-guide-level"><b>升到 Lv2</b> ${escapeHtml(s.support ? supportUpgrades[s.support] : upgrades[i])}</p>
             <div class="skill-guide-tags">${s.tags.map(tag => `<span>${escapeHtml(tag)}</span>`).join('')}</div>
           </article>`).join('')}
-          <article class="skill-guide-ult"><h3><span>✦</span> ${escapeHtml(resolved.ult.name)} <small>满能量 · ${resolved.ult.staminaCost} 体力</small></h3>${mechanic(resolved.ult.id) || `<p>${escapeHtml(resolved.ult.desc)}</p>`}${controls(resolved.ult.id)}<p class="skill-guide-level"><b>升到 Lv2</b> 开大时解除减速，短时间免受减速。</p><p class="skill-guide-level">大招开始时全场暂停半秒，画面恢复后仍可闪避。</p></article>
+          <article class="skill-guide-ult"><h3><span>✦</span> ${escapeHtml(resolved.ult.name)} <small>满能量 · ${resolved.ult.manaCost} 蓝</small></h3>${mechanic(resolved.ult.id) || `<p>${escapeHtml(resolved.ult.desc)}</p>`}${controls(resolved.ult.id)}<p class="skill-guide-level"><b>升到 Lv2</b> 开大时解除减速，短时间免受减速。</p><p class="skill-guide-level">大招开始时全场暂停半秒，画面恢复后仍可闪避。</p></article>
         </div>
         <div class="skill-guide-routes"><h3>专属反击</h3><p><b>完美闪避后</b> 用普攻或近身招式命中。${escapeHtml(counterHelp[ch.id])}</p></div>
         ${ch.routes.length ? `<div class="skill-guide-routes"><h3>连招参考</h3>${ch.routes.map(route => `<p><b>${escapeHtml(route.name)}</b> ${escapeHtml(route.seq)}</p>`).join('')}</div>` : ''}

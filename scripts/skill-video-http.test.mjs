@@ -6,7 +6,7 @@ import { readFile } from 'node:fs/promises';
 import net from 'node:net';
 import { test } from 'node:test';
 
-test('production serves native inline MP4 with Safari probes, range seeking, and HEAD only', async () => {
+test('production serves inline skill demos and short voice assets with the correct MIME types', async () => {
   const listener = net.createServer();
   listener.listen(0, '127.0.0.1');
   await once(listener, 'listening');
@@ -33,6 +33,26 @@ test('production serves native inline MP4 with Safari probes, range seeking, and
       await new Promise(resolve => setTimeout(resolve, 45));
     }
     assert.ok(ready, 'local production server failed to start');
+    const voiceClips = ['duo', 'office', 'girl'].flatMap(char => ['skill', 'ult'].map(kind => char + '-' + kind));
+    let voiceBytes = 0;
+    for (const clip of voiceClips) {
+      const relative = '/assets/combat-voice/' + clip + '.mp3';
+      const voice = await fetch(base + relative + '?v=1');
+      assert.equal(voice.status, 200, clip);
+      assert.equal(voice.headers.get('content-type'), 'audio/mpeg', clip);
+      const actual = Buffer.from(await voice.arrayBuffer());
+      const asset = await readFile(new URL('../public' + relative, import.meta.url));
+      assert.deepEqual(actual, asset, clip);
+      assert.ok(actual.length > 1000 && actual.length < 16_000, clip);
+      voiceBytes += actual.length;
+    }
+    assert.ok(voiceBytes < 60_000);
+    for (const demo of ['duo-1', 'office-2', 'girl-1']) {
+      const media = await fetch(base + '/assets/skill-demos/' + demo + '-support.mp4', { headers: { range: 'bytes=0-7' } });
+      assert.equal(media.status, 206, demo);
+      assert.equal(media.headers.get('content-type'), 'video/mp4', demo);
+      assert.equal(Buffer.from(await media.arrayBuffer()).subarray(4,8).toString(),'ftyp',demo);
+    }
     const prefix = await inspect('bytes=0-1');
     assert.equal(prefix.status, 206);
     assert.equal(prefix.headers.get('content-range'), 'bytes 0-1/' + listing.length);

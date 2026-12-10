@@ -9,6 +9,7 @@ import type { ActionKind as InputAction } from './input.js';
 import { Hud } from '../ui/hud.js';
 import { Sfx } from './sfx.js';
 import { assets, disposeModelInstance, glowSprite } from './assets.js';
+import { MANA_MAX, ULT_COST } from '../shared/constants.js';
 import { getChar } from '../shared/characters.js';
 import { resolveLoadout } from '../shared/loadouts.js';
 import { dashSpeedMultiplier, moveSpeedFactor } from '../shared/sim.js';
@@ -391,6 +392,7 @@ export class Battle {
   private readStrikeBeats(snap: Snapshot) {
     if (snap.phase !== 'fight' || this.cutin) return;
     for (const p of snap.players) {
+      if (p.skill.startsWith('support_')) continue;
       const timing = p.actionTiming ?? combatMotionTiming({
         charId: p.charId, skill: p.skill, action: p.action,
         comboIndex: this.comboPoseIndex(p), loadout: p.loadout, actT: p.actT, actDur: p.actDur, alive: p.alive,
@@ -456,8 +458,15 @@ export class Battle {
           const charId = source?.charId ?? 'girl';
           const localIsDst = e.dst === this.localId;
           const localIsSrc = e.src === this.localId;
-          this.views.get(e.dst)?.hitFlash(localIsDst ? .92 : .72);
           v3.set(e.x, e.y, e.z);
+          if (e.absorbed && e.dmg === 0) {
+            this.fx.ringShock(v3.set(e.x, e.y - .34, e.z), .68, 0xffd892, .23);
+            this.hud.float(v3.set(e.x, e.y, e.z), '护盾吸收 ' + e.absorbed, 'info');
+            this.sfx.impact('block', { charId, skill: e.skill, local: localIsDst || localIsSrc });
+            if (localIsDst || localIsSrc) this.present('block', localIsDst ? '护盾接住' : '对手护盾吸收', 2);
+            break;
+          }
+          this.views.get(e.dst)?.hitFlash(localIsDst ? .92 : .72);
           this.fx.combatTrace({
             charId, kind: localIsDst ? 'damage' : 'hit', position: v3,
             face: Math.hypot(e.kbx, e.kbz) > .01 ? Math.atan2(e.kbx, e.kbz) : (source?.face ?? 0),
@@ -508,7 +517,7 @@ export class Battle {
           const sk = resolveLoadout(st.charId, st.loadout).skills.find((x) => x.id === e.skill);
           v3.set(st.x, ground(st.x, st.z) + .25, st.z);
           if (sk?.breaker) this.fx.glow(v3, new THREE.Color(color).getHex(), .9, .18);
-          if (sk) {
+          if (sk && !sk.support) {
             this.hud.float(new THREE.Vector3(st.x, st.y + ch.height + 0.55, st.z), `${sk.icon} ${sk.name}`, 'info');
           }
           if (st.charId === 'office' && e.skill === 'office_s2') {
@@ -593,6 +602,7 @@ export class Battle {
         case 'mechanic': {
           const own = e.src === this.localId;
           const nearby = own || e.dst === this.localId;
+          if (nearby) this.sfx.mechanic(e.mechanic, e.cue, own);
           const rule = SKILL_MECHANICS[e.mechanic];
           const x = e.x, z = e.z, y = e.y;
           const color = e.mechanic === 'landing-perch' ? 0xfdd37e : own ? 0x7ee7ff : 0xff987b;
@@ -616,6 +626,27 @@ export class Battle {
           }
           break;
         }
+        case 'support': {
+          const actor = this.latest?.players.find(p => p.id === e.src);
+          if (!actor) break;
+          const own = e.src === this.localId;
+          const cues = {
+            'relay-shield': { id: 'support_relay_shield', label: '接力护阵', color: 0xffd892, radius: 1.18 },
+            'desk-cleanse': { id: 'support_desk_cleanse', label: '净化', color: 0xaef9df, radius: .93 },
+            'light-step': { id: 'support_light_step', label: '移速提升', color: 0x9bdcff, radius: 1.02 },
+          } as const;
+          const cue = cues[e.kind];
+          if (!cue) break;
+          if (e.kind === 'desk-cleanse' && !actor.skill.startsWith('support_'))
+            this.views.get(e.src)?.showMotionAccent('cleanse');
+          this.fx.ringShock(v3.set(e.x, e.y + .07, e.z), cue.radius, cue.color, .31);
+          this.fx.glow(new THREE.Vector3(e.x, e.y + .58, e.z), cue.color, 1.28, .24);
+          this.hud.float(v3.set(e.x, e.y + getChar(actor.charId).height + .43, e.z),
+            e.kind === 'relay-shield' && e.amount ? '护盾 +' + e.amount : cue.label, 'info');
+          this.sfx.skill(actor.charId, cue.id, 'release', own);
+          if (own) this.vibrate(12);
+          break;
+        }
         case 'utility': {
           this.views.get(e.src)?.showMotionAccent(e.utilityId);
           const own = e.src === this.localId;
@@ -630,14 +661,10 @@ export class Battle {
             // Endpoints and streak use the authoritative height on ramps.
             this.fx.ringShock(from.clone().add(new THREE.Vector3(0, .06, 0)), .72, color, .22);
             if (from.distanceToSquared(to) > .05) this.fx.beam(from.clone().add(new THREE.Vector3(0, .5, 0)), to.clone().add(new THREE.Vector3(0, .5, 0)), color, .15, .20);
-            if (own) this.sfx.dodge();
           } else {
             this.fx.glow(to.clone().add(new THREE.Vector3(0, .70, 0)), color, 1.66, .30);
-            if (own) {
-              if (e.utilityId === 'heal') this.sfx.ready();
-              else this.sfx.cast();
-            }
           }
+          this.sfx.utility(e.utilityId, own);
           this.fx.ringShock(to.clone().add(new THREE.Vector3(0, .07, 0)), 1.05, color, .33);
           const label = e.utilityId === 'blink' ? '闪步' : e.utilityId === 'cleanse' ? '净化' : '急救 +' + Math.round(e.amount ?? 0);
           this.hud.float(to.add(new THREE.Vector3(0, 1.58, 0)), label, 'info');
@@ -699,7 +726,7 @@ export class Battle {
           this.fx.combatTrace({ charId: 'office', kind: 'swing',
             position: new THREE.Vector3(e.x, ground(e.x, e.z) + .12, e.z), face: 0, heavy: true });
           // 环境落地不是人物命中：伤害音与标记只由 hit 事件触发。
-          this.sfx.cast();
+          this.sfx.impactSurface(e.kind);
           break;
         }
         case 'swap': {
@@ -862,7 +889,7 @@ export class Battle {
       (me.skillWaitTicks ?? (canAct || me.action === 'attack' && me.link > TICK ? 0 : Infinity)) === 0;
     if (!canPredictSkill && !canDodge && !canAirChase && !canAct) return;
     const kit = wantsSkill ? resolveLoadout(me.charId, me.loadout) : ch;
-    const stamina = me.stamina ?? 100;
+    const mana = me.mana ?? me.maxMana ?? MANA_MAX;
     // A tap near the end still goes to the input buffer. Don't animate a swing
     // that the server cannot accept until the authoritative cadence expires.
     const attackReady = (me.attackCooldown ?? 0) <= 0 && !hasActiveStatus(me, 'disarmed');
@@ -870,24 +897,24 @@ export class Battle {
     let skill = '';
     let dur = 0;
     let comboIndex = 1;
-    if (canPredictSkill && f.ult && me.energy >= 100 && stamina >= (me.ultStaminaCost ?? kit.ult.staminaCost)) {
+    if (canPredictSkill && f.ult && me.energy >= ULT_COST && mana + 1e-8 >= (me.ultManaCost ?? kit.ult.manaCost)) {
       act = 'ult';
       dur = Math.max(20, ticks(kit.ult.dur) - 8) + 18;
       skill = kit.ult.id;
     } else if (canDodge) {
       act = 'dodge';
       dur = ticks(0.28);
-    } else if (canPredictSkill && f.s1 && me.cd1 <= 0.02 && stamina >= (me.skillCosts?.[0] ?? kit.skills[0].staminaCost)) {
+    } else if (canPredictSkill && f.s1 && me.cd1 <= 0.02 && mana + 1e-8 >= (me.skillManaCosts?.[0] ?? kit.skills[0].manaCost)) {
       act = 'skill1';
       skill = kit.skills[0].id;
       const s = kit.skills[0];
       dur = Math.max(2, Math.round(ticks(s.windup) * (me.link > 0 ? 0.65 : 1))) + ticks(s.active) + ticks(s.recovery);
-    } else if (canPredictSkill && f.s2 && me.cd2 <= 0.02 && stamina >= (me.skillCosts?.[1] ?? kit.skills[1].staminaCost)) {
+    } else if (canPredictSkill && f.s2 && me.cd2 <= 0.02 && mana + 1e-8 >= (me.skillManaCosts?.[1] ?? kit.skills[1].manaCost)) {
       act = 'skill2';
       skill = kit.skills[1].id;
       const s = kit.skills[1];
       dur = Math.max(2, Math.round(ticks(s.windup) * (me.link > 0 ? 0.65 : 1))) + ticks(s.active) + ticks(s.recovery);
-    } else if (canPredictSkill && f.s3 && me.cd3 <= 0.02 && stamina >= (me.skillCosts?.[2] ?? kit.skills[2].staminaCost)) {
+    } else if (canPredictSkill && f.s3 && me.cd3 <= 0.02 && mana + 1e-8 >= (me.skillManaCosts?.[2] ?? kit.skills[2].manaCost)) {
       act = 'skill3';
       skill = kit.skills[2].id;
       const s = kit.skills[2];
@@ -932,7 +959,7 @@ export class Battle {
     const activeAction = this.override ? this.override.action : me.action;
     const activeSkill = this.override ? this.override.skill : me.skill;
     const factor = this.latest?.phase === 'fight' && me.alive && me.hitstun <= 0 && me.action !== 'stun' ? moveSpeedFactor(activeAction, activeSkill) : 0;
-    const speedMul = 1 - (me.slow || 0);
+    const speedMul = (1 - (me.slow || 0)) * (1 + (me.moveBoost ?? 0));
     const isFree = activeAction === 'idle' || activeAction === 'run' || activeAction === 'dash';
     const vec = this.input.moveVector();
     const moving = vec.mag > 0.06;
@@ -1024,6 +1051,7 @@ export class Battle {
         base = this.sampleAt(renderTime, p.id, p.id !== this.localId ? renderTick : undefined)
           ?? { ...p, comboIndex: this.comboPoseIndex(p) };
       }
+      base.relayShield = hasActiveStatus(p, 'relayShield');
       frames.push({ base, view: v, above: Math.max(0, base.y - groundHeight(this.stage, base.x, base.z)) });
       if (base.alive && !p.falling && !this.fallViews.has(p.id)) {
         const ch = getChar(p.charId);

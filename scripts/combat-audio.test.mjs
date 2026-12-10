@@ -4,11 +4,11 @@ import { stripTypeScriptTypes } from 'node:module';
 import { test } from 'node:test';
 import vm from 'node:vm';
 
-const script = new vm.Script(['combat-foley', 'sfx'].map(file =>
+const script = new vm.Script(['combat-foley', 'combat-voice', 'sfx'].map(file =>
   stripTypeScriptTypes(readFileSync(new URL('../src/game/' + file + '.ts', import.meta.url), 'utf8'))
     .replace(/^import .*$/gm, '').replace(/^export /gm, '')).join('\n') + '\nSfx;');
 
-function harness(initial = 'running', webkit = false) {
+function harness(initial = 'running', webkit = false, withSpeech = false, requiredGesture = false) {
   class Param {
     value = 1;
     events = [];
@@ -26,6 +26,9 @@ function harness(initial = 'running', webkit = false) {
   }
   let ctx;
   let contexts = 0;
+  const requestedClips = [];
+  const listeners = new Map();
+  let activated = false;
   class AudioContext {
     currentTime = 1;
     state = initial;
@@ -45,6 +48,12 @@ function harness(initial = 'running', webkit = false) {
       this.buffers.push(n);
       return n;
     }
+    decodeAudioData(bytes, ok) {
+      const voiceKey = new TextDecoder().decode(bytes);
+      const out = { voiceKey, duration: .40 };
+      queueMicrotask(() => ok(out));
+      return Promise.resolve(out);
+    }
     createOscillator() { throw new Error('pitched oscillator in dry foley'); }
     createBufferSource() {
       const n = Object.assign(new Node(), {
@@ -55,12 +64,34 @@ function harness(initial = 'running', webkit = false) {
       this.sources.push(n);
       return n;
     }
-    resume() { this.resumeCalls++; return Promise.resolve().then(() => { this.state = 'running'; }); }
+    resume() {
+      this.resumeCalls++;
+      if (requiredGesture && !activated) return new Promise(() => {});
+      return Promise.resolve().then(() => { this.state = 'running'; });
+    }
   }
-  const Sfx = script.runInNewContext({ window: webkit ? { webkitAudioContext: AudioContext } : { AudioContext } });
+  const window = webkit ? { webkitAudioContext: AudioContext } : { AudioContext };
+  if (requiredGesture) {
+    if (!webkit) window.navigator = { userActivation: { get isActive() { return activated; } } };
+    window.addEventListener = (t, f) => listeners.set(t, f);
+    window.removeEventListener = (t, f) => { if (listeners.get(t) === f) listeners.delete(t); };
+  }
+  if (withSpeech) window.fetch = async (url, options) => {
+    assert.match(url, /^assets\/combat-voice\/[a-z]+-(skill|ult)\.mp3\?v=1$/);
+    assert.equal(options.credentials, 'same-origin');
+    const voiceKey = url.slice(url.lastIndexOf('/') + 1, -8);
+    requestedClips.push(voiceKey);
+    return { ok:true, async arrayBuffer() { return new TextEncoder().encode(voiceKey).buffer; } };
+  };
+  const Sfx = script.runInNewContext({ window });
   const sfx = new Sfx();
   return {
-    sfx, get ctx() { return ctx; }, get contexts() { return contexts; },
+    sfx, requestedClips, get ctx() { return ctx; }, get contexts() { return contexts; },
+    get activationListeners() { return listeners.size; },
+    gesture(type, isTrusted) {
+      if (isTrusted) activated = true;
+      listeners.get(type)?.({isTrusted});
+    },
     advance(s) {
       ctx.currentTime += s;
       for (const n of ctx.sources) if (n.end <= ctx.currentTime) n.onended?.();
@@ -235,4 +266,76 @@ test('three short cinematic cues around a half-second hold; simultaneous freezes
   assert.equal(a.cue(s => s.endUltimate()).length, 0, 'reset never plays a release');
   a.advance(.025);
   assert.ok(a.cue(s => s.impact('take')).length > 0);
+});
+
+
+test('support, utility and specific mechanic confirmations use restrained distinct one-shot timbres', () => {
+  const a = harness(); a.sfx.unlock();
+  const sounds = new Set();
+  const add = use => {
+    const nodes = a.cue(use);
+    assert.ok(nodes.length >= 2 && nodes.length <= 3);
+    sounds.add(shape(nodes, a.ctx.currentTime));
+    a.advance(.4);
+  };
+  add(s => s.skill('duo','support_relay_shield','release'));
+  add(s => s.skill('office','support_desk_cleanse','release'));
+  add(s => s.skill('girl','support_light_step','release'));
+  for (const id of ['blink','cleanse','heal']) add(s => s.utility(id));
+  for (const id of ['landing-perch','coffee-vacuum','lob-aftershock','switchback']) add(s => s.mechanic(id,'trigger'));
+  add(s => s.impactSurface('coffee'));
+  add(s => s.impactSurface('lob'));
+  assert.equal(sounds.size,12);
+  assert.equal(a.cue(s => s.mechanic('break-hook','trigger')).length, 0, 'the guard-break already sounds');
+  assert.ok(a.cue(s => s.mechanic('air-brake','trigger')).length>0);
+  assert.equal(a.cue(s => s.mechanic('landing-perch','trigger')).length,0,'do not stack two mechanic cues on one tick');
+});
+
+test('battle speech is gesture-loaded, local, rate-limited, optional and canceled by mute', async () => {
+  const a = harness('running', false, true);
+  const words = nodes => nodes.filter(n => n.buffer.voiceKey);
+  a.sfx.voiceEnabled = false;
+  a.sfx.unlock();
+  assert.equal(a.requestedClips.length,0,'disabled speech does not request assets');
+  a.sfx.voiceEnabled = true;
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(a.requestedClips.length,6);
+  assert.equal(new Set(a.requestedClips).size,6);
+  a.sfx.unlock();
+  const outs = [];
+  for (let i=0;i<4;i++) { outs.push(...words(a.cue(s => s.skill('girl','girl_s3','release',i !== 0)))); a.advance(.4); }
+  assert.deepEqual(outs.map(v=>v.buffer.voiceKey),['girl-skill']);
+  assert.equal(words(a.cue(s=>s.ultimate('girl','freeze',true,'high'))).length,0,'short cooldown protects the mix');
+  a.sfx.endUltimate(); a.advance(14.2);
+  const official = words(a.cue(s=>s.ultimate('office','freeze',true,'launch')));
+  assert.equal(official.length,1);
+  assert.equal(official[0].buffer.voiceKey,'office-ult');
+  assert.ok(official[0].begin > a.ctx.currentTime);
+  a.sfx.voiceEnabled=false;
+  assert.ok(official[0].end <= a.ctx.currentTime+.017,'stop even before a delayed voice starts');
+  a.sfx.voiceEnabled=true;
+  a.sfx.endUltimate(); a.advance(14.25);
+  assert.equal(words(a.cue(s => s.ultimate('office','freeze',false,'remote'))).length,0);
+  a.sfx.endUltimate(); a.sfx.enabled=false; a.advance(.4);
+  assert.equal(a.cue(s => s.ultimate('office','freeze',true,'mute')).length,0,'master mute overrides speech');
+  assert.equal(a.requestedClips.length,6,'toggling an already loaded voice does not fetch again');
+});
+
+
+test('trusted touchend resumes an initially suspended context even if Safari already left a resume pending', async () => {
+  for (const webkit of [false,true]) {
+    const a = harness('suspended', webkit, false, true);
+    a.sfx.unlock();
+    assert.equal(a.ctx.state,'suspended');
+    assert.equal(a.ctx.resumeCalls,webkit?1:0);
+    assert.ok(a.activationListeners>0);
+    a.gesture('touchend',false);
+    assert.equal(a.ctx.resumeCalls,webkit?1:0,'untrusted event cannot start audio');
+    a.gesture('touchend',true);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(a.ctx.state,'running');
+    assert.equal(a.ctx.resumeCalls,webkit?2:1);
+    assert.equal(a.activationListeners,0,'listeners removed once native audio is running');
+    assert.ok(a.cue(s=>s.skill('duo','duo_s1','release')).length>0);
+  }
 });

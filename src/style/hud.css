@@ -682,8 +682,8 @@
   display: none;
 }
 
-.stamina-line[hidden] { display: none; }
-.stamina-meter {
+.mana-line[hidden], .stamina-line[hidden] { display: none; }
+.mana-meter, .stamina-meter {
   position: relative;
   flex: 1 1 auto;
   height: 4px;
@@ -692,20 +692,22 @@
   border-radius: 3px;
   background: rgba(255,255,255,.1);
 }
-.stamina-fill {
+.mana-fill, .stamina-fill {
   position: absolute;
   inset: 0;
   transform-origin: left center;
-  background: linear-gradient(90deg,#46c8ad,#a4eca6);
   transition: transform .1s linear;
 }
-.stamina-text {
-  min-width: 53px;
-  color: #c8f4da;
+.mana-fill { background: linear-gradient(90deg,#518cf9,#72d4ff); }
+.stamina-fill { background: linear-gradient(90deg,#46c8ad,#a4eca6); }
+.mana-text, .stamina-text {
+  min-width: 61px;
   font-size: 9px;
   line-height: 1.15;
   text-align: right;
   white-space: nowrap;
 }
+.mana-text { color: #c0e5ff; }
+.stamina-text { color: #c8f4da; }
 .stamina-line.exhausted .stamina-fill { background: #efac63; }
 .stamina-line.exhausted .stamina-text { color: #ffd19e; }

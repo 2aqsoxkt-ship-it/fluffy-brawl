@@ -129,12 +129,16 @@ test('Duo S3 pounce physically closes distance on contact; return anchor is a se
     assert.ok(s.players[0].x>.65);
     return {m,s};
   };
-  const one=setup(); const oldStamina=one.m.players[0].stamina;
+  const one=setup(); const before=one.m.players[0];
+  before.mana = 0;
+  before.manaDelay = 2;
+  const oldStamina=before.stamina;
   input(one.m,{s3:true});
   const result=stepMatch(one.m);
   assert.ok(cue(result,'landing-perch','trigger'));
   assert.ok(Math.abs(result.players[0].x)<.03);
   assert.equal(one.m.players[0].stamina,oldStamina);
+  assert.equal(one.m.players[0].mana,0,'paid first cast gives a free return even at zero mana');
   assert.ok(result.players[0].cd3>0);
   assert.equal(result.players[0].mechanicReady,undefined);
 

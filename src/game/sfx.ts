@@ -1,5 +1,9 @@
 import type { CharId } from '../shared/types.js';
-import { foleySignature, layer, makeFoleyBuffer, ULTIMATE_FOLEY } from './combat-foley.js';
+import { foleySignature, layer, makeFoleyBuffer, mechanicFoley, ULTIMATE_FOLEY, UTILITY_FOLEY } from './combat-foley.js';
+import { COMBAT_VOICES } from './combat-voice.js';
+import type { VoiceClip } from './combat-voice.js';
+import type { SkillMechanicCue, SkillMechanicId } from '../shared/skill-mechanics.js';
+import type { UtilityId } from '../shared/utility.js';
 import type { FoleyCue, FoleyMaterial } from './combat-foley.js';
 
 export type SkillSoundPhase = 'windup' | 'release' | 'whiff';
@@ -14,12 +18,14 @@ export interface ImpactSoundDetails {
   local?: boolean;
 }
 
-type Bus = 'combat' | 'cinematic';
+type Bus = 'combat' | 'cinematic' | 'voice';
 type Voice = { source: AudioBufferSourceNode; gain: GainNode; bus: Bus; end: number };
 const FLOOR = 0.0001;
 const COMBAT_SOFT_LIMIT = 10;
 const COMBAT_LIMIT = 15;
 const CINEMATIC_LIMIT = 12;
+const VOICE_GAP = 14;
+const VOICE_MAX_LENGTH = .70;
 
 /** 原创合成音效。游戏状态决定起手、命中和停顿的时机，音频不驱动战斗。 */
 export class Sfx {
@@ -29,9 +35,21 @@ export class Sfx {
   private master: GainNode | null = null;
   private combat: GainNode | null = null;
   private cinematic: GainNode | null = null;
+  private spoken: GainNode | null = null;
+  private speechEnabled = true;
+  private readonly speech = new Map<VoiceClip, AudioBuffer>();
+  private readonly speechPending = new Map<VoiceClip, Promise<void>>();
+  private readonly speechFailures = new Set<VoiceClip>();
+  private nextSpeechAt = -Infinity;
+  private signatureReleases = 0;
+  private lastAccent = -Infinity;
   private readonly foley = new Map<FoleyMaterial, AudioBuffer>();
   private sampleCursor = 0;
   private resuming = false;
+  private waitingForGesture = false;
+  private readonly onAudioGesture = (event: Event) => {
+    if (event.isTrusted) this.resumeAudio(true);
+  };
   private readonly holds = new Set<string>();
   private readonly voices = new Set<Voice>();
   private readonly last: Partial<Record<ImpactSound, number>> = {};
@@ -42,6 +60,15 @@ export class Sfx {
     this.audioEnabled = value;
     this.setMaster();
     if (!value) this.stopVoices();
+    else this.primeSpeech();
+  }
+
+  get voiceEnabled(): boolean { return this.speechEnabled; }
+  set voiceEnabled(value: boolean) {
+    if (value === this.speechEnabled) return;
+    this.speechEnabled = value;
+    if (!value) this.stopVoices('voice');
+    else this.primeSpeech();
   }
 
   get volume(): number { return this.mixVolume; }
@@ -62,6 +89,7 @@ export class Sfx {
         const master = ctx.createGain();
         const combat = ctx.createGain();
         const cinematic = ctx.createGain();
+        const spoken = ctx.createGain();
         const limiter = ctx.createDynamicsCompressor();
         limiter.threshold.value = -10;
         limiter.knee.value = 8;
@@ -72,27 +100,81 @@ export class Sfx {
         combat.gain.value = this.holds.size ? 0 : 1;
         combat.connect(limiter);
         cinematic.connect(limiter);
+        spoken.connect(limiter);
         limiter.connect(master).connect(ctx.destination);
         this.ctx = ctx;
         this.master = master;
         this.combat = combat;
         this.cinematic = cinematic;
+        this.spoken = spoken;
+        this.primeSpeech();
       } catch {
         return; // 无可用音频设备时仍可游玩。
       }
     }
-    if (this.ctx.state === 'running' || this.ctx.state === 'closed' || this.resuming) return;
-    this.resuming = true;
-    void this.ctx.resume().catch(() => {}).finally(() => { this.resuming = false; });
+    this.resumeAudio(false);
+  }
+
+  private gestureRetry(on: boolean) {
+    if (typeof window.addEventListener !== 'function' || this.waitingForGesture === on) return;
+    this.waitingForGesture = on;
+    for (const event of ['pointerup', 'touchend', 'click', 'keydown']) {
+      if (on) window.addEventListener(event, this.onAudioGesture, { capture: true, passive: true });
+      else window.removeEventListener(event, this.onAudioGesture, true);
+    }
+  }
+
+  private resumeAudio(fromGesture: boolean) {
+    const ctx = this.ctx;
+    if (!ctx || ctx.state === 'closed') return;
+    if (ctx.state === 'running') {
+      this.gestureRetry(false);
+      return;
+    }
+    // Touch pointerdown may run before activation. Browsers that leave a
+    // resume promise pending still get a retry on the real end/click event.
+    this.gestureRetry(true);
+    if (!fromGesture && (this.resuming || window.navigator?.userActivation?.isActive === false)) return;
+    try {
+      this.resuming = true;
+      void ctx.resume().then(() => {
+        if (ctx.state === 'running') this.gestureRetry(false);
+      }).catch(() => {}).finally(() => { this.resuming = false; });
+    } catch {
+      this.resuming = false;
+    }
   }
 
   skill(charId: CharId, skillId: string, phase: SkillSoundPhase = 'windup', local = true) {
     const sig = foleySignature(charId, skillId);
     if (phase === 'whiff') {
-      this.play([layer(sig.air, .18, .104)], local ? .74 : .38);
-    } else {
-      this.play(sig[phase], local ? 1 : .48);
+      this.play([layer(sig.air, .15, .086, 0, .96)], local ? .74 : .38);
+      return;
     }
+    const played = this.play(sig[phase], local ? 1 : .46);
+    // Only one signature per hero speaks, every third actual local release.
+    if (played && local && phase === 'release' && this.voiceEnabled &&
+        (skillId === charId + '_s3' || skillId === charId + '_s3:alt') && ++this.signatureReleases % 3 === 0) {
+      this.speak(COMBAT_VOICES[charId].signature, .035, .38);
+    }
+  }
+
+  mechanic(id: SkillMechanicId, phase: SkillMechanicCue, local = true) {
+    const now = this.ctx?.currentTime;
+    if (now === undefined || now - this.lastAccent < .080) return;
+    const cue = mechanicFoley(id, phase);
+    if (cue && this.play(cue, local ? .84 : .36)) this.lastAccent = now;
+  }
+
+  utility(id: UtilityId, local = true) {
+    this.play(UTILITY_FOLEY[id], local ? .86 : .43);
+  }
+
+  impactSurface(kind: string) {
+    this.play(kind === 'coffee'
+      ? [layer('splash', .23, .109, 0, .92), layer('cloth', .10, .080, .022)]
+      : [layer('wood', .24, .092, 0, .84), layer('paper', .21, .100, .016), layer('felt', .15, .093, .042)],
+    .75);
   }
 
   impact(kind: ImpactSound, details: ImpactSoundDetails = {}) {
@@ -107,15 +189,15 @@ export class Sfx {
     let critical = false;
     switch (kind) {
       case 'block':
-        layers = [layer('wood', .36, .081, 0, 1.20), layer('strap', .18, .070, .016)];
+        layers = [layer('wood', .39, .084, 0, .96), layer('strap', .12, .064, .024, .94)];
         break;
       case 'guardbreak':
         critical = true;
-        layers = [layer('wood', .42, .096), layer('paper', .38, .13, .014, .88), layer('felt', .32, .105, .051)];
+        layers = [layer('wood', .39, .084, 0, 1.02), layer('paper', .24, .122, .018, .88), layer('felt', .40, .114, .053, .89)];
         break;
       case 'counter':
         critical = true;
-        layers = [layer('strap', .28, .075), layer('glove', .35, .077, .048, 1.12), layer('cloth', .14, .084, .024)];
+        layers = [layer('strap', .23, .073, 0, 1.04), layer('glove', .32, .069, .048, 1.05), layer('cloth', .17, .090, .021)];
         break;
       default: {
         const incoming = kind === 'take';
@@ -124,10 +206,10 @@ export class Sfx {
         const sig = details.charId && details.skill === details.charId + '_ult'
           ? ULTIMATE_FOLEY[details.charId].hit : foleySignature(details.charId, details.skill).hit;
         const contact = incoming
-          ? [layer('felt', heavy ? .65 : .54, heavy ? .142 : .108, 0, heavy ? .85 : .97),
-            layer('cloth', heavy ? .29 : .21, .092, .013, .88), { ...sig, gain: sig.gain * .44 }]
-          : [layer(heavy ? 'felt' : 'glove', (heavy ? .64 : .51) + chain * .025, heavy ? .122 : .080, 0, heavy ? .94 : 1.06),
-            layer(heavy ? 'sole' : 'cloth', heavy ? .24 : .14, heavy ? .101 : .074, .016), sig];
+          ? [layer('felt', heavy ? .59 : .47, heavy ? .145 : .113, 0, heavy ? .83 : .93),
+            layer('cloth', heavy ? .25 : .18, .096, .014, .85), { ...sig, gain: sig.gain * .35 }]
+          : [layer(heavy ? 'felt' : 'glove', (heavy ? .59 : .45) + chain * .018, heavy ? .125 : .081, 0, heavy ? .89 : 1.00),
+            layer(heavy ? 'sole' : 'cloth', heavy ? .23 : .13, heavy ? .103 : .071, .017), { ...sig, gain: sig.gain * .84 }];
         layers = contact;
       }
     }
@@ -135,6 +217,7 @@ export class Sfx {
   }
 
   ultimate(charId: CharId, phase: UltimateSoundPhase, local = true, key = charId as string) {
+    const hadHold = this.holds.has(key);
     if (phase === 'freeze') {
       if (this.holds.has(key)) return;
       if (!this.holds.size) {
@@ -143,10 +226,11 @@ export class Sfx {
       }
       this.holds.add(key);
     } else {
-      const hadHold = this.holds.delete(key);
+      this.holds.delete(key);
       if (hadHold && !this.holds.size) this.duckCombat(false);
     }
-    this.play(ULTIMATE_FOLEY[charId][phase], local ? 1 : .64, 'cinematic');
+    const played = this.play(ULTIMATE_FOLEY[charId][phase], local ? .96 : .60, 'cinematic');
+    if (played && local && !hadHold) this.speak(COMBAT_VOICES[charId].ultimate, phase === 'freeze' ? .052 : .021, .48);
   }
 
   /** 回合退出时静默清理。传入键可中止单个尚未释放的大招。 */
@@ -159,6 +243,7 @@ export class Sfx {
     this.stopVoices();
     this.duckCombat(false);
     for (const k of Object.keys(this.last) as ImpactSound[]) delete this.last[k];
+    this.lastAccent = -Infinity;
   }
 
   hit(heavy = false) { this.impact('deal', { heavy }); }
@@ -171,7 +256,7 @@ export class Sfx {
   ready() { this.play([layer('wood', .16, .075), layer('latch', .17, .072, .092, 1.07)]); }
 
   private canPlay(bus: Bus) {
-    return this.enabled && this.volume > 0 && this.ctx?.state === 'running' && (bus === 'cinematic' || !this.holds.size);
+    return this.enabled && this.volume > 0 && this.ctx?.state === 'running' && (bus !== 'combat' || !this.holds.size);
   }
 
   private moveGain(node: GainNode | null, value: number, span: number) {
@@ -203,6 +288,53 @@ export class Sfx {
     voice.source.onended = null;
     voice.source.disconnect();
     voice.gain.disconnect();
+  }
+
+  private primeSpeech() {
+    if (!this.ctx || !this.enabled || !this.voiceEnabled || typeof window.fetch !== 'function') return;
+    const names = Object.values(COMBAT_VOICES).flatMap(entry => [entry.signature, entry.ultimate]);
+    // These small local assets load asynchronously; first actions never wait for speech.
+    for (const name of names) this.loadSpeech(name);
+  }
+
+  private loadSpeech(name: VoiceClip) {
+    const ctx = this.ctx;
+    if (!ctx || this.speech.has(name) || this.speechPending.has(name) || this.speechFailures.has(name)) return;
+    const url = 'assets/combat-voice/' + name + '.mp3?v=1';
+    const pending = window.fetch(url, { credentials: 'same-origin' }).then(async response => {
+      if (!response.ok) throw Error('Voice file unavailable');
+      const data = await response.arrayBuffer();
+      const sample = await new Promise<AudioBuffer>((resolve, reject) => {
+        const decoding = ctx.decodeAudioData(data, resolve, reject);
+        if (decoding && typeof decoding.then === 'function') void decoding.then(resolve, reject);
+      });
+      if (sample.duration > .04 && sample.duration <= VOICE_MAX_LENGTH + .04) this.speech.set(name, sample);
+      else this.speechFailures.add(name);
+    }).catch(() => { this.speechFailures.add(name); }).finally(() => this.speechPending.delete(name));
+    this.speechPending.set(name, pending);
+  }
+
+  private speak(name: VoiceClip, delay: number, level: number) {
+    const ctx = this.ctx, output = this.spoken, sample = this.speech.get(name);
+    if (!ctx || !output || !sample || !this.voiceEnabled || !this.canPlay('voice') || ctx.currentTime < this.nextSpeechAt) return;
+    const start = ctx.currentTime + delay;
+    const duration = Math.min(sample.duration, VOICE_MAX_LENGTH);
+    const end = start + duration;
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(0, start);
+    gain.gain.linearRampToValueAtTime(level, start + .012);
+    gain.gain.setValueAtTime(level, end - .028);
+    gain.gain.linearRampToValueAtTime(0, end);
+    gain.connect(output);
+    const source = ctx.createBufferSource();
+    source.buffer = sample;
+    source.connect(gain);
+    const voice: Voice = { source, gain, bus: 'voice', end };
+    this.voices.add(voice);
+    source.onended = () => this.retire(voice);
+    source.start(start);
+    source.stop(end);
+    this.nextSpeechAt = start + VOICE_GAP;
   }
 
   private play(layers: FoleyCue, level = 1, bus: Bus = 'combat', critical = false): boolean {

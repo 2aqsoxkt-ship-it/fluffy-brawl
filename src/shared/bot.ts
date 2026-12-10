@@ -2,7 +2,8 @@ import { ULT_COST } from './constants.js';
 import { getChar } from './characters.js';
 import type { InputFrame } from './types.js';
 import type { MatchState } from './sim.js';
-import { nearestEnemy } from './sim.js';
+import { emergencySkillSlot, nearestEnemy, hasMana } from './sim.js';
+import { activeStatus } from './status-effects.js';
 import { barrierContact, nearStageEdge, stageBarrierWaypoint } from './stages.js';
 
 /** 简易行为树 AI：接近 → 立回 → 出招 → 撤退，供人机与断线托管使用 */
@@ -48,6 +49,16 @@ export class BotBrain {
     if (this.skillCd > 0) this.skillCd -= 1;
     if (this.dodgeCd > 0) this.dodgeCd -= 1;
     if (this.timer > 0) this.timer -= 1;
+
+    // Self-cleanse remains useful even when no opponent is currently visible.
+    const desk = p.kit.skills[1];
+    if (emergencySkillSlot(m, p) === 1) return { ...blank, s2: true };
+    const free = p.action === 'idle' || p.action === 'run' || p.action === 'dash' || p.action === 'guard';
+    if (desk.support === 'desk-cleanse' && free && m.worldTick >= p.ultimateControlUntil &&
+        p.cd[1] <= 0 && hasMana(p, desk.manaCost) &&
+        (p.slowMul > .29 || activeStatus(p.statuses, 'poisoned', m.worldTick) || activeStatus(p.statuses, 'disarmed', m.worldTick))) {
+      return { ...blank, s2: true };
+    }
 
     const foe = nearestEnemy(m, p, 40);
     if (!foe) {
@@ -152,9 +163,21 @@ export class BotBrain {
     }
 
     const input: InputFrame = { ...blank, mx, mz, dash: dash && !p.sprintLock };
-    const canSkill = (i: number) => p.cd[i] <= 0 && p.stamina >= p.kit.skills[i].staminaCost;
+    const canSkill = (i: number) => p.cd[i] <= 0 && hasMana(p, p.kit.skills[i].manaCost);
 
     const foeAttacking = foe.act !== null && foe.action !== 'idle';
+    const selfSupport = p.kit.skills[0].support;
+    if (free && canSkill(0) && this.skillCd <= 0) {
+      const guardApproach = selfSupport === 'relay-shield' && d < 4 && foeAttacking &&
+        !activeStatus(p.statuses, 'relayShield', m.worldTick);
+      const acceleration = selfSupport === 'light-step' && Math.hypot(mx, mz) > .55 && edge.clearance > 2.9 &&
+        (this.mode === 'retreat' && d < 5 || this.mode === 'approach' && d >= 4 && d < 9);
+      if (guardApproach || acceleration) {
+        input.s1 = true;
+        this.skillCd = 24;
+        return input;
+      }
+    }
     if (foeAttacking && d < 2.9 && this.dodgeCd <= 0) {
       const rRoll = Math.random();
       if (rRoll < 0.18 * this.difficulty && p.dodgeCharges > 0) {
@@ -187,7 +210,7 @@ export class BotBrain {
       }
     }
 
-    if (p.energy >= ULT_COST && p.stamina >= p.kit.ult.staminaCost && d < 4.4 && Math.random() < 0.5) {
+    if (p.energy >= ULT_COST && hasMana(p, p.kit.ult.manaCost) && d < 4.4 && Math.random() < 0.5) {
       input.ult = true;
       return input;
     }
@@ -195,7 +218,7 @@ export class BotBrain {
     if (d < 9.5 && this.skillCd <= 0 && Math.random() < 0.42 * this.difficulty) {
       const ready = [0, 1, 2].filter((idx) => {
         const skill = p.kit.skills[idx];
-        return canSkill(idx) && d < (skill.aim ? skill.range * 0.92 : Math.min(3.0, skill.range + 0.55));
+        return !skill.support && canSkill(idx) && d < (skill.aim ? skill.range * 0.92 : Math.min(3.0, skill.range + 0.55));
       });
       if (ready.length > 0) {
         const pick = ready[Math.floor(Math.random() * ready.length)];

@@ -29,7 +29,7 @@ async function loadTs(file, globals = {}, modules = {}) {
 }
 
 const castReadiness = await loadTs('../src/game/cast-readiness.ts', {}, {
-  '../shared/constants.js': { ULT_COST: 100 },
+  '../shared/constants.js': { MANA_MAX: 100, ULT_COST: 100 },
 });
 const skillTargetImports = {
   '../shared/skill-mechanics.js': await loadTs('../src/shared/skill-mechanics.ts'),

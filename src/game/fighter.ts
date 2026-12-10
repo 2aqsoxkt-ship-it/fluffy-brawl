@@ -30,6 +30,7 @@ export interface ViewSnap {
   actionCastId?: number;
   actionTiming?: CombatMotionInput['actionTiming'];
   braced?: boolean;
+  relayShield?: boolean;
   skill: string;
   loadout?: SkillLoadout;
   comboIndex: number;
@@ -402,13 +403,15 @@ export class FighterView {
     this.root.visible = visible;
     // 格挡时亮起明显蓝盾光罩；无敌帧用柔和光晕提示
     const guarding = snap.alive && act.action === 'guard';
-    const shieldOn = guarding || (snap.alive && snap.invuln > 0 && snap.action !== 'dodge');
+    const skillShield = Boolean(snap.alive && snap.relayShield);
+    const shieldOn = guarding || skillShield || (snap.alive && snap.invuln > 0 && snap.action !== 'dodge');
     const shieldMat = this.shield.material as THREE.SpriteMaterial;
+    shieldMat.color.setHex(skillShield && !guarding ? 0xffd892 : 0x8fe8ff);
     shieldMat.opacity = guarding
       ? 0.55 + Math.sin(now * 14) * 0.1
-      : shieldOn
-        ? 0.1 + Math.sin(now * 10) * 0.04
-        : Math.max(0, shieldMat.opacity - dt * 4);
+      : skillShield ? .32 + Math.sin(now * 8) * .055
+      : shieldOn ? .1 + Math.sin(now * 10) * .04
+      : Math.max(0, shieldMat.opacity - dt * 4);
     this.shield.scale.setScalar(guarding ? 3.05 : 2.8);
     this.shield.visible = shieldOn || shieldMat.opacity > 0.01;
     if (this.tag.visible) this.tag.position.y = this.baseHeight + 0.3;

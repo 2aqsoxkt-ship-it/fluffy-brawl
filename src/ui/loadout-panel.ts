@@ -1,7 +1,7 @@
 import { getChar } from '../shared/characters.js';
 import { getSkillMechanic, getSkillTargeting } from '../shared/skill-mechanics.js';
 import {
-  DEFAULT_SKILL_LOADOUT, normalizeSkillLoadout, resolveLoadout, SKILL_SLOTS, skillOptions,
+  DEFAULT_SKILL_LOADOUT, normalizeSkillLoadout, resolveLoadout, SKILL_SLOTS, skillPicks,
   sparingSkillLoadout,
 } from '../shared/loadouts.js';
 import type { SkillLoadout, SkillSlot, SkillVariant } from '../shared/loadouts.js';
@@ -36,7 +36,7 @@ export function openLoadoutPanel(options: LoadoutPanelOptions): () => void {
     <section class="loadout-panel" role="dialog" aria-modal="true" aria-labelledby="loadout-title" aria-describedby="loadout-intro">
       <header class="loadout-head">
         <div><p class="loadout-kicker">个人配招</p><h2 id="loadout-title"></h2>
-          <p id="loadout-intro">每个槽位任选一招。体力不足时不能出招，大招还要攒满能量。</p></div>
+          <p id="loadout-intro">每个槽位任选一招。技能消耗蓝量，大招还要攒满能量。</p></div>
         <button type="button" class="loadout-close" data-loadout-action="close" aria-label="关闭配招">×</button>
       </header>
       <div class="loadout-slots" role="group" aria-label="技能槽位"></div>
@@ -44,7 +44,7 @@ export function openLoadoutPanel(options: LoadoutPanelOptions): () => void {
       <footer class="loadout-footer">
         <div class="loadout-presets">
           <button type="button" data-loadout-action="default">恢复默认</button>
-          <button type="button" data-loadout-action="sparing">省力预设</button>
+          <button type="button" data-loadout-action="sparing">省蓝预设</button>
         </div>
         <p class="loadout-summary" role="status" aria-live="polite"></p>
         <button type="button" class="loadout-apply" data-loadout-action="apply">应用配招</button>
@@ -80,17 +80,17 @@ export function openLoadoutPanel(options: LoadoutPanelOptions): () => void {
       buttons[i].name.textContent = skills[i].name;
       buttons[i].button.setAttribute('aria-pressed', String(i === slot));
     }
-    summary.textContent = `体力：${skills.map((s) => s.staminaCost).join(' / ')} · 大招 ${ult.staminaCost}`;
+    summary.textContent = `蓝量：${skills.map((s) => s.manaCost).join(' / ')} · 大招 ${ult.manaCost}`;
   };
 
   const renderChoices = () => {
     choices.setAttribute('aria-label', `${SLOT_NAMES[slot]}方案`);
     closeSkillVideos(overlay);
     choices.replaceChildren();
-    const defs = skillOptions(char.id, slot);
-    for (const i of [0, 1] as const) {
-      const pick = i === 0 ? 'base' : 'alt';
-      const card = optionCard(defs[i], pick, draft[slot] === pick);
+    const defs = skillPicks(char.id, slot);
+    choices.classList.toggle('has-support', defs.some(p => p.variant === 'support'));
+    for (const { variant: pick, skill } of defs) {
+      const card = optionCard(skill, pick, draft[slot] === pick);
       card.querySelector('input')!.addEventListener('change', () => {
         const next: [SkillVariant, SkillVariant, SkillVariant] = [...draft];
         next[slot] = pick;
@@ -100,7 +100,7 @@ export function openLoadoutPanel(options: LoadoutPanelOptions): () => void {
       const wrapper = document.createElement('div');
       wrapper.className = 'loadout-option-wrap';
       wrapper.append(card);
-      mountSkillVideo(wrapper, { charId: char.id, slot, variant: pick, label: defs[i].name });
+      mountSkillVideo(wrapper, { charId: char.id, slot, variant: pick, label: skill.name });
       choices.append(wrapper);
     }
   };
@@ -170,7 +170,8 @@ function optionCard(skill: SkillDef, variant: SkillVariant, checked: boolean): H
   copy.className = 'loadout-option-copy';
   const version = document.createElement('span');
   version.className = 'loadout-version';
-  version.textContent = variant === 'base' ? '原版' : '变招';
+  version.textContent = variant === 'base' ? '原版' : variant === 'alt' ? '变招' : '增益 · 无伤害';
+  label.classList.toggle('loadout-support', variant === 'support');
   const title = document.createElement('strong');
   title.textContent = `${skill.icon} ${skill.name}`;
   const target = getSkillTargeting(skill.id);
@@ -178,11 +179,11 @@ function optionCard(skill: SkillDef, variant: SkillVariant, checked: boolean): H
   metrics.className = 'loadout-metrics';
   for (const stat of [
     target.label,
-    `体力 ${skill.staminaCost}`,
-    `基础伤害 ${skill.dmg}${skill.hits > 1 ? '×' + skill.hits : ''}`,
+    `蓝量 ${skill.manaCost}`,
+    ...(variant === 'support' ? [] : [`基础伤害 ${skill.dmg}${skill.hits > 1 ? '×' + skill.hits : ''}`]),
     `冷却 ${round(skill.cd)} 秒`,
     `起手 ${round(skill.windup)} 秒`,
-    `招距 ${round(skill.range)} 米`,
+    ...(variant === 'support' ? [] : [`招距 ${round(skill.range)} 米`]),
   ]) {
     const spec = document.createElement('span');
     spec.textContent = stat;

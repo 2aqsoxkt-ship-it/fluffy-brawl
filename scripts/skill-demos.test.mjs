@@ -13,9 +13,10 @@ const events = shot => shot.frames.flatMap(f => f.events);
 const folder = new URL('../public/assets/skill-demos/', import.meta.url);
 
 test('all 21 instructional replays cast their real skill and separately verify the shown defense', () => {
-  assert.equal(demos.size, 21);
-  assert.equal(new Set([...demos.values()].map(d => d.mechanicId)).size, 21);
-  for (const d of demos.values()) {
+  const damage = [...demos.values()].filter(d => !d.support);
+  assert.equal(damage.length, 21);
+  assert.equal(new Set(damage.map(d => d.mechanicId)).size, 21);
+  for (const d of damage) {
     const castsOfPlayer = shot => events(shot).filter(e => e.src === 'p' && (e.t === 'cast' || e.t === 'ult'));
     assert.ok(castsOfPlayer(d.hit).length, d.id);
     assert.ok(castsOfPlayer(d.defense).length, d.id);
@@ -41,7 +42,17 @@ test('new status and variant examples show their recorded outcome, not a generic
   assert.ok(events(demos.get('girl-3-alt').hit).some(e => e.t === 'mechanic' && e.mechanic === 'air-brake' && e.cue === 'trigger'));
 });
 
-test('all 21 mobile MP4 assets are verified, lightweight, and stored at their lazy URLs', () => {
+test('three support videos record the real buff and never deal damage', () => {
+  const supporters = [...demos.values()].filter(d => d.support);
+  assert.equal(supporters.length, 3);
+  for (const d of supporters) {
+    for (const shot of [d.hit, d.defense]) {
+      assert.ok(events(shot).some(e => e.src === 'p' && e.t === 'support' && e.kind === d.mechanicId), d.id);
+      assert.ok(!events(shot).some(e => e.src === 'p' && e.t === 'hit'), d.id);
+    }
+  }
+});
+test('all 24 mobile MP4 assets are verified, lightweight, and stored at their lazy URLs', () => {
   const filenames = readdirSync(folder).filter(f => f.endsWith('.mp4')).sort();
   const ids = [...demos.keys()].sort();
   assert.deepEqual(filenames, ids.map(id => id + '.mp4'));
@@ -58,5 +69,5 @@ test('all 21 mobile MP4 assets are verified, lightweight, and stored at their la
     assert.ok(data.length < 600_000, id);
     total += data.length;
   }
-  assert.ok(total < 8_500_000, 'keep the complete set under 8.5 MB');
+  assert.ok(total < 9_100_000, 'keep the complete set under 9.1 MB');
 });

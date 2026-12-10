@@ -38,7 +38,7 @@ async function harness(waapi = true) {
       if (!this.cached.has(key)) {
         const el = new Element();
         el.parentElement = new Element();
-        if (key === '.stamina-meter') el.parentElement.hidden = true;
+        if (key === '.stamina-meter' || key === '.mana-meter') el.parentElement.hidden = true;
         this.cached.set(key, el);
       }
       return this.cached.get(key);
@@ -59,8 +59,8 @@ async function harness(waapi = true) {
   });
   const imports = {
     three: THREE,
-    '../shared/characters.js': { getChar: () => ({ hp: 100, color: '#fff' }) },
-    '../shared/constants.js': { STAMINA_MAX: 100, ULT_COST: 100 },
+    '../shared/characters.js': { getChar: () => ({ hp: 100, color: '#fff', ult: { manaCost: 32 } }) },
+    '../shared/constants.js': { MANA_MAX: 100, STAMINA_MAX: 100, ULT_COST: 100 },
   };
   const source = stripTypeScriptTypes(readFileSync(new URL('../src/ui/hud.ts', import.meta.url), 'utf8'), { mode: 'transform' });
   const mod = new vm.SourceTextModule(source, { context });
@@ -80,7 +80,7 @@ async function harness(waapi = true) {
     for (const f of scheduled) f();
   };
   const snap = () => ({ timeLeft: 89.8, phase: 'fight', rules: { lives: 2, durationSec: 90 },
-    players: roster.map(({ id }) => ({ id, hp: 100, maxHp: 100, lives: 2, alive: true, energy: 0, shield: 100, stamina: 100 })) });
+    players: roster.map(({ id }) => ({ id, hp: 100, maxHp: 100, lives: 2, alive: true, energy: 0, shield: 100, mana: 100, maxMana: 100, stamina: 100 })) });
   return { hud, counts, clearCounts, snap, advance };
 }
 
@@ -104,6 +104,15 @@ test('meter, KO, round, stamina support and ghost trail still update, and the tr
   hud.update(changed, 'a');
   const own = hud.cards.get('a'), foe = hud.cards.get('b');
   assert.equal(own.hp.style.transform, 'scaleX(0.4)');
+  assert.equal(own.energyText.textContent, '大招就绪');
+  assert.equal(own.manaText.textContent, '蓝量 100/100');
+  changed.players[0].mana = 27;
+  hud.update(changed, 'a');
+  assert.equal(own.manaText.textContent, '蓝量 27/100');
+  assert.equal(own.manaFill.style.transform, 'scaleX(0.27)');
+  assert.equal(own.energyText.textContent, '大招缺蓝');
+  changed.players[0].mana = 32;
+  hud.update(changed, 'a');
   assert.equal(own.energyText.textContent, '大招就绪');
   assert.equal(own.shield.style.transform, 'scaleX(0.5)');
   assert.equal(own.staminaText.textContent, '松开冲刺');

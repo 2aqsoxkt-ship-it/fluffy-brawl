@@ -30,7 +30,7 @@ const skill = (s: Partial<SkillDef> & Pick<SkillDef, 'id' | 'name' | 'icon' | 'c
   projSpeed: 18,
   slow: 0,
   slowDur: 0,
-  staminaCost: 18,
+  manaCost: 18,
   tags: [],
   ...s,
   aim: canDragSkill(s.id),
@@ -65,7 +65,7 @@ export const CHARS: CharacterDef[] = [
     skills: [
       skill({
         id: 'duo_s1',
-        staminaCost: 18,
+        manaCost: 18,
         name: '汪汪铁山靠',
         icon: '🐶',
         cd: 5,
@@ -85,7 +85,7 @@ export const CHARS: CharacterDef[] = [
       }),
       skill({
         id: 'duo_s2',
-        staminaCost: 15,
+        manaCost: 15,
         name: '抛猫导弹',
         icon: '🐱',
         cd: 6.5,
@@ -105,7 +105,7 @@ export const CHARS: CharacterDef[] = [
       }),
       skill({
         id: 'duo_s3',
-        staminaCost: 24,
+        manaCost: 24,
         name: '猫狗飞扑',
         icon: '🐾',
         cd: 5.5,
@@ -126,7 +126,7 @@ export const CHARS: CharacterDef[] = [
     ],
     ult: {
       id: 'duo_ult',
-      staminaCost: 32,
+      manaCost: 32,
       name: '拆家龙卷风',
       dur: 2.3,
       hits: 7,
@@ -168,7 +168,7 @@ export const CHARS: CharacterDef[] = [
     skills: [
       skill({
         id: 'office_s1',
-        staminaCost: 22,
+        manaCost: 22,
         name: '转椅大风车',
         icon: '🪑',
         cd: 6,
@@ -190,7 +190,7 @@ export const CHARS: CharacterDef[] = [
       }),
       skill({
         id: 'office_s2',
-        staminaCost: 16,
+        manaCost: 16,
         name: '热美式泼洒',
         icon: '☕',
         cd: 7.5,
@@ -210,7 +210,7 @@ export const CHARS: CharacterDef[] = [
       }),
       skill({
         id: 'office_s3',
-        staminaCost: 28,
+        manaCost: 28,
         name: '需求弹窗炮',
         icon: '💻',
         cd: 7.5,
@@ -231,7 +231,7 @@ export const CHARS: CharacterDef[] = [
     ],
     ult: {
       id: 'office_ult',
-      staminaCost: 32,
+      manaCost: 32,
       name: '周一早会 · 激光火箭冲刺',
       dur: 1.9,
       hits: 6,
@@ -273,7 +273,7 @@ export const CHARS: CharacterDef[] = [
     skills: [
       skill({
         id: 'girl_s1',
-        staminaCost: 14,
+        manaCost: 14,
         name: '疾风滑铲',
         icon: '💨',
         cd: 4.2,
@@ -292,7 +292,7 @@ export const CHARS: CharacterDef[] = [
       }),
       skill({
         id: 'girl_s2',
-        staminaCost: 24,
+        manaCost: 24,
         name: '斜挎包重甩',
         icon: '🎒',
         cd: 6.8,
@@ -312,7 +312,7 @@ export const CHARS: CharacterDef[] = [
       }),
       skill({
         id: 'girl_s3',
-        staminaCost: 20,
+        manaCost: 20,
         name: '升龙旋风踢',
         icon: '⚡',
         cd: 5.2,
@@ -333,7 +333,7 @@ export const CHARS: CharacterDef[] = [
     ],
     ult: {
       id: 'girl_ult',
-      staminaCost: 32,
+      manaCost: 32,
       name: '霓虹七连乱舞',
       dur: 2.6,
       hits: 8,

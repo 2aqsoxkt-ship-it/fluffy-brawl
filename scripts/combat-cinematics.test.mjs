@@ -43,7 +43,8 @@ test('ultimate freezes exactly fifteen world frames, preserves timers and an in-
   other.counterT = 5;
   ult.energy = 100;
   const before = { tick: m.tick, worldTick: m.worldTick, time: m.timeLeftTicks, flight: m.projs[0].t,
-    chip: m.upgradeChipDelay, cd: p.cd[1], stamina: ult.stamina, act: p.actT, pos: m.players.map(x => ({ ...x.pos })) };
+    chip: m.upgradeChipDelay, cd: p.cd[1], mana: ult.mana, stamina: ult.stamina, act: p.actT,
+    otherMana: p.mana, otherManaDelay: p.manaDelay, pos: m.players.map(x => ({ ...x.pos })) };
   press(m, 'f0', 1, { ult: true });
   // This command was already queued before the cinematic and must survive its full duration.
   press(m, 'p', 2, { dodge: true, actionMx: 0, actionMz: 1 });
@@ -51,7 +52,8 @@ test('ultimate freezes exactly fifteen world frames, preserves timers and an in-
   assert.equal(frozen[0].events.filter(e => e.t === 'ult').length, 1);
   assert.equal(frozen[0].players[1].actT, 0);
   assert.equal(ult.energy, 0);
-  assert.equal(ult.stamina, before.stamina - ult.kit.ult.staminaCost);
+  assert.equal(ult.mana, before.mana - ult.kit.ult.manaCost);
+  assert.equal(ult.stamina, before.stamina);
   while (frozen.length < ULTIMATE_CINEMATIC_FRAMES) {
     if (frozen.length === 4) press(m, 'f1', 1, { guard: true });
     frozen.push(stepMatch(m));
@@ -62,6 +64,9 @@ test('ultimate freezes exactly fifteen world frames, preserves timers and an in-
     assert.equal(p.cd[1], before.cd);
     assert.equal(p.actT, before.act);
     assert.equal(other.counterT, 5);
+    assert.equal(p.mana, before.otherMana);
+    assert.equal(p.manaDelay, before.otherManaDelay);
+    assert.equal(ult.mana, before.mana - ult.kit.ult.manaCost);
     assert.deepEqual(m.players.map(x => x.pos), before.pos);
   }
   assert.deepEqual(frozen.map(s => s.cinematic.framesLeft), Array.from({ length: 15 }, (_, i) => 15 - i));
@@ -87,10 +92,11 @@ test('insufficient resource and simultaneous queued ultimates do not spend or st
   position(m, 0, 0, 0, Math.PI / 2);
   position(m, 1, 7, 0, -Math.PI / 2);
   m.players[0].energy = 99;
-  const stamina = m.players[0].stamina;
+  const { mana, stamina } = m.players[0];
   press(m, 'p', 1, { ult: true });
   assert.equal(stepMatch(m).cinematic, undefined);
   assert.equal(m.players[0].stamina, stamina);
+  assert.equal(m.players[0].mana, mana);
   m.players[0].energy = 100;
   m.players[1].energy = 100;
   press(m, 'p', 2, { ult: true });
@@ -102,6 +108,7 @@ test('insufficient resource and simultaneous queued ultimates do not spend or st
   const didNotCast = m.players.find(p => p.id !== e[0].src);
   assert.equal(didNotCast.energy, 100);
   assert.equal(didNotCast.stamina, 100);
+  assert.equal(didNotCast.mana, 100);
 });
 
 test('ultimate has a real post-stop defense window: precise dodge avoids the first impact', () => {

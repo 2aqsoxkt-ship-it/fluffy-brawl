@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import type { PlayerBrief, Snapshot } from '../shared/types.js';
 import { getChar } from '../shared/characters.js';
-import { STAMINA_MAX, ULT_COST } from '../shared/constants.js';
+import { MANA_MAX, STAMINA_MAX, ULT_COST } from '../shared/constants.js';
 
 interface Card {
   id: string;
@@ -12,7 +12,14 @@ interface Card {
   energyMeter: HTMLDivElement | null;
   energyText: HTMLSpanElement | null;
   energyPercent: number;
+  energyReady: boolean;
   energyVal: number;
+  manaMeter: HTMLDivElement | null;
+  manaRow: HTMLElement | null;
+  manaFill: HTMLDivElement | null;
+  manaText: HTMLSpanElement | null;
+  manaReadout: string;
+  manaVal: number;
   staminaMeter: HTMLDivElement | null;
   staminaRow: HTMLElement | null;
   staminaFill: HTMLDivElement | null;
@@ -182,11 +189,14 @@ export class Hud {
         <div class="hpbar"><div class="ghost"></div><div class="fill"></div><div class="ticks"></div></div>
         ${local ? `<div class="meter-line"><div class="energy" role="progressbar" aria-label="大招充能" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
           <div class="efill" style="transform:scaleX(0)"></div></div><span class="energy-text" aria-hidden="true">大招 0%</span></div>` : ''}
+        ${local ? `<div class="meter-line mana-line" hidden><div class="mana-meter" role="progressbar" aria-label="技能蓝量" aria-valuemin="0" aria-valuemax="100" aria-valuenow="100">
+          <div class="mana-fill"></div></div><span class="mana-text" aria-hidden="true">蓝量 100/100</span></div>` : ''}
         ${local ? `<div class="meter-line stamina-line" hidden><div class="stamina-meter" role="progressbar" aria-label="冲刺体力" aria-valuemin="0" aria-valuemax="100" aria-valuenow="100">
           <div class="stamina-fill"></div></div><span class="stamina-text" aria-hidden="true">体力 100%</span></div>` : ''}
         <div class="shield ${local ? '' : 'hide'}"><div class="sfill"></div></div>
       `;
       (local ? this.leftWrap : this.rightWrap).appendChild(el);
+      const manaMeter = el.querySelector<HTMLDivElement>('.mana-meter');
       const staminaMeter = el.querySelector<HTMLDivElement>('.stamina-meter');
       const card: Card = {
         id: p.id,
@@ -197,7 +207,14 @@ export class Hud {
         energyMeter: el.querySelector('.energy'),
         energyText: el.querySelector('.energy-text'),
         energyPercent: -1,
+        energyReady: false,
         energyVal: -1,
+        manaMeter,
+        manaRow: manaMeter?.parentElement ?? null,
+        manaFill: el.querySelector('.mana-fill'),
+        manaText: el.querySelector('.mana-text'),
+        manaReadout: '',
+        manaVal: -1,
         staminaMeter,
         staminaRow: staminaMeter?.parentElement ?? null,
         staminaFill: el.querySelector('.stamina-fill'),
@@ -260,10 +277,35 @@ export class Hud {
           card.energy.style.transform = `scaleX(${fill})`;
         }
         const percent = Math.floor(fill * 100);
-        if (card.energyPercent !== percent) {
+        const ready = percent === 100 &&
+          (p.mana ?? p.maxMana ?? MANA_MAX) + 1e-8 >= (p.ultManaCost ?? getChar(p.charId).ult.manaCost);
+        if (card.energyPercent !== percent) card.energyMeter?.setAttribute('aria-valuenow', String(percent));
+        if (card.energyPercent !== percent || card.energyReady !== ready) {
           card.energyPercent = percent;
-          card.energyMeter?.setAttribute('aria-valuenow', String(percent));
-          if (card.energyText) card.energyText.textContent = percent === 100 ? '大招就绪' : `大招 ${percent}%`;
+          card.energyReady = ready;
+          if (card.energyText) card.energyText.textContent = ready ? '大招就绪' : percent === 100 ? '大招缺蓝' : `大招 ${percent}%`;
+        }
+        if (card.manaRow) {
+          const mana = p.mana;
+          const hasMana = typeof mana === 'number' && Number.isFinite(mana);
+          const manaMax = p.maxMana && Number.isFinite(p.maxMana) ? Math.max(1, p.maxMana) : MANA_MAX;
+          if (card.manaRow.hidden === hasMana) card.manaRow.hidden = !hasMana;
+          if (hasMana) {
+            const remaining = Math.min(manaMax, Math.max(0, mana));
+            const fillMana = remaining / manaMax;
+            if (card.manaFill && card.manaVal !== fillMana) {
+              card.manaVal = fillMana;
+              card.manaFill.style.transform = `scaleX(${fillMana})`;
+            }
+            const readout = `${Math.floor(remaining + 1e-8)}/${manaMax}`;
+            if (card.manaReadout !== readout) {
+              card.manaReadout = readout;
+              if (card.manaText) card.manaText.textContent = `蓝量 ${readout}`;
+              card.manaMeter?.setAttribute('aria-valuemax', String(manaMax));
+              card.manaMeter?.setAttribute('aria-valuenow', String(Math.floor(remaining + 1e-8)));
+              card.manaMeter?.setAttribute('aria-valuetext', readout);
+            }
+          }
         }
         const staminaRow = card.staminaRow;
         const stamina = p.stamina;
@@ -296,7 +338,7 @@ export class Hud {
           card.shield.style.transform = `scaleX(${shield})`;
         }
       }
-      const flags = (!p.alive ? 1 : 0) | (hp < 0.3 && p.alive ? 2 : 0) | (p.energy >= ULT_COST ? 4 : 0);
+      const flags = (!p.alive ? 1 : 0) | (hp < 0.3 && p.alive ? 2 : 0) | (p.id === localId && card.energyReady ? 4 : 0);
       const changed = card.flags ^ flags;
       if (changed & 1) card.el.classList.toggle('dead', Boolean(flags & 1));
       if (changed & 2) card.el.classList.toggle('low', Boolean(flags & 2));

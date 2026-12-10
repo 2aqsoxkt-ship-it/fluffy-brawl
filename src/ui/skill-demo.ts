@@ -67,10 +67,10 @@ export function mountSkillVideo(host: HTMLElement, options: SkillVideoOptions) {
     video.muted = true;
     video.defaultMuted = true;
     video.preload = 'metadata';
-    video.setAttribute('aria-label', options.label + '，命中与反制实录');
+    video.setAttribute('aria-label', options.label + (options.variant === 'support' ? '，增益效果实录' : '，命中与反制实录'));
     caption = document.createElement('p');
     caption.className = 'skill-demo-caption';
-    caption.textContent = '先看招式效果，再看怎么应对。';
+    caption.textContent = options.variant === 'support' ? '观察增益前后的变化。' : '先看招式效果，再看怎么应对。';
     caption.setAttribute('aria-live', 'polite');
     frame = document.createElement('div');
     frame.className = 'skill-demo-player';

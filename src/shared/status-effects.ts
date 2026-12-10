@@ -9,6 +9,8 @@ export const STATUS_EFFECTS = {
   tracked: { name: '追踪', description: '标记者在近处看得见你时才能用普攻追一步，掩体或净化可断追。', harmful: true },
   recovering: { name: '恢复', description: '短时间内分两次少量回血。', harmful: false },
   lifesteal: { name: '吸血', description: '已按这次实际打掉的生命获得少量治疗。', harmful: false },
+  relayShield: { name: '接力盾', description: '短时间吸收直接攻击的伤害，不免疫控制和地形。', harmful: false },
+  lightStep: { name: '轻装疾行', description: '短时间提高移动速度，冲刺仍然消耗体力。', harmful: false },
   controlWard: { name: '控制保护', description: '短时间不再接受冰冻、沉默或缴械，不免疫伤害。', harmful: false },
 } as const;
 
@@ -18,7 +20,7 @@ export interface PlayerStatusSnapshot {
   id: StatusEffectId;
   remainingSec: number;
   sourceId?: string;
-  /** Fraction for slow, HP per tick for poison/recovery, HP actually gained for lifesteal. */
+  /** Fraction for speed, HP per tick for poison/recovery, or amount for lifesteal/shield. */
   strength?: number;
 }
 
@@ -31,6 +33,8 @@ export const TIMED_STATUSES: Readonly<Record<TimedStatusId, EffectDefinition>> =
   tracked: { durationSec: 2.1 },
   recovering: { durationSec: 1.2, periodSec: .6, amount: 2 },
   lifesteal: { durationSec: .62 },
+  relayShield: { durationSec: 2.3 },
+  lightStep: { durationSec: 2.2 },
 };
 
 interface ActiveStatus { until: number; sourceId?: string; strength?: number; nextTick?: number }
@@ -67,6 +71,16 @@ export function applyStatusEffect(state: StatusState, id: TimedStatusId, now: nu
 
 export function removeStatusEffect(state: StatusState, id: TimedStatusId): void {
   delete state.entries[id];
+}
+
+/** Absorb only direct strikes; terrain, poison and other drains never call this. */
+export function absorbRelayShield(state: StatusState, now: number, amount: number): number {
+  const ward = state.entries.relayShield;
+  if (!ward || ward.until <= now || !ward.strength || amount <= 0) return amount;
+  const absorbed = Math.min(amount, ward.strength);
+  ward.strength -= absorbed;
+  if (ward.strength <= 0) delete state.entries.relayShield;
+  return amount - absorbed;
 }
 
 export function cleanseStatusEffects(state: StatusState, now: number, immunitySec: number): void {

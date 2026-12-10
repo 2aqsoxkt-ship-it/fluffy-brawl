@@ -20,6 +20,9 @@ import {
   ULT_DAMAGE_GAIN,
   ULT_ACTION_GAIN_CAP,
   ULT_COUNTER_HIT_GAIN,
+  MANA_MAX,
+  MANA_REGEN_PER_SEC,
+  MANA_REGEN_DELAY_SEC,
   STAMINA_MAX,
   STAMINA_SPRINT_PER_SEC,
   STAMINA_MOVING_REGEN,
@@ -35,7 +38,7 @@ import { resolveSkillAim } from './skill-targeting.js';
 import { skillAftershockRadius } from './skill-mechanics.js';
 import type { SkillLoadout } from './loadouts.js';
 import { BLINK_RANGE, CLEANSE_CONTROL_IMMUNITY_SEC, CLEANSE_SLOW_IMMUNITY_SEC, getUtility, normalizeUtilityId, UTILITY_HEAL_FRACTION } from './utility.js';
-import { activeStatus, applyStatusEffect, cleanseStatusEffects, createStatusState, removeStatusEffect, statusSnapshots, tickStatusEffects } from './status-effects.js';
+import { absorbRelayShield, activeStatus, applyStatusEffect, cleanseStatusEffects, TIMED_STATUSES, createStatusState, removeStatusEffect, statusSnapshots, tickStatusEffects } from './status-effects.js';
 import type { StatusState, TimedStatusId } from './status-effects.js';
 import type { UtilityId } from './utility.js';
 import type { SkillMechanicCue, SkillMechanicId } from './skill-mechanics.js';
@@ -119,7 +122,7 @@ export interface ActiveAction {
   armor: boolean;
   linked: boolean;
   skill?: SkillDef;
-  delivery: 'melee' | 'projectile' | 'zone';
+  delivery: 'melee' | 'projectile' | 'zone' | 'support';
   charge: ChargeBudget;
 }
 
@@ -244,6 +247,9 @@ export interface SimPlayer {
   moveZ: number;
   dashing: boolean;
   stamina: number;
+  mana: number;
+  maxMana: number;
+  manaDelay: number;
   sprintLock: boolean;
   sprintReleased: boolean;
   staminaDelay: number;
@@ -368,6 +374,9 @@ function mkPlayer(setup: MatchSetupPlayer, idx: number, total: number, stage: St
     moveZ: 0,
     dashing: false,
     stamina: STAMINA_MAX,
+    mana: MANA_MAX,
+    maxMana: MANA_MAX,
+    manaDelay: 0,
     sprintLock: false,
     sprintReleased: true,
     staminaDelay: 0,
@@ -437,6 +446,7 @@ export function setPlayerInput(m: MatchState, id: string, inp: InputFrame | null
     const silenced = !!activeStatus(p.statuses, 'silenced', m.worldTick);
     const disarmed = !!activeStatus(p.statuses, 'disarmed', m.worldTick);
     const controlled = p.hitstun > 0 || p.stunT > 0 || p.falling;
+    const emergency = emergencySkillSlot(m, p);
     const keepUtility = inp.utility === true && !m.cinematic && p.utilityReadyTick <= m.worldTick + ACTION_BUFFER_TICKS &&
       (!frozen || p.utilityId === 'cleanse');
     let frame = frozen || controlled
@@ -445,16 +455,25 @@ export function setPlayerInput(m: MatchState, id: string, inp: InputFrame | null
         ? { ...inp, utility: keepUtility, attack: !disarmed && inp.attack, charge: !disarmed && inp.charge,
           s1: !silenced && inp.s1, s2: !silenced && inp.s2, s3: !silenced && inp.s3, ult: !silenced && inp.ult }
         : inp;
+    if (emergency !== undefined && inp[SKILL_INPUTS[emergency]]) {
+      frame = { ...frame, [SKILL_INPUTS[emergency]]: true };
+    }
     if (frame.s1 || frame.s2 || frame.s3) {
       const wait = skillWaitTicks(m,p);
       const badAim = (frame.aimX !== null || frame.aimZ !== null) &&
         (!Number.isFinite(frame.aimX) || !Number.isFinite(frame.aimZ));
       const admissible = (slot: 0 | 1 | 2) => {
-        if (badAim || wait === undefined) return false;
+        if (slot === emergency) return true;
+        const skill = p.kit.skills[slot];
+        if (wait === undefined || (badAim && !skill.support)) return false;
+        if (skill.support === 'desk-cleanse' && !deskCleanseAllowed(m, p)) return false;
         if (slot === 2 && eligiblePerch(m,p)) return true;
-        return Math.max(wait,p.cd[slot]) <= ACTION_BUFFER_TICKS && p.stamina + 1e-8 >= p.kit.skills[slot].staminaCost;
+        return Math.max(wait,p.cd[slot]) <= ACTION_BUFFER_TICKS && hasMana(p, skill.manaCost);
       };
       frame = { ...frame, s1: frame.s1 && admissible(0), s2: frame.s2 && admissible(1), s3: frame.s3 && admissible(2) };
+    }
+    if (frame.ult && (p.energy < ULT_COST || !hasMana(p, p.kit.ult.manaCost))) {
+      frame = { ...frame, ult: false };
     }
     p.input.receive(frame, m.worldTick, m.phase === 'fight' && p.alive);
   }
@@ -585,6 +604,19 @@ function skillWaitTicks(m: MatchState, p: SimPlayer): number | undefined {
   return undefined;
 }
 
+function deskCleanseAllowed(m: MatchState, p: SimPlayer) {
+  return m.phase === 'fight' && !m.cinematic && p.alive && p.hp > 0 && !p.falling &&
+    p.action !== 'respawn' && p.action !== 'ult' && m.worldTick >= p.ultimateControlUntil;
+}
+
+/** Ordinary effects can be broken; the freeze/lock belonging to an ultimate cannot. */
+export function emergencySkillSlot(m: MatchState, p: SimPlayer): 0 | 1 | 2 | undefined {
+  const skill = p.kit.skills[1];
+  if (skill.support !== 'desk-cleanse' || p.cd[1] > 0 || !hasMana(p, skill.manaCost) || !deskCleanseAllowed(m, p)) return undefined;
+  return p.hitstun > 0 || p.stunT > 0 || activeStatus(p.statuses, 'frozen', m.worldTick) || activeStatus(p.statuses, 'silenced', m.worldTick)
+    ? 1 : undefined;
+}
+
 interface ActionData {
   windup: number;
   active: number;
@@ -613,7 +645,7 @@ interface ActionData {
 
 function startAction(m: MatchState, p: SimPlayer, kind: ActionKind, d: ActionData, comboIndex = 0) {
   const cast: CastResolution = { id: m.nextId++, src: p.id, skill: d.skillId, released: false, lastPoint: { ...p.pos } };
-  m.pendingCasts.set(cast.id, cast);
+  if (d.delivery !== 'support') m.pendingCasts.set(cast.id, cast);
   const eligible = p.counterT > 0 && kind !== 'ult' && (d.delivery === undefined || d.delivery === 'melee');
   p.action = kind;
   p.actT = 0;
@@ -648,7 +680,7 @@ function startAction(m: MatchState, p: SimPlayer, kind: ActionKind, d: ActionDat
     skill: d.skill,
     delivery: d.delivery ?? 'melee',
     charge: { cast, mechanic: d.mechanic ?? d.skill?.mechanic, origin: { ...p.pos }, lead: p.lead, counter: eligible ? { variant: counterReplyFor(p.charId, p.lead), serial: p.counterSerial } : undefined,
-      remaining: ULT_ACTION_GAIN_CAP, allowed: kind !== 'ult', connected: false,
+      remaining: ULT_ACTION_GAIN_CAP, allowed: kind !== 'ult' && d.delivery !== 'support', connected: false,
       level: kind === 'skill1' ? p.skillLevels[0] : kind === 'skill2' ? p.skillLevels[1]
         : kind === 'skill3' ? p.skillLevels[2] : kind === 'ult' ? p.skillLevels[3] : 1 },
   };
@@ -678,7 +710,7 @@ function skillData(s: SkillDef, chRadius: number, linked: boolean): ActionData {
     armor: !!s.armor,
     linked,
     skill: s,
-    delivery: s.kind === 'projectile' || s.kind === 'zone' ? s.kind : 'melee',
+    delivery: s.kind === 'projectile' || s.kind === 'zone' || s.kind === 'support' ? s.kind : 'melee',
   };
 }
 
@@ -877,7 +909,7 @@ function applyHit(
       ev(m, { t: 'guardbreak', src: src.id, dst: dst.id, x: dst.pos.x, y: dst.pos.y + 0.9, z: dst.pos.z, castId, skill: skillId });
       dmg = Math.max(1, Math.round(dmg * 0.6));
     } else {
-      const chip = Math.max(1, Math.round(dmg * 0.2));
+      const chip = absorbRelayShield(dst.statuses, m.worldTick, Math.max(1, Math.round(dmg * 0.2)));
       dst.hp = Math.max(1, dst.hp - chip);
       dst.velX += dirX * 2.2;
       dst.velZ += dirZ * 2.2;
@@ -936,19 +968,22 @@ function applyHit(
 
   const firstHit = !charge.connected;
   charge.connected = true;
-  const healthRemoved = Math.min(dst.hp, real);
-  dst.hp = Math.max(0, dst.hp - real);
+  const healthDamage = absorbRelayShield(dst.statuses, m.worldTick, real);
+  const shieldKeptAction = healthDamage === 0 && !projectile && !heavy && skillId.startsWith('combo')
+    && dst.kit.skills[0].support === 'relay-shield' && dst.skillLevels[0] === 2;
+  const healthRemoved = Math.min(dst.hp, healthDamage);
+  dst.hp = Math.max(0, dst.hp - healthDamage);
   if (healthRemoved > 0) removeStatusEffect(dst.statuses, 'frozen'); // A committed follow-up shatters the ice.
   if (!armor && effectLayer === 'aftershock') applyCombatStatus(m, dst, 'frozen', src.id);
   if (effectLayer === 'returning') applyCombatStatus(m, dst, 'silenced', src.id);
   if (firstHit && !armor && charge.mechanic === 'boundary-sweep') applyCombatStatus(m, dst, 'disarmed', src.id);
   if (charge.mechanic === 'coffee-field') applyCombatStatus(m, dst, 'poisoned', src.id);
-  src.dmgDealt += real;
+  src.dmgDealt += healthDamage;
   src.comboCount += 1;
   src.comboT = 44;
   src.comboMax = Math.max(src.comboMax, src.comboCount);
-  if (charge.allowed) {
-    const gain = Math.min(charge.remaining, Math.max(1, Math.round(real * ULT_DAMAGE_GAIN)));
+  if (charge.allowed && healthDamage > 0) {
+    const gain = Math.min(charge.remaining, Math.max(1, Math.round(healthDamage * ULT_DAMAGE_GAIN)));
     charge.remaining -= gain;
     src.energy = Math.min(ULT_COST, src.energy + gain + (counter ? ULT_COUNTER_HIT_GAIN : 0));
   }
@@ -1027,7 +1062,7 @@ function applyHit(
   dst.lastHitBy = src.id;
   dst.hitDir = { x: dirX, z: dirZ };
 
-  if (!armor && dst.stunT <= 0) {
+  if (!armor && !shieldKeptAction && dst.stunT <= 0) {
     dst.hitstun = Math.max(dst.hitstun, hitstun);
     dst.action = 'hit';
     dst.actT = 0;
@@ -1056,7 +1091,8 @@ function applyHit(
     t: 'hit',
     src: src.id,
     dst: dst.id,
-    dmg: real,
+    dmg: healthDamage,
+    absorbed: real > healthDamage ? real - healthDamage : undefined,
     combo: src.comboCount,
     heavy,
     x: dst.pos.x,
@@ -1149,6 +1185,8 @@ function respawn(m: MatchState, p: SimPlayer) {
     p.dodgeRecharge = 0;
     p.shield = SHIELD_MAX;
     p.stamina = STAMINA_MAX;
+    p.mana = p.maxMana;
+    p.manaDelay = 0;
   }
   p.sprintLock = false;
   p.sprintReleased = true;
@@ -1204,13 +1242,21 @@ function readInput(p: SimPlayer) {
   p.guarding = !!inp.guard;
 }
 
-function stepStamina(m: MatchState, p: SimPlayer) {
-  if (m.worldTick < p.sprintSnareUntil) p.dashing = false;
-  const requested = p.dashing;
+function freeToSprint(p: SimPlayer): boolean {
+  return p.hitstun <= 0 && p.stunT <= 0 && (p.action === 'idle' || p.action === 'run' || p.action === 'dash');
+}
+
+function prepareSprint(m: MatchState, p: SimPlayer) {
+  const requested = p.dashing && m.worldTick >= p.sprintSnareUntil;
   if (!requested) p.sprintReleased = true;
   if (p.sprintLock && p.sprintReleased && p.stamina >= STAMINA_REARM) p.sprintLock = false;
-  const free = p.hitstun <= 0 && p.stunT <= 0 && (p.action === 'idle' || p.action === 'run' || p.action === 'dash');
-  if (free && !p.guarding && requested && !p.sprintLock && p.stamina > 0) {
+  p.dashing = requested && !p.sprintLock && !p.guarding && p.stamina > 0 && freeToSprint(p);
+}
+
+function settleSprint(m: MatchState, p: SimPlayer) {
+  if (!p.dashing) return;
+  // Debit after input arbitration: an attack, skill or dodge can replace this frame's sprint.
+  if (freeToSprint(p)) {
     p.stamina = Math.max(0, p.stamina - STAMINA_SPRINT_PER_SEC * DT);
     p.staminaDelay = sec(STAMINA_REGEN_DELAY_SEC);
     if (p.stamina > 0) return;
@@ -1218,22 +1264,30 @@ function stepStamina(m: MatchState, p: SimPlayer) {
     p.sprintReleased = false;
   }
   p.dashing = false;
+  recoverStamina(m, p);
+}
+
+function recoverStamina(m: MatchState, p: SimPlayer) {
   if (p.staminaDelay > 0) p.staminaDelay -= 1;
   else {
-    const moving = Math.hypot(p.moveX, p.moveZ, p.velX, p.velZ) > 0.12 || !free;
+    const moving = Math.hypot(p.moveX, p.moveZ, p.velX, p.velZ) > 0.12 || !freeToSprint(p);
     p.stamina = Math.min(STAMINA_MAX, p.stamina + (moving ? STAMINA_MOVING_REGEN : STAMINA_REST_REGEN) * DT * arenaStaminaFactor(m.world,p.id,m.worldTick));
   }
 }
 
-function spendStamina(p: SimPlayer, piece: number) {
-  if (p.stamina + 1e-8 < piece) return false;
-  p.stamina = Math.max(0, p.stamina - piece);
-  p.staminaDelay = sec(STAMINA_REGEN_DELAY_SEC);
-  if (p.stamina <= 1e-8 && p.dashing) {
-    p.sprintLock = true;
-    p.sprintReleased = false;
-    p.dashing = false;
-  }
+function stepMana(p: SimPlayer) {
+  if (p.manaDelay > 0) p.manaDelay -= 1;
+  else if (p.mana < p.maxMana) p.mana = Math.min(p.maxMana, p.mana + MANA_REGEN_PER_SEC * DT);
+}
+
+export function hasMana(p: SimPlayer, cost: number): boolean {
+  return p.mana + 1e-8 >= cost;
+}
+
+function spendMana(p: SimPlayer, cost: number): boolean {
+  if (!hasMana(p, cost)) return false;
+  p.mana = Math.max(0, p.mana - cost);
+  p.manaDelay = sec(MANA_REGEN_DELAY_SEC);
   return true;
 }
 
@@ -1407,17 +1461,52 @@ function tryStartAttack(m: MatchState, p: SimPlayer) {
   p.comboWindow = 0;
 }
 
+const CLEANSE_WARD_SEC = .70;
+const RELAY_SHIELD_HP = 18;
+const LIGHT_STEP_BOOST = .28;
+
+function applySupportSkill(m: MatchState, p: SimPlayer, s: SkillDef, level: number) {
+  if (!s.support) return;
+  let amount: number | undefined;
+  let durationSec: number;
+  if (s.support === 'relay-shield') {
+    amount = RELAY_SHIELD_HP;
+    durationSec = TIMED_STATUSES.relayShield.durationSec;
+    applyStatusEffect(p.statuses, 'relayShield', m.worldTick, p.id, amount);
+  } else if (s.support === 'light-step') {
+    amount = LIGHT_STEP_BOOST;
+    durationSec = TIMED_STATUSES.lightStep.durationSec;
+    applyStatusEffect(p.statuses, 'lightStep', m.worldTick, p.id, amount);
+    if (level === 2) p.sprintSnareUntil = 0;
+  } else {
+    durationSec = CLEANSE_WARD_SEC;
+    const freed = p.hitstun > 0 || p.stunT > 0 || activeStatus(p.statuses, 'frozen', m.worldTick) ||
+      activeStatus(p.statuses, 'silenced', m.worldTick) || activeStatus(p.statuses, 'disarmed', m.worldTick);
+    cleanseStatusEffects(p.statuses, m.worldTick, durationSec);
+    p.marked = null;
+    p.sprintSnareUntil = p.stunT = p.hitstun = p.slowT = p.slowMul = 0;
+    p.slowImmunityUntil = Math.max(p.slowImmunityUntil, m.worldTick + sec(durationSec));
+    if (level === 2 && freed && p.dodgeCharges < DODGE_MAX_CHARGES) {
+      p.dodgeCharges += 1;
+      if (p.dodgeCharges >= DODGE_MAX_CHARGES) p.dodgeRecharge = 0;
+      amount = 1;
+    }
+  }
+  ev(m, { t: 'support', src: p.id, kind: s.support, ...p.pos, amount, durationSec });
+}
+
 function tryStartSkill(m: MatchState, p: SimPlayer, which: 0 | 1 | 2, press: ActionPress): boolean {
   const ch = getChar(p.charId);
   const s = p.kit.skills[which];
-  if (!s || p.cd[which] > 0 || !spendStamina(p, s.staminaCost)) return false;
-  facePress(p, press);
-  const linked = p.linkT > 0;
+  if (!s || p.cd[which] > 0 || (s.support === 'desk-cleanse' && !deskCleanseAllowed(m, p)) ||
+      !spendMana(p, s.manaCost)) return false;
+  if (!s.support) facePress(p, press);
+  const linked = !s.support && p.linkT > 0;
   if (linked) {
     p.linkT = 0;
     ev(m, { t: 'link', src: p.id, skill: s.id });
   }
-  const target = assistTarget(m, p, s.aim ? s.range : Math.min(3.0, s.range + 0.45),
+  const target = s.support ? null : assistTarget(m, p, s.aim ? s.range : Math.min(3.0, s.range + 0.45),
     s.aim ? Math.PI * 0.45 : Math.PI * 0.25, !s.aim);
   const data = skillData(s, ch.radius, linked);
   if (s.id === 'duo_s1') {
@@ -1456,13 +1545,16 @@ function tryStartSkill(m: MatchState, p: SimPlayer, which: 0 | 1 | 2, press: Act
     skill: s.id,
     castId: p.act?.charge.cast.id,
     mechanic: p.act?.charge.mechanic,
-    aimX: data.aim ? data.aim.x : p.pos.x + Math.sin(p.face) * 3,
-    aimZ: data.aim ? data.aim.z : p.pos.z + Math.cos(p.face) * 3,
+    aimX: s.support ? p.pos.x : data.aim ? data.aim.x : p.pos.x + Math.sin(p.face) * 3,
+    aimZ: s.support ? p.pos.z : data.aim ? data.aim.z : p.pos.z + Math.cos(p.face) * 3,
     warningSec: s.id === 'office_s3' && data.aim ? (data.windup + projectileTicks(s, dist(p.pos.x, p.pos.z, data.aim.x, data.aim.z))) * DT : undefined,
     warningRadius: s.id === 'office_s3' ? s.radius : undefined,
   });
-  p.comboIndex = 0;
-  p.comboWindow = 0;
+  if (s.support === 'desk-cleanse') applySupportSkill(m, p, s, p.skillLevels[which]);
+  if (!s.support) {
+    p.comboIndex = 0;
+    p.comboWindow = 0;
+  }
   return true;
 }
 
@@ -1582,7 +1674,7 @@ function tryStartDodge(m: MatchState, p: SimPlayer, press: ActionPress) {
 
 function tryStartUlt(m: MatchState, p: SimPlayer): boolean {
   const ult = p.kit.ult;
-  if (p.energy < ULT_COST || !spendStamina(p, ult.staminaCost)) return false;
+  if (p.energy < ULT_COST || !spendMana(p, ult.manaCost)) return false;
   if (p.skillLevels[3] === 2) {
     p.slowT = 0;
     p.slowMul = 0;
@@ -1608,7 +1700,7 @@ function beginUltimateCinematic(m: MatchState): boolean {
   const inputTick = m.worldTick + 1; // Same expiry boundary as other actions.
   for (let offset = 0; offset < m.players.length; offset++) {
     const p = m.players[(m.worldTick + offset) % m.players.length];
-    if (!p.alive || p.hitstun > 0 || p.stunT > 0 || p.energy < ULT_COST || p.stamina + 1e-8 < p.kit.ult.staminaCost ||
+    if (!p.alive || p.hitstun > 0 || p.stunT > 0 || p.energy < ULT_COST || !hasMana(p, p.kit.ult.manaCost) ||
         activeStatus(p.statuses, 'frozen', inputTick) || activeStatus(p.statuses, 'silenced', inputTick)) continue;
     if (p.dodgeCharges > 0 && canDodgeCancel(p) && p.input.ready('dodge', inputTick)) continue;
     if (!canAct(p) && !canLinkSkill(p)) continue;
@@ -1690,6 +1782,11 @@ function strikeProjectile(m: MatchState, pr: Proj, o: SimPlayer, launch: number)
 function spawnSkill(m: MatchState, p: SimPlayer, a: ActiveAction) {
   const s = a.skill;
   if (!s) return;
+  if (s.support) {
+    // Desk cleanse must release at commit so it can break the blocking status.
+    if (s.support !== 'desk-cleanse') applySupportSkill(m, p, s, a.charge.level);
+    return;
+  }
   a.charge.cast.released = true;
   revealArenaPlayer(m.world,p.id,m.worldTick);
   if (s.kind === 'projectile') {
@@ -1890,6 +1987,7 @@ function stepZones(m: MatchState) {
 export function moveSpeedFactor(action: ActionKind, skill: string): number {
   if (action === 'idle' || action === 'run' || action === 'dash') return 1;
   if (action === 'attack') return 0.68;
+  if (skill === 'support_light_step') return 0.90;
   if (skill === 'office_s1' || skill === 'duo_ult') return 0.78;
   return 0;
 }
@@ -1909,7 +2007,8 @@ function physics(m: MatchState, p: SimPlayer) {
     const moveFactor = moveSpeedFactor(p.action, p.act?.skillId ?? '');
 
     if (moveFactor > 0 && hasMove) {
-      let speed = ch.speed * slow * moveFactor;
+      const boost = activeStatus(p.statuses, 'lightStep', m.worldTick)?.strength ?? 0;
+      let speed = ch.speed * slow * moveFactor * (1 + boost);
       if (isFree && p.dashing) speed *= dashSpeedMultiplier(p.charId);
       p.pos.x += p.moveX * speed * DT;
       p.pos.z += p.moveZ * speed * DT;
@@ -2287,6 +2386,7 @@ export function stepMatch(m: MatchState): Snapshot {
       }
       continue;
     }
+    stepMana(p);
     stepPlayerStatuses(m, p);
     if (p.stunT > 0) {
       p.action = 'stun';
@@ -2306,15 +2406,25 @@ export function stepMatch(m: MatchState): Snapshot {
   for (const p of m.players) {
     if (!p.alive) continue;
     readInput(p);
+    prepareSprint(m, p);
     const utility = p.input.take('utility', m.worldTick);
     if (utility && tryUtility(m, p, utility)) continue;
+    const emergency = emergencySkillSlot(m, p);
+    if (emergency !== undefined) {
+      const press = p.input.take(SKILL_INPUTS[emergency], m.worldTick);
+      if (press && tryStartSkill(m, p, emergency, press)) {
+        p.actionSeq = press.seq;
+        p.input.discard(...SKILL_INPUTS);
+        continue;
+      }
+    }
     if (activeStatus(p.statuses, 'frozen', m.worldTick)) {
       p.moveX = p.moveZ = 0;
       p.dashing = false;
       continue;
     }
     const silenced = !!activeStatus(p.statuses, 'silenced', m.worldTick);
-    stepStamina(m, p);
+    if (!p.dashing) recoverStamina(m, p);
     if (p.hitstun > 0 || p.stunT > 0) {
       p.moveX = 0;
       p.moveZ = 0;
@@ -2354,7 +2464,7 @@ export function stepMatch(m: MatchState): Snapshot {
       let sequence = Infinity;
       for (const which of [0,1,2] as const) {
         if (p.cd[which] > 0) continue;
-        if (p.stamina + 1e-8 < p.kit.skills[which].staminaCost) {
+        if (!hasMana(p, p.kit.skills[which].manaCost)) {
           p.input.discard(SKILL_INPUTS[which]);
           continue;
         }
@@ -2403,7 +2513,10 @@ export function stepMatch(m: MatchState): Snapshot {
 
   for (const p of m.players) {
     if (!p.alive) continue;
-    if (!activeStatus(p.statuses, 'frozen', m.worldTick)) stepAction(m, p);
+    if (!activeStatus(p.statuses, 'frozen', m.worldTick)) {
+      stepAction(m, p);
+      settleSprint(m, p);
+    }
     physics(m, p);
   }
 
@@ -2484,11 +2597,15 @@ function buildSnapshot(m: MatchState, eventsStart: number): Snapshot {
         utilityReady: utilityUsable(m, p),
         airChaseReady: p.action === 'skill3' && p.act?.phase === 'recover' && !!airChaseTarget(m, p),
         skillWaitTicks: skillWaitTicks(m,p),
+        emergencySkillSlot: emergencySkillSlot(m, p),
+        moveBoost: activeStatus(p.statuses, 'lightStep', m.worldTick)?.strength,
         stamina: p.stamina,
+        mana: p.mana,
+        maxMana: p.maxMana,
         sprintLocked: p.sprintLock || p.sprintSnareUntil > m.worldTick,
         loadout: p.loadout,
-        skillCosts: p.kit.skills.map(s => s.staminaCost) as [number, number, number],
-        ultStaminaCost: p.kit.ult.staminaCost,
+        skillManaCosts: p.kit.skills.map(s => s.manaCost) as [number, number, number],
+        ultManaCost: p.kit.ult.manaCost,
         upgradeTokens: p.upgradeTokens,
         skillLevels: [...p.skillLevels],
         canDodgeCancel: !activeStatus(p.statuses, 'frozen', m.worldTick) && canDodgeCancel(p),

@@ -1,3 +1,4 @@
+import type { SupportSkillId } from '../shared/types.js';
 import { getChar } from '../shared/characters.js';
 import { resolveLoadout } from '../shared/loadouts.js';
 import type { SkillLoadout } from '../shared/loadouts.js';
@@ -179,7 +180,7 @@ export function combatMotionTiming(a: CombatMotionInput) {
   if (skill === undefined && a.action !== 'ult' && a.action !== 'attack') return null;
   const char = getChar(a.charId);
   let kit: Pick<typeof char, 'skills' | 'ult'> = char;
-  if (skill !== undefined && a.loadout?.includes('alt')) {
+  if (skill !== undefined && a.loadout?.some(pick => pick !== 'base')) {
     const key = a.charId + ':' + a.loadout.join(',');
     let cached = KITS.get(key);
     if (!cached) {
@@ -241,10 +242,44 @@ function reaction(a: CombatMotionInput): CombatMotion | null {
   return null;
 }
 
+const SUPPORT_CASTS: Record<string, SupportSkillId> = {
+  support_relay_shield: 'relay-shield', support_desk_cleanse: 'desk-cleanse', support_light_step: 'light-step',
+};
+const SUPPORT_POSES: Record<SupportSkillId, readonly [Key, Key]> = {
+  'relay-shield': [
+    { body: [0,-.08,-.062,.15,0,0], quad: { spine:[.13,0,-.12], head:[-.18,0,.08], paws:[.14,.13,.24,.25] },
+      partner:{ head:[-.28,.16,0], paws:[.15,.16,.23,.24] } },
+    { body: [0,.033,-.025,-.17,0,.08], quad: { spine:[-.1,0,.16], head:[-.24,-.12,0], tail:[-.18,.27,.14] },
+      partner:{ head:[-.22,-.22,0], spine:[-.17,.12,0], tail:[-.18,-.25,.13] } },
+  ],
+  'desk-cleanse': [
+    { body: [0,.005,-.029,.14,-.12,-.06], biped:{ spine:[.18,-.14,-.09], left:[-.43,-.14,-.35], right:[-.48,.04,-.25], head:[.11,-.12,0] } },
+    { body: [0,.019,0,-.09,.13,.055], biped:{ spine:[-.12,.11,.07], left:[-.34,-.27,-.28], right:[-.39,.28,-.21], head:[-.13,.08,0] } },
+  ],
+  'light-step': [
+    { body: [.024,-.105,-.03,.09,.12,-.11], biped:{ hip:[.16,.12,-.08], spine:[.16,-.12,.08], left:[-.46,-.17,-.37], right:[.32,-.03,-.20], legL:[-.31,.46,.08], legR:[.16,.30,.03] } },
+    { body: [-.02,.02,.03,.11,-.10,.08], biped:{ hip:[.12,-.12,.05], spine:[.16,.18,-.09], left:[.28,-.05,-.23], right:[-.47,.06,-.36], legL:[-.13,.24,.07], legR:[.09,.25,.03] } },
+  ],
+};
+
 export function sampleCombatMotion(a: CombatMotionInput): CombatMotion | null {
   if (!a.alive) return null;
   const timing = combatMotionTiming(a);
   if (!timing) return reaction(a);
+  const support = SUPPORT_CASTS[a.skill];
+  if (support) {
+    const [prepare, release] = SUPPORT_POSES[support];
+    const windup = Math.max(1, timing.windup);
+    const active = Math.max(1, timing.active);
+    const span = Math.max(windup + active + 1, a.actDur);
+    const t = Math.max(0, Math.min(span, a.actT));
+    const peak = windup + active;
+    const result = (from: Key, to: Key, amount: number, phase: CombatMotion['phase']): CombatMotion =>
+      ({ from, to, amount: smooth(amount), phase, yaw: 0, beat: -1, actor: a.charId, stance: stance[a.charId] });
+    if (t < windup) return result(REST, prepare, t / windup, 'anticipation');
+    if (t < peak) return result(prepare, release, (t - windup) / active, 'contact');
+    return result(release, REST, (t - peak) / (span - peak), 'recovery');
+  }
   const idx = SKILLS.indexOf(timing.slot as SkillSlot);
   const equipped = idx >= 0 && a.loadout?.[idx] === 'alt';
   const moves = CHARACTER_MOVES[a.charId];

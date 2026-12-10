@@ -3,6 +3,7 @@ export type HealthBars = 'all' | 'self' | 'hidden';
 
 export interface GamePreferences {
   sound: boolean;
+  voice: boolean;
   haptics: boolean;
   cameraEffects: boolean;
   renderMode: RenderMode;
@@ -22,7 +23,7 @@ function prefersLessMotion(): boolean {
 }
 
 export function defaultGamePreferences(reducedMotion = prefersLessMotion()): GamePreferences {
-  return { sound: true, haptics: true, cameraEffects: !reducedMotion, renderMode: 'auto', healthBars: 'all' };
+  return { sound: true, voice: true, haptics: true, cameraEffects: !reducedMotion, renderMode: 'auto', healthBars: 'all' };
 }
 
 export function readGamePreferences(store = storage(), reducedMotion = prefersLessMotion()): GamePreferences {
@@ -37,6 +38,7 @@ export function readGamePreferences(store = storage(), reducedMotion = prefersLe
     if (!saved || typeof saved !== 'object') return value;
     const data = saved as Record<string, unknown>;
     if (typeof data.sound === 'boolean') value.sound = data.sound;
+    if (typeof data.voice === 'boolean') value.voice = data.voice;
     if (typeof data.haptics === 'boolean') value.haptics = data.haptics;
     if (typeof data.cameraEffects === 'boolean') value.cameraEffects = data.cameraEffects;
     if (data.renderMode === 'auto' || data.renderMode === 'sharp' || data.renderMode === 'smooth') value.renderMode = data.renderMode;

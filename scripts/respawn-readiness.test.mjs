@@ -125,8 +125,8 @@ test('authority avoids telegraphed lava near the normal safe spawn before the la
 });
 
 test('cast aim gates selected cost, cooldown, pending round and crowd control while retaining legal free return and link', () => {
-  const p = { ...stepMatch(fixture()).players[0], stamina: 17, action: 'idle' };
-  assert.equal(castBlock(p, true, false, 2, 18, 0), 'stamina');
+  const p = { ...stepMatch(fixture()).players[0], mana: 17, stamina: 0, action: 'idle' };
+  assert.equal(castBlock(p, true, false, 2, 18, 0), 'mana');
   assert.equal(castBlock(p, true, false, 2, 17, 0), null);
   assert.equal(castBlock(p, true, false, 2, 17, .3), 'cooldown');
   assert.equal(castBlock(p, true, false, 3, 17, 0), 'energy');
@@ -137,5 +137,5 @@ test('cast aim gates selected cost, cooldown, pending round and crowd control wh
   assert.equal(castBlock({ ...p, statuses: [{ id: 'frozen', remainingSec: .2 }] }, true, false, 2, 17, 0), 'control');
   assert.equal(castBlock({ ...p, statuses: [{ id: 'silenced', remainingSec: .2 }] }, true, false, 2, 17, 0), 'silenced');
   assert.equal(castBlock({ ...p, action: 'attack', link: .2 }, true, false, 2, 17, 0), null);
-  assert.equal(castBlock({ ...p, stamina: 0, mechanicReady: { id: 'landing-perch', remainingSec: 1 } }, true, false, 2, 17, 8), null);
+  assert.equal(castBlock({ ...p, mana: 0, mechanicReady: { id: 'landing-perch', remainingSec: 1 } }, true, false, 2, 17, 8), null);
 });

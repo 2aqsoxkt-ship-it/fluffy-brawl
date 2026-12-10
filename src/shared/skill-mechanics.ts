@@ -45,7 +45,7 @@ const skills: Readonly<Record<string, readonly [SkillMechanicId, SkillMechanicId
   girl_s3: ['air-bridge', 'air-brake'], girl_ult: ['chaser-bounds'],
 };
 
-export function getSkillMechanic(skill: string, variant: 'base' | 'alt' = 'base'): SkillMechanicDef | undefined {
+export function getSkillMechanic(skill: string, variant: 'base' | 'alt' | 'support' = 'base'): SkillMechanicDef | undefined {
   if (!Object.hasOwn(skills, skill)) return undefined;
   const ids = skills[skill];
   return SKILL_MECHANICS[(variant === 'alt' ? ids[1] : ids[0]) ?? ids[0]];
@@ -60,6 +60,9 @@ export interface SkillTargetInfo {
 
 const CLOSE = { mode: 'close', label: '近身点按', controls: '点按沿面前出招，附近正面的对手可以辅助瞄准。' } as const;
 const targets: Readonly<Record<string, SkillTargetInfo>> = {
+  support_relay_shield: { mode: 'self', label: '自身增益', controls: '预判来袭，点按给自己套盾。不是无敌，仍要躲控制。' },
+  support_desk_cleanse: { mode: 'self', label: '自身净化', controls: '被冰冻、沉默或常规硬直时也可点按；不能解除大招控制。' },
+  support_light_step: { mode: 'self', label: '自身加速', controls: '点按后用摇杆拉开距离；走路和冲刺均加速，冲刺仍消耗体力。' },
   duo_s1: CLOSE,
   duo_s2: { mode: 'ranged-direction', label: '直线抛掷', controls: '点按朝正面或附近对手投掷；拖动定方向和距离，弹道撞到第一个对手或掩体就停。' },
   duo_s3: CLOSE,

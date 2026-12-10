@@ -566,8 +566,8 @@
 }
 .btn.skill-level-two .skill-meta { color: #f1f5bd; background: #30362a; }
 .btn.skill-unavailable { filter: grayscale(.78) brightness(.82); cursor: not-allowed; }
-.btn.skill-no-stamina { filter: grayscale(1) brightness(.82); border-color: #9b9ea7; }
-.btn.skill-no-stamina .skill-meta { color: #f2f3f7; background: #33343c; }
+.btn.skill-no-mana { filter: grayscale(1) brightness(.82); border-color: #9b9ea7; }
+.btn.skill-no-mana .skill-meta { color: #f2f3f7; background: #33343c; }
 .controls.dim .pad > .btn { filter: grayscale(.9) brightness(.72); }
 
 .btn .tag {

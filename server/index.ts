@@ -36,6 +36,7 @@ const MIME: Record<string, string> = {
   '.json': 'application/json; charset=utf-8',
   '.glb': 'model/gltf-binary',
   '.mp4': 'video/mp4',
+  '.mp3': 'audio/mpeg',
   '.png': 'image/png',
   '.jpg': 'image/jpeg',
   '.svg': 'image/svg+xml',

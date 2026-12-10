@@ -210,34 +210,36 @@ test('sprinting exhausts after about 4.5s; holding cannot stutter or restart unt
   assert.ok(recovery(0) > recovery(.6) * 2);
 });
 
-test('skills and ult spend explicit stamina once; unaffordable taps consume no cooldown or meter', () => {
+test('skills and ult spend explicit mana once; unaffordable taps consume no cooldown or meter', () => {
   const m = fixture('office'), p = m.players[0];
   pin(m, [[0,0],[6,0]]);
-  p.stamina = 23; p.staminaDelay = 24;
+  p.mana = 23; p.manaDelay = 24;
   setPlayerInput(m, 'p', { ...makeInput(1), s3: true, aimX: 6, aimZ: 0 });
   const denied = stepMatch(m);
-  assert.equal(p.stamina, 23);
+  assert.equal(p.mana, 23);
   assert.equal(p.cd[2], 0);
   assert.equal(denied.events.some(e => e.t === 'cast'), false);
-  p.stamina = 28;
+  p.mana = 28;
   assert.equal(stepMatch(m).events.some(e => e.t === 'cast'), false, 'unaffordable tap must not fire later');
   setPlayerInput(m, 'p', { ...makeInput(2), s3: true, aimX: 6, aimZ: 0 });
   const cast = stepMatch(m);
   assert.ok(cast.events.some(e => e.t === 'cast' && e.skill === 'office_s3'));
-  assert.equal(p.stamina, 0);
+  assert.equal(p.mana, 0);
+  assert.equal(p.stamina, 100);
   assert.ok(p.cd[2] > 0);
 
   const u = fixture(), player = u.players[0];
-  player.energy = 100; player.stamina = 31; player.staminaDelay = 24;
+  player.energy = 100; player.mana = 31; player.manaDelay = 24;
   setPlayerInput(u, 'p', { ...makeInput(1), ult: true });
   assert.equal(stepMatch(u).events.some(e => e.t === 'ult'), false);
   assert.equal(player.energy, 100);
-  assert.equal(player.stamina, 31);
-  player.stamina = 32;
+  assert.equal(player.mana, 31);
+  player.mana = 32;
   setPlayerInput(u, 'p', { ...makeInput(2), ult: true });
   assert.equal(stepMatch(u).events.some(e => e.t === 'ult'), true);
   assert.equal(player.energy, 0);
-  assert.equal(player.stamina, 0);
+  assert.equal(player.mana, 0);
+  assert.equal(player.stamina, 100);
 
   const dodge = fixture();
   dodge.players[0].stamina = 0;
@@ -251,7 +253,7 @@ test('loadout variants change actual projectile cost, range, damage and effect, 
   const setup = [{ id: 'p', name: 'P', charId: 'office', loadout: ['base','base','alt'] },
     { id: 'f0', name: 'Target', charId: 'duo' }];
   const m = createMatch(setup, 1, 'harbor'); m.phase = 'fight';
-  const p = m.players[0]; p.stamina = 24; p.staminaDelay = 24;
+  const p = m.players[0]; p.mana = 24; p.manaDelay = 24;
   const events = run(m, 48, [[0,0],[10.6,0]], i => {
     if (!i) setPlayerInput(m, 'p', { ...makeInput(1), s3: true, aimX: 10.6, aimZ: 0 });
   });
@@ -262,7 +264,7 @@ test('loadout variants change actual projectile cost, range, damage and effect, 
   const pulse = events.find(e => e.t === 'mechanic' && e.mechanic === 'lob-aftershock' && e.cue === 'trigger');
   assert.ok(warned.durationSec >= .6 && contacts[0].id < warned.id && warned.id < pulse.id && pulse.id < contacts[1].id);
   assert.equal(contacts[0].castId, contacts[1].castId);
-  assert.deepEqual(stepMatch(m).players[0].skillCosts, [22,16,24]);
+  assert.deepEqual(stepMatch(m).players[0].skillManaCosts, [22,16,24]);
   assert.deepEqual(stepMatch(m).players[0].loadout, ['base','base','alt']);
 });
 

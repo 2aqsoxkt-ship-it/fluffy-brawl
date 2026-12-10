@@ -51,7 +51,8 @@ export type ActionKind =
   | 'ko'
   | 'respawn';
 
-export type SkillKind = 'dashStrike' | 'projectile' | 'zone' | 'spin' | 'rush';
+export type SupportSkillId = 'relay-shield' | 'desk-cleanse' | 'light-step';
+export type SkillKind = 'dashStrike' | 'projectile' | 'zone' | 'spin' | 'rush' | 'support';
 
 /** 普通攻击的连招派生段 */
 export interface AttackStep {
@@ -75,10 +76,11 @@ export interface AttackStep {
 export interface SkillDef {
   id: string;
   mechanic?: SkillMechanicId;
+  support?: SupportSkillId;
   name: string;
   icon: string;
   cd: number;
-  staminaCost: number;
+  manaCost: number;
   kind: SkillKind;
   windup: number;
   active: number;
@@ -120,7 +122,7 @@ export interface ComboRoute {
 
 export interface UltDef {
   mechanic?: SkillMechanicId;
-  staminaCost: number;
+  manaCost: number;
   id: string;
   name: string;
   dur: number;
@@ -221,12 +223,19 @@ export interface PlayerSnapshot {
   airChaseReady?: boolean;
   /** 0: ordinary skill can begin on next tick; positive: active ticks until its first legal tick. */
   skillWaitTicks?: number;
+  /** The ready cleanse slot can be activated during ordinary control. */
+  emergencySkillSlot?: 0 | 1 | 2;
+  /** Non-negative fraction added to walking and sprint speed. */
+  moveBoost?: number;
   /** Authoritative sprint meter, 0–100. Optional for older rooms. */
   stamina?: number;
   sprintLocked?: boolean;
+  /** Authoritative skill resource. Older room snapshots may lack it. */
+  mana?: number;
+  maxMana?: number;
   loadout?: SkillLoadout;
-  skillCosts?: [number, number, number];
-  ultStaminaCost?: number;
+  skillManaCosts?: [number, number, number];
+  ultManaCost?: number;
   upgradeTokens?: number;
   skillLevels?: [1 | 2, 1 | 2, 1 | 2, 1 | 2];
   canDodgeCancel?: boolean;
@@ -297,6 +306,8 @@ export type SimEvent =
       src: string;
       dst: string;
       dmg: number;
+      /** Direct damage stopped by a temporary personal shield. */
+      absorbed?: number;
       combo: number;
       heavy: boolean;
       x: number;
@@ -308,6 +319,8 @@ export type SimEvent =
       castId?: number;
     }
   | { id: number; t: 'cast'; src: string; skill: string; castId?: number; mechanic?: SkillMechanicId; aimX: number; aimZ: number; warningSec?: number; warningRadius?: number }
+  | { id: number; t: 'support'; src: string; kind: SupportSkillId; x: number; y: number; z: number;
+      amount?: number; durationSec: number }
   | { id: number; t: 'dodge'; src: string; perfect: boolean }
   | { id: number; t: 'mechanic'; src: string; mechanic: SkillMechanicId; cue: SkillMechanicCue; dst?: string;
       x: number; y: number; z: number; radius?: number; durationSec?: number }

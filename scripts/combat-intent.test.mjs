@@ -56,12 +56,12 @@ test('short recovery buffer executes once at the advertised tick; an early tap d
   for(let i=0;i<60;i++) assert.equal(casts(stepMatch(m)).length,0);
 });
 
-test('ordinary-skill admission keeps real cooldown, stamina and finite aim as hard bounds', () => {
-  const m=setup(), p=m.players[0], cost=p.kit.skills[1].staminaCost;
-  p.stamina=cost-.35;
+test('ordinary-skill admission keeps real cooldown, mana and finite aim as hard bounds', () => {
+  const m=setup(), p=m.players[0], cost=p.kit.skills[1].manaCost;
+  p.mana=cost-.35;
   send(m,1,{s2:true,aimX:3,aimZ:0});
   assert.equal(p.input.peek('s2',m.worldTick),undefined);
-  p.stamina=100;
+  p.mana=100;
   p.cd[1]=ACTION_BUFFER_TICKS+1;
   send(m,2,{s2:true,aimX:3,aimZ:0});
   assert.equal(p.input.peek('s2',m.worldTick),undefined);
@@ -72,7 +72,7 @@ test('ordinary-skill admission keeps real cooldown, stamina and finite aim as ha
   for(let i=0;i<ACTION_BUFFER_TICKS-1;i++) assert.equal(casts(stepMatch(m)).length,0);
   const snap=stepMatch(m);
   assert.equal(snap.players[0].actionSeq,4);
-  assert.ok(Math.abs(p.stamina - (100-cost))<1e-8);
+  assert.ok(Math.abs(p.mana - (100-cost))<1e-8);
   assert.equal(casts(snap)[0].skill,'office_s2');
 });
 

@@ -47,6 +47,10 @@
 .loadout-slots button strong { overflow-wrap: anywhere; font-size: 11px; }
 .loadout-slots button[aria-pressed="true"] { border-color: #79c9cc; background: #234352; }
 .loadout-choices { grid-template-columns: repeat(2,minmax(0,1fr)); }
+@media (min-width: 600px) {
+  .loadout-choices.has-support { grid-template-columns: repeat(3,minmax(0,1fr)); }
+}
+.loadout-support .loadout-version { color: #b9f3cf; }
 .loadout-option {
   position: relative;
   display: block;

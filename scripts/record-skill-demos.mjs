@@ -103,7 +103,7 @@ try {
   try { report = JSON.parse(await fs.readFile(path.join(out, 'recording-verification.json'), 'utf8')); } catch {}
   // Disallow paths in clip IDs even if a caller modifies the local recording page.
   for (const id of clips) {
-    assert.match(id, /^(duo|office|girl)-(ult|[123]-(base|alt))$/);
+    assert.match(id, /^(duo|office|girl)-(ult|[123]-(base|alt|support))$/);
     const begin = Date.now();
     const meta = await evalPage('skillCapture.begin(' + JSON.stringify(id) + ')');
     const partial = path.join(staging, id + '.mp4');

@@ -1,4 +1,6 @@
 import type { CharId } from '../shared/types.js';
+import type { SkillMechanicCue, SkillMechanicId } from '../shared/skill-mechanics.js';
+import type { UtilityId } from '../shared/utility.js';
 
 type Texture = {
   cut: number; low: number; attack: number; decay: number;
@@ -8,19 +10,19 @@ type Texture = {
 // 材料库与节拍分开；一次合成的单声道短采样会在整局复用。
 // cut/low 控制摩擦声频带；body 是接触后迅速衰减的材料振动，不是提示音。
 const MATERIALS = {
-  felt:  { cut: 920,  low: 120, attack: .0030, decay: .030, bodyHz: 136, body: .90 },
-  paw:   { cut: 1450, low: 158, attack: .0018, decay: .025, bodyHz: 175, body: .65 },
-  glove: { cut: 2430, low: 310, attack: .0012, decay: .017, bodyHz: 235, body: .45 },
-  sole:  { cut: 1590, low: 170, attack: .0020, decay: .023, bodyHz: 147, body: .62, flutter: [[.020, .22], [.034, .13]] },
-  cloth: { cut: 1530, low: 420, attack: .0140, decay: .028, bodyHz: 0,   body: 0,   flutter: [[.023, .33], [.041, .18]] },
-  wind:  { cut: 1350, low: 280, attack: .0280, decay: .043, bodyHz: 0,   body: 0,   flutter: [[.040, .36], [.075, .23]] },
-  strap: { cut: 2350, low: 325, attack: .0040, decay: .019, bodyHz: 240, body: .13, flutter: [[.017, .30]] },
-  wheel: { cut: 1160, low: 150, attack: .0090, decay: .024, bodyHz: 128, body: .36, flutter: [[.026, .72], [.049, .52], [.070, .40], [.096, .19]] },
-  paper: { cut: 2710, low: 530, attack: .0060, decay: .017, bodyHz: 0,   body: 0,   flutter: [[.019, .80], [.040, .40], [.061, .23]] },
-  latch: { cut: 1790, low: 315, attack: .0017, decay: .013, bodyHz: 320, body: .38, flutter: [[.020, .29]] },
-  wood:  { cut: 1460, low: 170, attack: .0015, decay: .022, bodyHz: 213, body: .60 },
-  splash:{ cut: 2350, low: 520, attack: .0050, decay: .016, bodyHz: 267, body: .22, flutter: [[.014, .62], [.034, .31], [.058, .25]] },
-  motor: { cut: 970,  low: 145, attack: .0250, decay: .044, bodyHz: 143, body: .43, flutter: [[.051, .67], [.086, .48], [.117, .34]] },
+  felt:   { cut: 755,  low: 95,  attack: .0047, decay: .032, bodyHz: 117, body: .77 },
+  paw:   { cut: 1270, low: 125, attack: .0029, decay: .027, bodyHz: 157, body: .53 },
+  glove:   { cut: 1830, low: 235, attack: .0021, decay: .018, bodyHz: 193, body: .38 },
+  sole:   { cut: 1310, low: 125, attack: .0036, decay: .027, bodyHz: 135, body: .51, flutter: [[.022, .26], [.037, .11]] },
+  cloth:   { cut: 1360, low: 365, attack: .0170, decay: .030, bodyHz: 0,   body: 0,   flutter: [[.021, .25], [.046, .18]] },
+  wind:   { cut: 1190, low: 235, attack: .0330, decay: .043, bodyHz: 0,   body: 0,   flutter: [[.043, .35], [.077, .23]] },
+  strap:   { cut: 1850, low: 260, attack: .0060, decay: .022, bodyHz: 196, body: .11, flutter: [[.019, .29]] },
+  wheel:   { cut: 1090, low: 115, attack: .0105, decay: .027, bodyHz: 104, body: .30, flutter: [[.027, .65], [.049, .48], [.077, .35], [.102, .15]] },
+  paper:   { cut: 2060, low: 355, attack: .0080, decay: .019, bodyHz: 0,   body: 0,   flutter: [[.023, .56], [.039, .30], [.064, .19]] },
+  latch:   { cut: 1500, low: 245, attack: .0029, decay: .017, bodyHz: 246, body: .29, flutter: [[.024, .25]] },
+  wood:   { cut: 1250, low: 133, attack: .0026, decay: .025, bodyHz: 171, body: .54 },
+  splash:  { cut: 1900, low: 370, attack: .0075, decay: .021, bodyHz: 214, body: .17, flutter: [[.018, .55], [.038, .34], [.062, .19]] },
+  motor:   { cut: 855,  low: 115, attack: .0290, decay: .050, bodyHz: 118, body: .31, flutter: [[.052, .63], [.084, .43], [.120, .31]] },
 } satisfies Record<string, Texture>;
 
 export type FoleyMaterial = keyof typeof MATERIALS;
@@ -117,9 +119,50 @@ export const ULTIMATE_FOLEY: Record<CharId, { freeze: FoleyCue; release: FoleyCu
   },
 };
 
+export const UTILITY_FOLEY: Readonly<Record<UtilityId, FoleyCue>> = {
+  blink: [layer('wind', .27, .124, 0, .97), layer('sole', .20, .080, .073, 1.06)],
+  cleanse: [layer('strap', .19, .076, 0, 1.12), layer('paper', .23, .104, .029), layer('cloth', .11, .079, .067)],
+  heal: [layer('felt', .18, .111, 0, .96), layer('splash', .20, .092, .051, .95), layer('cloth', .11, .101, .072)],
+};
+
+const SUPPORT: Record<string, { charId: CharId; signature: Signature }> = {
+  support_relay_shield: { charId: 'duo', signature: sig('cloth', [layer('cloth', .12, .066)],
+    [layer('paw', .24, .087), layer('wood', .19, .110, .038, .94)], layer('wood', .18, .095)) },
+  support_desk_cleanse: { charId: 'office', signature: sig('paper', [layer('latch', .10, .055)],
+    [layer('latch', .20, .064), layer('paper', .24, .098, .039, .92)], layer('splash', .20, .083)) },
+  support_light_step: { charId: 'girl', signature: sig('wind', [layer('sole', .14, .064)],
+    [layer('sole', .20, .076, 0, 1.11), layer('wind', .24, .136, .033), layer('strap', .11, .069, .089)], layer('sole', .18, .082)) },
+};
+
+const TRIGGER: Partial<Record<SkillMechanicId, FoleyCue>> = {
+  'landing-perch': [layer('sole', .22, .087), layer('wind', .22, .146, .034, 1.04)],
+  'returning-pet': [layer('wind', .23, .112, 0, .94), layer('strap', .15, .065, .036, 1.15)],
+  'fetch-tag': [layer('paw', .19, .073), layer('latch', .14, .059, .042, 1.18)],
+  'relay-pounce': [layer('splash', .20, .090), layer('paw', .15, .085, .041, .85)],
+  'coffee-vacuum': [layer('splash', .27, .138, 0, .76), layer('felt', .17, .100, .057)],
+  'lob-aftershock': [layer('paper', .24, .10, 0, .88), layer('wood', .24, .097, .041, .90)],
+  switchback: [layer('sole', .25, .097, 0, .87), layer('cloth', .19, .107, .033, 1.02)],
+  'air-bridge': [layer('sole', .20, .086), layer('wind', .21, .126, .030, 1.09)],
+  'air-brake': [layer('strap', .18, .067, 0, .99), layer('sole', .25, .105, .051, .79)],
+};
+
+const ARM_PERCH = [layer('paw', .12, .066), layer('cloth', .14, .084, .026)];
+const ARM_FIELD = [layer('splash', .16, .085, 0, .89), layer('latch', .12, .064, .048)];
+const ARM_AFTERSHOCK = [layer('paper', .17, .101, 0, .98), layer('latch', .13, .068, .059)];
+
+export function mechanicFoley(id: SkillMechanicId, phase: SkillMechanicCue): FoleyCue | undefined {
+  // Effects with no separate moment of gameplay feedback stay silent here.
+  if (phase === 'trigger') return TRIGGER[id];
+  if (phase === 'armed' && id === 'landing-perch') return ARM_PERCH;
+  if (phase === 'field' && id === 'coffee-vacuum') return ARM_FIELD;
+  if (phase === 'field' && id === 'lob-aftershock') return ARM_AFTERSHOCK;
+  return undefined;
+}
+
 export function foleySignature(charId: CharId | undefined, id?: string): Signature {
   const char = charId ?? 'duo';
   if (!id) return STRIKES[char][0];
+  if (Object.hasOwn(SUPPORT, id) && SUPPORT[id].charId === char) return SUPPORT[id].signature;
   if (id === 'charge') return STRIKES[char][4];
   if (id === 'airChase') return STRIKES[char][3];
   const n = /^combo([1-4])$/.exec(id);
@@ -160,7 +203,7 @@ export function makeFoleyBuffer(ctx: BaseAudioContext, material: FoleyMaterial):
       if (shape.body && t < .055) {
         const x = main * t;
         body += mass * shape.body * swell * Math.exp(-t / .0105)
-          * (.31 * Math.sin(x) + .17 * Math.sin(x * 1.68) + .078 * Math.sin(x * 2.43));
+          * (.32 * Math.sin(x) + .135 * Math.sin(x * 1.57) + .038 * Math.sin(x * 2.25));
       }
     }
     const value = (soft - low * .88) * 2.65 * rub + body;
