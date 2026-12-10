@@ -3,6 +3,7 @@ import type { Snapshot } from '../shared/types.js';
 
 export interface CameraSubject {
   id?: string;
+  spawnTick?: number;
   x: number;
   y: number;
   z: number;
@@ -17,6 +18,7 @@ const LEFT = 0.82;
 const RIGHT = 0.72;
 const TOP = 0.68;
 const BOTTOM = 0.48;
+const RESPAWN_FRAMING_SECONDS = .59;
 
 /** Fit padded bodies using their actual X/Y view angles and near/far sides. */
 export function cameraFitDistance(subjects: readonly CameraSubject[], look: { x: number; y: number; z: number }, aspect: number, fov: number, elevation = ELEVATION): number {
@@ -62,6 +64,8 @@ export class BattleCamera {
   private shakeLevel = 0;
   private focusId: string | null = null;
   private ready = false;
+  private lives = new Map<string, number | undefined>();
+  private arriving = new Map<string, { from: THREE.Vector3; elapsed: number }>();
 
   constructor(public camera: THREE.PerspectiveCamera) {}
 
@@ -70,12 +74,42 @@ export class BattleCamera {
     this.pulse = dur;
   }
 
+  private framingSubjects(subjects: readonly CameraSubject[], dt: number): readonly CameraSubject[] {
+    const self = subjects.find(s => s.local);
+    for (const s of subjects) {
+      if (s.id === undefined) continue;
+      const previous = this.lives.get(s.id);
+      if (self && !s.local && this.lives.has(s.id) && s.spawnTick !== undefined && s.spawnTick !== previous) {
+        // The fighter is already at the authoritative spawn. Only ease its influence
+        // on the camera so a remote respawn can't yank the survivor's view back.
+        this.arriving.set(s.id, { from: new THREE.Vector3(this.look.x, self.y, this.look.z), elapsed: 0 });
+      }
+      this.lives.set(s.id, s.spawnTick);
+    }
+    if (!this.arriving.size) return subjects;
+    return subjects.map(s => {
+      if (s.id === undefined) return s;
+      const incoming = this.arriving.get(s.id);
+      if (!incoming) return s;
+      const t = Math.min(1, incoming.elapsed / RESPAWN_FRAMING_SECONDS);
+      // Dolly distance is approximately proportional to the admitted spread, but
+      // on-screen scale responds to its reciprocal. Expand the envelope slowly
+      // when the view is tight, then faster as the camera has moved back.
+      const w = (Math.pow(6, t) - 1) / 5;
+      incoming.elapsed += dt;
+      if (w === 1) { this.arriving.delete(s.id); return s; }
+      return { ...s, x: THREE.MathUtils.lerp(incoming.from.x, s.x, w),
+        y: THREE.MathUtils.lerp(incoming.from.y, s.y, w), z: THREE.MathUtils.lerp(incoming.from.z, s.z, w) };
+    });
+  }
+
   update(dt: number, subjects: readonly CameraSubject[], shake: number, snap: Snapshot | null, cameraEffects = true) {
     this.pulse = Math.max(0, this.pulse - dt);
     this.cameraClock += dt;
     if (!subjects.length) return;
+    const framing = this.framingSubjects(subjects, dt);
     let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity, minY = Infinity, maxY = -Infinity;
-    for (const s of subjects) {
+    for (const s of framing) {
       minX = Math.min(minX, s.x); maxX = Math.max(maxX, s.x);
       minZ = Math.min(minZ, s.z); maxZ = Math.max(maxZ, s.z);
       minY = Math.min(minY, s.y); maxY = Math.max(maxY, s.y + s.height);
@@ -97,7 +131,7 @@ export class BattleCamera {
     const angle = THREE.MathUtils.lerp(ELEVATION, CLOSE_ELEVATION, closeness);
     this.elevation += (angle - this.elevation) * (1 - Math.exp(-2.4 * dt));
     // Fit and place at the same pitch. Do not rotate the stick axes around the arena.
-    const fit = cameraFitDistance(subjects, this.look, this.camera.aspect, this.camera.fov, this.elevation);
+    const fit = cameraFitDistance(framing, this.look, this.camera.aspect, this.camera.fov, this.elevation);
     // Leave a little headroom so normal strafing eases out before the safe-fit floor intervenes.
     const desired = Math.max(fit + 0.48, 9 + spread * 0.27);
     this.distance += (desired - this.distance) * (this.ready ? 1 - Math.exp(-(desired > this.distance ? 7 : 3.2) * dt) : 1);

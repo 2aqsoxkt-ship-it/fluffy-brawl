@@ -345,18 +345,15 @@ export class Arena {
       new THREE.BoxGeometry(0.58, 0.58, 0.23),
       new THREE.MeshStandardMaterial({ color:0x10383f, emissive:0x2696a3, emissiveIntensity:0.42, metalness:0.43, roughness:0.32 }),
     );
-    const edge = new THREE.Mesh(
-      new THREE.BoxGeometry(0.64, 0.64, 0.16),
-      new THREE.MeshBasicMaterial({ color:0xffdc85, toneMapped:false }),
-    );
-    const plus: Box[] = [];
+    // Draw the outline with the same shader as the existing plus marks and backdrop lights.
+    const marks: Box[] = [{ x:0, y:0, z:0, w:0.64, h:0.64, d:0.16, color:0xffdc85 }];
     for (const z of [-0.126, 0.126]) {
-      plus.push(
+      marks.push(
         { x:0, y:0, z, w:0.36, h:0.087, d:0.028, color:0xaaffed },
         { x:0, y:0, z, w:0.087, h:0.36, d:0.028, color:0xaaffed },
       );
     }
-    icon.add(edge, body, boxBatch(plus, new THREE.MeshBasicMaterial({ toneMapped:false })));
+    icon.add(body, boxBatch(marks, new THREE.MeshBasicMaterial({ toneMapped:false })));
     const radius = UPGRADE_CHIP_RADIUS;
     const halo = new THREE.Mesh(
       new THREE.RingGeometry(radius*0.82, radius, 32, 1),

@@ -301,14 +301,14 @@ export class FighterView {
 
     this.body.position.set(pose.x, pose.y, pose.z);
     this.body.rotation.set(pose.rotX, pose.rotY, pose.rotZ);
-    this.body.scale.set(pose.sx, pose.sy, pose.sz);
+    if (this.charId !== 'duo') this.body.scale.set(pose.sx, pose.sy, pose.sz);
 
     if (this.charId === 'duo') {
       this.models.forEach((m, i) => {
         const isLead = i === leadIdx;
         m.group.position.set(isLead ? .24 : pose.subX, isLead ? 0 : pose.subY, isLead ? .08 : pose.subZ);
         m.group.rotation.set(0, isLead ? 0 : pose.subRotY, 0);
-        m.group.scale.setScalar(isLead ? 1 : pose.subScale);
+        // The original normalized meshes keep their size; role changes only affect pose and position.
         m.group.visible = isLead || pose.subVisible;
       });
     }

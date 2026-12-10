@@ -123,6 +123,9 @@ function geometryForTrace(charId: CharId, kind: CombatTraceKind) {
   }
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  // Match the arena's existing unlit ribbon program. The basic shader does not
+  // read these normals without an env map or skinning, so the traces look the same.
+  geo.computeVertexNormals();
   geo.computeBoundingSphere();
   traceGeometry.set(key, geo);
   return geo;
@@ -175,8 +178,7 @@ export class Fx {
     let object: THREE.Object3D;
     try {
       if (kind) {
-        // Ribbon geometry has positions only; a warning ring also has normals.
-        // Three.js links separate variants for those vertex layouts.
+        // Warm the authored ribbon geometry as well as a planar warning ring.
         const surface = kind === 'trace' ? 'flat' : kind;
         const material = this.borrowMaterial(surface, 0xffffff, 1);
         object = new THREE.Mesh(kind === 'trace' ? geometryForTrace('office', 'swing') : shared.ring, material);

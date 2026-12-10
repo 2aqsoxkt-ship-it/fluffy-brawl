@@ -121,7 +121,7 @@ test('warms real effect shaders one at a time without adding visible effects', a
   const trace = fx.combatTrace({ charId: 'duo', kind: 'swing', position: new THREE.Vector3(), face: 0 });
   assert.equal(trace.children[0].material, warm[0].material);
   assert.equal(warm[0].material, warm[1].material);
-  assert.equal(warm[0].geometry.hasAttribute('normal'), false);
+  assert.equal(warm[0].geometry.getAttribute('normal').count, warm[0].geometry.getAttribute('position').count);
   assert.equal(warm[1].geometry.hasAttribute('normal'), true);
   fx.ringShock(new THREE.Vector3(), 1.2, 0x00caff);
   assert.equal(fx.group.children[2].material, warm[2].material);

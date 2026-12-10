@@ -140,7 +140,7 @@ function applyMotionLayers(p: Pose, layers: readonly MotionLayer[]) {
       p.subY += key.sub[1] * weight;
       p.subZ += key.sub[2] * weight;
       p.subRotY += key.sub[3] * weight;
-      p.subScale = Math.max(.94, p.subScale + key.sub[4] * weight);
+      // The fifth channel is an absolute scale in authored poses, not a motion-layer offset.
     }
   }
 }
@@ -164,7 +164,7 @@ export function computePose(a: AnimInput): Pose {
   if (!a.alive) {
     p.rotZ = Math.min(Math.PI * 0.52, prog * 2.4) * (a.lead === 0 ? 1 : -1);
     p.y = -0.14;
-    p.sy = 0.92;
+    if (!duo) p.sy = 0.92;
     p.subVisible = duo;
     applyMotionLayers(p, layers);
     return p;

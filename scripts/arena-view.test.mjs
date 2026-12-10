@@ -5,7 +5,9 @@ import { test } from 'node:test';
 import vm from 'node:vm';
 import * as THREE from 'three';
 
-const context=vm.createContext({});
+const paint = Object.fromEntries('arc beginPath closePath fill fillRect fillText lineTo moveTo setLineDash stroke'
+  .split(' ').map(method => [method, () => {}]));
+const context=vm.createContext({ document: { createElement: () => ({ getContext: () => paint }) } });
 const three=new vm.SyntheticModule(Object.keys(THREE),function(){
   for(const [name,value] of Object.entries(THREE))this.setExport(name,value);
 },{context});
@@ -24,6 +26,7 @@ async function load(path){
 const { STAGES, groundHeight, terrainTriangles, nearStageEdge, barrierContact }=await load('shared/stages.ts');
 const { getArenaLayout }=await load('shared/arena-encounters.ts');
 const { ArenaEncountersView }=await load('game/arena-encounters-view.ts');
+const { Arena }=await load('game/arena.ts');
 const extents={harbor:[13.3,9],rail:[13,10],forge:[13,9.4],canyon:[15.2,11.1]};
 const area=points=>Math.abs(points.reduce((a,p,i)=>{const k=points[(i+1)%points.length];return a+p.x*k.z-k.x*p.z;},0))*.5;
 
@@ -89,4 +92,30 @@ test('actual terrain hazard marker and battle resources follow snapshot visibili
   for(let i=0;i<30;i++)view.update(.1,i*.1);
   assert.equal(view.group.visible,false);assert.ok(view.fogMix<.005);
   view.dispose();assert.equal(view.group.children.length,0);
+});
+
+test('the upgrade chip outline and plus marks reuse the backdrop light layout in one draw', () => {
+  const arena = new Arena(STAGES.harbor);
+  const pickup = arena.group.getObjectByName('skill-upgrade-chip');
+  const backdrop = arena.group.getObjectByName('arena-backdrop');
+  const lights = backdrop.children.find(x => x.isInstancedMesh && x.material.isMeshBasicMaterial);
+  const icon = pickup.children.find(x => x.isGroup);
+  const marks = icon.children.find(x => x.isInstancedMesh);
+  assert.equal(icon.children.length, 2, 'one draw for body, one for all marks');
+  assert.equal(marks.count, 5);
+  assert.equal(marks.material.toneMapped, lights.material.toneMapped);
+  assert.equal(marks.material.transparent, lights.material.transparent);
+  assert.deepEqual(Object.keys(marks.geometry.attributes), Object.keys(lights.geometry.attributes));
+  const matrix = new THREE.Matrix4(), position = new THREE.Vector3(), scale = new THREE.Vector3(), colour = new THREE.Color();
+  marks.getMatrixAt(0, matrix);
+  matrix.decompose(position, new THREE.Quaternion(), scale);
+  assert.deepEqual(position.toArray(), [0, 0, 0]);
+  assert.deepEqual(scale.toArray().map(n => +n.toFixed(2)), [.64, .64, .16]);
+  marks.getColorAt(0, colour);
+  assert.equal(colour.getHex(), 0xffdc85);
+  assert.equal(pickup.visible, false);
+  arena.setUpgradePickups([{id:'actual',x:1,y:2,z:3,active:true}]);
+  assert.equal(pickup.visible, true);
+  assert.deepEqual(pickup.position.toArray(), [1, 2, 3]);
+  arena.dispose();
 });

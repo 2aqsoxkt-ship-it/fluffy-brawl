@@ -1236,7 +1236,7 @@ export class Battle {
       const ch = getChar(p.charId);
       const local = p.id === this.localId;
       const display = this.views.get(p.id)?.root.position ?? p;
-      return { id: p.id, x: display.x, y: display.y, z: display.z, height: ch.height, radius: ch.radius, local };
+      return { id: p.id, spawnTick: p.spawnTick, x: display.x, y: display.y, z: display.z, height: ch.height, radius: ch.radius, local };
     }), this.shake, this.latest, effects);
   }
 
