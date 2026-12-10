@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import type { Snapshot } from '../shared/types.js';
 
 export interface CameraSubject {
+  id?: string;
   x: number;
   y: number;
   z: number;
@@ -11,7 +12,7 @@ export interface CameraSubject {
 }
 
 const ELEVATION = THREE.MathUtils.degToRad(43);
-const CLOSE_ELEVATION = THREE.MathUtils.degToRad(37);
+const CLOSE_ELEVATION = THREE.MathUtils.degToRad(40);
 const LEFT = 0.82;
 const RIGHT = 0.72;
 const TOP = 0.68;
@@ -57,6 +58,8 @@ export class BattleCamera {
   private distance = 12;
   private elevation = ELEVATION;
   private pulse = 0;
+  private cameraClock = 0;
+  private shakeLevel = 0;
   private focusId: string | null = null;
   private ready = false;
 
@@ -69,6 +72,7 @@ export class BattleCamera {
 
   update(dt: number, subjects: readonly CameraSubject[], shake: number, snap: Snapshot | null, cameraEffects = true) {
     this.pulse = Math.max(0, this.pulse - dt);
+    this.cameraClock += dt;
     if (!subjects.length) return;
     let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity, minY = Infinity, maxY = -Infinity;
     for (const s of subjects) {
@@ -83,26 +87,33 @@ export class BattleCamera {
       z + ((self?.z ?? z) - z) * 0.08);
 
     // The ultimate may bias framing a little, but never zooms in past the fit.
-    const caster = this.pulse > 0 ? snap?.players.find((p) => p.id === this.focusId) : undefined;
+    const caster = cameraEffects && this.pulse > 0
+      ? subjects.find((p) => p.id === this.focusId) ?? snap?.players.find((p) => p.id === this.focusId)
+      : undefined;
     if (caster) this.target.lerp(this.drift.set(caster.x, caster.y + 0.8, caster.z), Math.min(0.16, this.pulse * 0.12));
     this.look.lerp(this.target, this.ready ? 1 - Math.exp(-5 * dt) : 1);
-    this.ready = true;
     const spread = Math.hypot(maxX - minX, maxZ - minZ);
     const closeness = cameraEffects ? 1 - THREE.MathUtils.smoothstep(spread, 3.2, 9) : 0;
     const angle = THREE.MathUtils.lerp(ELEVATION, CLOSE_ELEVATION, closeness);
     this.elevation += (angle - this.elevation) * (1 - Math.exp(-2.4 * dt));
     // Fit and place at the same pitch. Do not rotate the stick axes around the arena.
     const fit = cameraFitDistance(subjects, this.look, this.camera.aspect, this.camera.fov, this.elevation);
-    const desired = Math.max(fit + 0.12, 9 + spread * 0.27);
-    this.distance += (desired - this.distance) * (1 - Math.exp(-3.2 * dt));
-    this.distance = Math.max(this.distance, fit + 0.12);
+    // Leave a little headroom so normal strafing eases out before the safe-fit floor intervenes.
+    const desired = Math.max(fit + 0.48, 9 + spread * 0.27);
+    this.distance += (desired - this.distance) * (this.ready ? 1 - Math.exp(-(desired > this.distance ? 7 : 3.2) * dt) : 1);
+    this.ready = true;
+    this.distance = Math.max(this.distance, fit + 0.10);
     cameraPose(this.look, this.distance, this.pos, this.elevation);
 
     this.camera.position.copy(this.pos);
-    if (shake > 0.001) {
-      const s = Math.min(1, shake) * 0.15;
-      this.camera.position.x += (Math.random() - 0.5) * s;
-      this.camera.position.y += (Math.random() - 0.5) * s * 0.65;
+    this.shakeLevel = cameraEffects
+      ? THREE.MathUtils.lerp(this.shakeLevel, Math.min(1, shake), 1 - Math.exp(-30 * dt))
+      : 0;
+    if (this.shakeLevel > .001) {
+      // A decaying, continuous impulse instead of choosing a new camera position at random every frame.
+      const s = this.shakeLevel * .055;
+      this.camera.position.x += Math.sin(this.cameraClock * 38) * s;
+      this.camera.position.y += Math.sin(this.cameraClock * 51 + .7) * s * .58;
     }
     this.camera.lookAt(this.look);
     this.camera.updateMatrixWorld();

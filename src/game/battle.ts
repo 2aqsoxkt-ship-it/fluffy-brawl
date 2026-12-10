@@ -33,7 +33,7 @@ import { enteredNewLife } from './life-boundary.js';
 type BattlePose = ViewSnap & Pick<PlayerSnapshot, 'actionTiming' | 'actionCastId' | 'braced'>;
 
 const INTERP_ONLINE = 0.07;
-const INTERP_LOCAL = 0.034;
+const INTERP_LOCAL = 0.045;
 const TICK = 1 / 30;
 const shortAngle = (a: number) => Math.atan2(Math.sin(a), Math.cos(a));
 const ticks = (seconds: number) => Math.max(1, Math.round(seconds * 30));
@@ -71,6 +71,7 @@ export class Battle {
   private badgeUntil = 0;
   private poseHeld = false;
   private poseClock = 0;
+  private pendingPresentationTime = 0;
   private poseKey: string | null = null;
   private roster: PlayerBrief[] = [];
   private buffer: { recv: number; snap: Snapshot }[] = [];
@@ -78,7 +79,6 @@ export class Battle {
   private pred = { x: 0, z: 0, face: 0, init: false };
   private seq = 0;
   private inputAcc = 0;
-  private hitstop = 0;
   private slowmo = 0;
   private shake = 0;
   private fovKick = 0;
@@ -222,10 +222,10 @@ export class Battle {
     }
   }
 
-  onSnapshot(snap: Snapshot) {
+  onSnapshot(snap: Snapshot, sampleTime?: number) {
     if (this.latest && snap.tick <= this.latest.tick) return;
     const before = this.latest;
-    const recv = performance.now() / 1000;
+    const recv = sampleTime ?? performance.now() / 1000;
     this.buffer.push({ recv, snap });
     while (this.buffer.length > 12) this.buffer.shift();
     this.latest = snap;
@@ -243,7 +243,7 @@ export class Battle {
         this.pred = { x: player.x, z: player.z, face: player.face, init: true };
         this.override = this.localAction = null;
         this.input.resetForLifeChange();
-        this.inputAcc = this.hitstop = this.slowmo = this.shake = this.fovKick = 0;
+        this.inputAcc = this.slowmo = this.shake = this.fovKick = 0;
       }
     }
     this.arena.setEncounterWorld(snap.world);
@@ -415,15 +415,13 @@ export class Battle {
           if (localIsDst) {
             this.present('damage', '−' + e.dmg, 4);
             this.shake = Math.max(this.shake, e.heavy ? 0.66 : 0.33);
-            this.hitstop = Math.max(this.hitstop, e.heavy ? .092 : .05);
             if (this.cb.getCameraEffects()) this.hud.damageVignette();
             this.vibrate(e.heavy ? [24, 18, 28] : 20);
           } else if (localIsSrc) {
             this.present('hit', (e.heavy ? '重击 · ' : '') + e.dmg, 2);
             this.shake = Math.max(this.shake, e.heavy ? .36 : .16);
-            this.hitstop = Math.max(this.hitstop, e.heavy ? .075 : .043);
             this.vibrate(e.heavy ? 26 : 10);
-            this.fovKick = Math.max(this.fovKick, e.heavy ? 2.8 : 1.1);
+            if (e.heavy) this.fovKick = Math.max(this.fovKick, 1.35);
             this.hud.combo(e.combo);
           }
           break;
@@ -493,7 +491,6 @@ export class Battle {
             const self = e.dst === this.localId;
             this.present(self ? 'damage' : 'hit', self ? '护盾被击破' : '击破护盾', 5);
             this.shake = Math.max(this.shake, 0.46);
-            this.hitstop = Math.max(this.hitstop, 0.085);
             this.vibrate([17, 22, 26]);
           }
           break;
@@ -671,18 +668,12 @@ export class Battle {
     return this.latest?.players.find((p) => p.id === this.localId) ?? null;
   }
 
-  update(dtRaw: number, now: number) {
+  update(dtRaw: number, now: number, present = true) {
     this.time += dtRaw;
-    const dt = Math.min(0.05, dtRaw);
-    const shot = this.cutin?.key ?? null;
-    const held = shot !== null || this.hitstop > 0;
-    const sdt = held ? 0 : this.slowmo > 0 ? dt * .65 : dt;
-    this.poseClock += sdt;
-    this.combatOverlay.setReducedMotion(!this.cb.getCameraEffects());
-    this.combatOverlay.update(dt);
+    const inputDt = Math.min(0.05, dtRaw);
 
-    // 网络输入 30Hz
-    this.inputAcc += dt;
+    // 输入按浏览器节拍读取；按键不用等到下一次绘制或定期发送。
+    this.inputAcc += inputDt;
     if (this.input.enabled) {
       const periodic = this.inputAcc >= TICK;
       if (periodic) this.inputAcc %= TICK;
@@ -697,9 +688,21 @@ export class Battle {
     const snap = this.latest;
     if (!snap) return;
 
-    if (!this.cutin) this.updatePrediction(dt);
+    if (!this.cutin) this.updatePrediction(inputDt);
+    this.pendingPresentationTime = Math.min(.075, this.pendingPresentationTime + inputDt);
+    if (!present) return; // No extra skeleton/HUD passes between two displayed frames.
+    const dt = this.pendingPresentationTime;
+    this.pendingPresentationTime = 0;
+
+    const shot = this.cutin?.key ?? null;
+    // Normal impacts use recoil, sound and flash. Only the ultimate owns a full-pose hold.
+    const held = shot !== null;
+    const sdt = held ? 0 : this.slowmo > 0 ? dt * .65 : dt;
+    this.poseClock += sdt;
+    this.combatOverlay.setReducedMotion(!this.cb.getCameraEffects());
+    this.combatOverlay.update(dt);
     if (!held || !this.poseHeld || this.poseKey !== shot || this.freshLives.size > 0) {
-      // At impact draw the received contact pose once; do not resample newer frames while held.
+      // Draw the opening pose once and hold it for the intentional ultimate cut-in.
       this.updateViews(sdt, now, held);
       this.updateProjectiles(sdt, this.poseClock);
     }
@@ -712,7 +715,6 @@ export class Battle {
     this.arena.update(sdt, this.poseClock);
     // Sparks and confirmation text keep moving while bodies are visually held.
     this.fx.update(dt);
-    this.hitstop = Math.max(0, this.hitstop - dt);
     this.slowmo = Math.max(0, this.slowmo - dt);
 
     for (const [id, t] of this.fallViews) {
@@ -729,23 +731,17 @@ export class Battle {
       }
     }
 
-    if (!this.cb.getCameraEffects()) {
-      this.shake = this.fovKick = 0;
-      if (this.camera.fov !== 40) {
-        this.camera.fov = 40;
-        this.camera.updateProjectionMatrix();
-      }
-    }
-    this.updateCamera(dt, snap);
-    this.updateHudCountdown(snap);
-
-    this.shake = Math.max(0, this.shake - dt * 4.5);
-    this.fovKick = Math.max(0, this.fovKick - dt * 14);
-    const targetFov = 40 + this.fovKick;
+    const effects = this.cb.getCameraEffects();
+    const targetFov = effects ? 40 + this.fovKick : 40;
     if (Math.abs(this.camera.fov - targetFov) > 0.01) {
-      this.camera.fov += (targetFov - this.camera.fov) * Math.min(1, dt * 12);
+      this.camera.fov = effects ? this.camera.fov + (targetFov - this.camera.fov) * (1 - Math.exp(-12 * dt)) : 40;
       this.camera.updateProjectionMatrix();
     }
+    // Use this frame's projection and the same displayed positions spectators see.
+    this.updateCamera(dt, snap, effects);
+    this.shake *= Math.exp(-9 * dt);
+    this.fovKick *= Math.exp(-6.5 * dt);
+    this.updateHudCountdown(snap);
 
     this.hud.tick(dt, this.camera, this.viewW, this.viewH);
     this.lights.rimA.intensity = 12 + Math.sin(now * 2.2) * 3;
@@ -858,10 +854,7 @@ export class Battle {
       if (isFree && dash) sp *= dashSpeedMultiplier(me.charId);
       this.pred.x += vec.x * sp * dt;
       this.pred.z += vec.z * sp * dt;
-      if (isFree) {
-        const want = Math.atan2(vec.x, vec.z);
-        this.pred.face += shortAngle(want - this.pred.face) * Math.min(1, dt * 18);
-      }
+      if (isFree) this.pred.face = Math.atan2(vec.x, vec.z);
     }
     const dx = me.x - this.pred.x;
     const dz = me.z - this.pred.z;
@@ -880,16 +873,14 @@ export class Battle {
     const legal = clampStageMove(this.stage, this.pred.x, this.pred.z, ch.radius);
     this.pred.x = legal.x;
     this.pred.z = legal.z;
-    if (!moving || !isFree) {
-      this.pred.face += shortAngle((this.override?.face ?? me.face) - this.pred.face) * Math.min(1, dt * 12);
-    }
+    if (!isFree) this.pred.face = this.override?.face ?? me.face;
   }
 
   private updateViews(dt: number, now: number, exact = false) {
     const snap = this.latest;
     if (!snap) return;
     const isLocalMode = this.localId === 'local';
-    const renderTime = performance.now() / 1000 - (isLocalMode ? INTERP_LOCAL : INTERP_ONLINE);
+    const renderTime = now - (isLocalMode ? INTERP_LOCAL : INTERP_ONLINE);
     const frames: { base: BattlePose; view: FighterView; above: number }[] = [];
     const contact: ContactBody[] = [];
     for (const p of snap.players) {
@@ -911,10 +902,11 @@ export class Battle {
           : { ...p, action: free ? freeAction : p.action, actT: p.actT + elapsedTicks };
         action.actT = continueActionTime(this.localAction, action);
         this.localAction = action;
+        const elevation = this.sampleAt(renderTime, p.id) ?? p;
         base = {
           ...p, ...action,
           x: this.pred.x,
-          y: groundHeight(this.stage, this.pred.x, this.pred.z) + Math.max(0, p.y - groundHeight(this.stage, p.x, p.z)),
+          y: groundHeight(this.stage, this.pred.x, this.pred.z) + Math.max(0, elevation.y - groundHeight(this.stage, elevation.x, elevation.z)),
           z: this.pred.z,
           face: this.pred.face,
           comboIndex: preview?.comboIndex ?? this.comboPoseIndex(p),
@@ -1113,15 +1105,15 @@ export class Battle {
     }
   }
 
-  private updateCamera(dt: number, snap: Snapshot) {
+  private updateCamera(dt: number, snap: Snapshot, effects: boolean) {
     const alive = snap.players.filter((p) => p.alive);
     const list = alive.length ? alive : snap.players;
     this.camCtl.update(dt, list.map((p) => {
       const ch = getChar(p.charId);
       const local = p.id === this.localId;
       const display = this.views.get(p.id)?.root.position ?? p;
-      return { x: display.x, y: Math.max(display.y, p.y), z: display.z, height: ch.height, radius: ch.radius, local };
-    }), this.shake, this.latest, this.cb.getCameraEffects());
+      return { id: p.id, x: display.x, y: display.y, z: display.z, height: ch.height, radius: ch.radius, local };
+    }), this.shake, this.latest, effects);
   }
 
   dispose() {

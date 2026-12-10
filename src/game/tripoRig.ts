@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import type { LimbAnimInput } from './rig.js';
 import { combatBiped, combatQuad, sampleCombatMotion } from './choreography.js';
+import { travelStride } from './motion.js';
 
 export interface TripoBipedBones {
   kind: 'biped';
@@ -430,6 +431,7 @@ export function poseTripoRig(rig: TripoRig, a: LimbAnimInput) {
 
   const motion = a.motion === undefined ? sampleCombatMotion(a) : a.motion;
   if (motion) {
+    const gait = travelStride(a.stridePhase, a.travelAttack ? a.strideSpeed : 0, a.isSub);
     if (rig.kind === 'quad') {
       const cue = combatQuad(motion, !!a.isSub);
       applyModelRot(rig.spine0, ...cue.spine);
@@ -438,7 +440,8 @@ export function poseTripoRig(rig: TripoRig, a: LimbAnimInput) {
       // Counter-rotate the muzzle slightly so each animal keeps watching the
       // target while its chest and forepaws commit to a different direction.
       applyModelRot(rig.head1, -cue.head[0] * .24, -cue.head[1] * .31, -cue.head[2] * .28);
-      const [fl, fr, bl, br] = cue.paws;
+      const [fl, fr, backL, backR] = cue.paws;
+      const bl = backL + .32 * gait.step, br = backR - .32 * gait.step;
       applyModelRot(rig.fl0, fl, 0, Math.max(0, -fl) * .12);
       applyModelRot(rig.fr0, fr, 0, -Math.max(0, -fr) * .12);
       applyModelRot(rig.fl1, Math.max(0, -fl) * .24, 0, 0);
@@ -464,12 +467,14 @@ export function poseTripoRig(rig: TripoRig, a: LimbAnimInput) {
       if (a.charId === 'office') {
         poseSeat(rig, cue.legL, cue.legR);
       } else {
-        applyModelRot(rig.thighL, cue.legL[0], 0, cue.legL[2]);
-        applyModelRot(rig.thighR, cue.legR[0], 0, -cue.legR[2]);
-        applyModelRot(rig.calfL, cue.legL[1], 0, 0);
-        applyModelRot(rig.calfR, cue.legR[1], 0, 0);
-        applyModelRot(rig.footL, -.42 * cue.legL[0] - .35 * cue.legL[1], 0, 0);
-        applyModelRot(rig.footR, -.42 * cue.legR[0] - .35 * cue.legR[1], 0, 0);
+        const l = cue.legL[0] + .31 * gait.step, r = cue.legR[0] - .31 * gait.step;
+        const lk = cue.legL[1] + .25 * Math.max(0, gait.lift), rk = cue.legR[1] + .25 * Math.max(0, -gait.lift);
+        applyModelRot(rig.thighL, l, 0, cue.legL[2]);
+        applyModelRot(rig.thighR, r, 0, -cue.legR[2]);
+        applyModelRot(rig.calfL, lk, 0, 0);
+        applyModelRot(rig.calfR, rk, 0, 0);
+        applyModelRot(rig.footL, -.42 * l - .35 * lk, 0, 0);
+        applyModelRot(rig.footR, -.42 * r - .35 * rk, 0, 0);
       }
     }
     return;

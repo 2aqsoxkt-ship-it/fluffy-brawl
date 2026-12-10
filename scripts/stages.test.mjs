@@ -194,7 +194,7 @@ test('camera: two opposite edges and a three-way spread remain inside phone fram
     assert.ok(Math.abs(direction.x) < .0001, 'depth does not rotate stick axes');
     return Math.asin(-direction.y) * 180 / Math.PI;
   };
-  assert.ok(depth(true) < 38, 'close scene shapes have a lower viewing angle');
+  assert.ok(depth(true) > 39 && depth(true) < 41, 'close framing lowers the pitch gently');
   assert.ok(depth(false) > 42, 'reduced camera motion uses stable normal framing');
   for (const [w,h] of [[844,390],[667,375]]) {
     const c = new THREE.PerspectiveCamera(40,w/h,.1,220);
@@ -208,4 +208,23 @@ test('camera: two opposite edges and a three-way spread remain inside phone fram
       }
     }
   }
+});
+
+test('camera impact stays continuous at 60Hz and does not alter unshaken framing', async () => {
+  const file = new URL('../src/game/camera.ts', import.meta.url);
+  const three = new URL('../node_modules/three/build/three.module.js', import.meta.url).href;
+  const src = stripTypeScriptTypes(readFileSync(file, 'utf8').replace("from 'three'", "from '" + three + "'"), { mode:'transform' });
+  const { BattleCamera } = await import('data:text/javascript;base64,' + Buffer.from(src).toString('base64'));
+  const c = new THREE.PerspectiveCamera(40, 844 / 390, .1, 220);
+  const a = new BattleCamera(c);
+  const subjects = [{ x:-1,z:0,y:0,height:1.4,radius:.7,local:true }, {x:1,z:0,y:0,height:1.6,radius:.5}];
+  for(let k=0;k<150;k++) a.update(1/60,subjects,0,null,true);
+  const settled=c.position.clone();
+  const prev=settled.clone();
+  for(let k=0;k<45;k++){
+    a.update(1/60,subjects,k<5 ? .66 : 0,null,true);
+    assert.ok(c.position.distanceTo(prev)<.032);
+    prev.copy(c.position);
+  }
+  assert.ok(c.position.distanceTo(settled)<.002);
 });

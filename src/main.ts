@@ -290,9 +290,9 @@ class App {
 
   private bindLocal(s: LocalSession) {
     s.on('matchStart', (start) => this.startBattle(start, s));
-    s.on('snap', ({ snap }) => {
+    s.on('snap', ({ snap, sampleTime }) => {
       if (this.session !== s) return;
-      this.battle?.onSnapshot(snap);
+      this.battle?.onSnapshot(snap, sampleTime);
       if (this.activeChallenge && !this.resultShown && this.practice.update(snap)) this.finishChallenge();
     });
     s.on('error', ({ msg }) => { if (this.session === s) this.screens.toast(msg); });
@@ -812,9 +812,10 @@ class App {
     }
     if (this.battle) {
       if (!this.battle.hasEnded && this.renderBudget.observe(frameMs)) this.applyRenderBudget();
-      this.battle.update(dt, now / 1000);
-      // Even on a 90–120 Hz display, input still follows every browser callback.
-      if (this.battleDraw.take(now, 60)) this.draw(this.battle.scene, this.battle.camera, now);
+      // Keep input on every callback; only update the visible pose/HUD when the frame is drawn.
+      const present = this.battleDraw.take(now, 60);
+      this.battle.update(dt, now / 1000, present);
+      if (present) this.draw(this.battle.scene, this.battle.camera, now);
     } else {
       const lobbyMs = now - this.lastLobbyDraw;
       if (lobbyMs < (1000 / 30) - 1) return;

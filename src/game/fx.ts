@@ -196,7 +196,7 @@ export class Fx {
     const color = kind === 'swing' ? 0xd3e1e9 : kind === 'guard' ? 0xa6e3ff
       : kind === 'whiff' ? 0xbcc8da : kind === 'damage' ? 0xff8e72 : traceColours[charId];
     const mat = new THREE.MeshBasicMaterial({ color, transparent: true, opacity: look.opacity,
-      side: THREE.DoubleSide, depthWrite: false });
+      side: THREE.DoubleSide, forceSinglePass: true, depthWrite: false });
     const mesh = new THREE.Mesh(geometryForTrace(charId, kind), mat);
     mesh.renderOrder = 4;
     const group = new THREE.Group();
@@ -235,7 +235,7 @@ export class Fx {
         }
       }
       geo.setIndex(keep);
-      const mat = new THREE.MeshBasicMaterial({ color, side: THREE.DoubleSide, transparent: true, depthWrite: false });
+      const mat = new THREE.MeshBasicMaterial({ color, side: THREE.DoubleSide, forceSinglePass: true, transparent: true, depthWrite: false });
       const mesh = new THREE.Mesh(geo, mat);
       mesh.renderOrder = 3;
       group.add(mesh);
@@ -285,7 +285,7 @@ export class Fx {
   }
 
   ringShock(pos: THREE.Vector3, size: number, color: number, dur = 0.36) {
-    const mat = new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.8, side: THREE.DoubleSide, blending: THREE.AdditiveBlending, depthWrite: false });
+    const mat = new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.8, side: THREE.DoubleSide, forceSinglePass: true, blending: THREE.AdditiveBlending, depthWrite: false });
     const m = new THREE.Mesh(shared.ring, mat);
     m.position.copy(pos);
     m.position.y = pos.y + .012; // Keep contact and terrain rings at their actual world level.
@@ -304,7 +304,7 @@ export class Fx {
 
   slash(pos: THREE.Vector3, angle: number, color: number, radius = 1.5, dur = 0.2, wide = 100) {
     const geo = new THREE.RingGeometry(radius * 0.45, radius, 24, 1, -Math.PI / 2 - (wide * Math.PI) / 360, (wide * Math.PI) / 180);
-    const mat = new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.95, side: THREE.DoubleSide, blending: THREE.AdditiveBlending, depthWrite: false });
+    const mat = new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.95, side: THREE.DoubleSide, forceSinglePass: true, blending: THREE.AdditiveBlending, depthWrite: false });
     const m = new THREE.Mesh(geo, mat);
     m.position.copy(pos);
     m.position.y = 0.35;

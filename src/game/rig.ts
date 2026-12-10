@@ -191,6 +191,7 @@ export interface LimbAnimInput {
   isSub?: boolean;
   stridePhase?: number;
   strideSpeed?: number;
+  travelAttack?: boolean;
   motion?: CombatMotion | null;
 }
 

@@ -103,10 +103,11 @@ test('overdrag remains saturated and short button presses retain their own direc
 });
 
 test('displayed action timeline keeps skill identity and gait advances only when travelling', async () => {
-  const { sameAction, continueActionTime, sampleAction, advanceStride, turnStep, strikePose } = await loadTs('../src/game/motion.ts');
+  const { sameAction, continueActionTime, sampleAction, advanceStride, turnStep, strikePose, travelStride } = await loadTs('../src/game/motion.ts');
   const action = { action: 'skill1', skill: 'girl_s1', actionSeq: 12, actT: 4, actDur: 14 };
   const ack = { ...action, actT: 2 };
-  assert.equal(continueActionTime(action, ack), 4);
+  assert.equal(continueActionTime(action, { ...ack, actionCastId: 101 }), 4);
+  assert.equal(sameAction({ ...action, actionCastId: 101 }, { ...ack, actionCastId: 102 }), false);
   assert.equal(continueActionTime(action, { ...ack, actionSeq: 13 }), 2);
   assert.equal(sampleAction(action, { ...action, actT: 5 }, 0.75).actT, 4.75);
   assert.equal(sameAction(action, { ...ack, skill: '' }), false);
@@ -116,6 +117,10 @@ test('displayed action timeline keeps skill identity and gait advances only when
   assert.equal(wall.phase, starts.phase);
   assert.ok(wall.speed < starts.speed);
   assert.equal(advanceStride(wall, 3, 1 / 60, true, false).phase, wall.phase);
+  assert.equal(travelStride(Math.PI / 2, 0).step, 0);
+  assert.ok(travelStride(Math.PI / 2, 4.5).step > .99);
+  assert.ok(travelStride(Math.PI * 1.5, 4.5).step < -.99);
+  assert.ok(turnStep(0, Math.PI, 1 / 60, 36) <= .5, 'a cast facing switch never snaps 180°');
   assert.ok(turnStep(Math.PI - 0.1, -Math.PI + 0.15, 1 / 60) > Math.PI - 0.1);
   assert.equal(strikePose(2, 7, 2, 2).load, 1);
   assert.equal(strikePose(3, 7, 2, 2).strike, 1);
@@ -265,7 +270,7 @@ test('the office caster base stays upright as the clearly separate seat turns', 
 test('duo wind-up and follow-through drive actual cat and dog bones without hiding either pet', async () => {
   const { choreography } = await loadChoreography();
   const { buildTripoRig, poseTripoRig } = await loadTs('../src/game/tripoRig.ts', {}, {
-    three: THREE, './choreography.js': choreography,
+    three: THREE, './choreography.js': choreography, './motion.js': await loadTs('../src/game/motion.ts'),
   });
   const { computePose } = await loadTs('../src/game/anim.ts', {}, { './choreography.js': choreography });
   function actualRig(filename) {
@@ -310,7 +315,7 @@ test('duo wind-up and follow-through drive actual cat and dog bones without hidi
 test('the selected white-cat skin has two independent rear thigh and calf chains while mesh and bind pose are preserved', async () => {
   const { choreography } = await loadChoreography();
   const { buildTripoRig, completeWhiteCatHindRig, poseTripoRig } = await loadTs('../src/game/tripoRig.ts', {}, {
-    three: THREE, './choreography.js': choreography,
+    three: THREE, './choreography.js': choreography, './motion.js': await loadTs('../src/game/motion.ts'),
   });
   const source = readFileSync(new URL('../public/assets/models/rigged_white_cat.glb', import.meta.url));
   const jsonLength = source.readUInt32LE(12);
@@ -415,7 +420,7 @@ test('the selected white-cat skin has two independent rear thigh and calf chains
 test('the shipped Qinglan rig follows the gait clock and animates punch and slide-kick limbs', async () => {
   const { choreography } = await loadChoreography();
   const { buildTripoRig, poseTripoRig } = await loadTs('../src/game/tripoRig.ts', {}, {
-    three: THREE, './choreography.js': choreography,
+    three: THREE, './choreography.js': choreography, './motion.js': await loadTs('../src/game/motion.ts'),
   });
   const asset = readFileSync(new URL('../public/assets/models/rigged_street_girl.glb', import.meta.url));
   const gltf = JSON.parse(asset.subarray(20, 20 + asset.readUInt32LE(12)));
@@ -449,6 +454,13 @@ test('the shipped Qinglan rig follows the gait clock and animates punch and slid
   const arm = rig.armR.quaternion.clone();
   poseTripoRig(rig, { ...punch, actT: punchTiming.windup + punchTiming.firstHit });
   assert.ok(angle(arm, rig.armR.quaternion) > 1.0);
+  const strike = { ...punch, actT: punchTiming.windup + punchTiming.firstHit };
+  const planted = rig.thighL.quaternion.clone(), strikeArm = rig.armR.quaternion.clone();
+  poseTripoRig(rig, { ...strike, travelAttack: true });
+  assert.ok(angle(planted, rig.thighL.quaternion) > .28, 'walking punch retains a lower-body stride');
+  assert.ok(angle(strikeArm, rig.armR.quaternion) < 1e-6, 'the authored hit pose is not replaced by the gait');
+  poseTripoRig(rig, { ...strike, travelAttack: true, strideSpeed: 0 });
+  assert.ok(angle(planted, rig.thighL.quaternion) < 1e-6);
   const kick = { ...run, action: 'skill1', skill: 'girl_s1' };
   const kickTiming = choreography.combatMotionTiming(kick);
   kick.actDur = kickTiming.windup + kickTiming.active + kickTiming.recovery;
@@ -755,4 +767,19 @@ test('disposing a standby or live character instance leaves the imported mesh sh
   fallback.children[0].geometry.addEventListener('dispose', () => released++);
   disposeModelInstance(fallback);
   assert.equal(released, 1);
+});
+
+test('local catch-up gives each simulated snapshot its fixed-step time even in one display callback', async () => {
+  let tick = 0;
+  const { LocalSession, nextFrame } = await mockLocalPractice(() => ({ phase: 'fight', tick: ++tick }));
+  const local = new LocalSession('stationary');
+  const receipts = [];
+  local.on('snap', snap => receipts.push(snap.sampleTime));
+  local.quickMatch(2, 'duo', 'rail');
+  nextFrame(105);
+  nextFrame(35);
+  local.dispose();
+  assert.equal(receipts.length, 4);
+  for (let i = 1; i < receipts.length; i++) assert.ok(Math.abs(receipts[i] - receipts[i - 1] - 1 / 30) < .006);
+  assert.ok(Math.abs(receipts[2] - receipts[0] - 2 / 30) < .00001);
 });

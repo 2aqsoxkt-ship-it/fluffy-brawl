@@ -6,6 +6,7 @@ const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v
 export interface ActionTime {
   action: ActionKind;
   actionSeq?: number;
+  actionCastId?: number;
   skill: string;
   actT: number;
   actDur: number;
@@ -13,7 +14,8 @@ export interface ActionTime {
 
 export function sameAction(a: ActionTime, b: ActionTime) {
   return a.action === b.action && a.skill === b.skill
-    && (a.actionSeq === undefined || b.actionSeq === undefined || a.actionSeq === b.actionSeq);
+    && (a.actionSeq === undefined || b.actionSeq === undefined || a.actionSeq === b.actionSeq)
+    && (a.actionCastId === undefined || b.actionCastId === undefined || a.actionCastId === b.actionCastId);
 }
 
 export function sampleAction<T extends ActionTime>(a: T, b: T, alpha: number): T {
@@ -39,10 +41,18 @@ export function advanceStride(last: Stride, distance: number, dt: number, locomo
   };
 }
 
-export const turnStep = (current: number, target: number, dt: number) => {
+export const turnStep = (current: number, target: number, dt: number, responsive = 30) => {
   const delta = Math.atan2(Math.sin(target - current), Math.cos(target - current));
-  return current + delta * (1 - Math.exp(-dt * 30));
+  const maxTurn = 30 * dt;
+  return current + clamp(delta * (1 - Math.exp(-dt * responsive)), -maxTurn, maxTurn);
 };
+
+/** A travelling attack keeps its upper-body pose while the feet follow ground travel. */
+export function travelStride(phase: number | undefined, speed: number | undefined, partner = false) {
+  const strength = clamp((speed ?? 0) / 4.5, 0, 1);
+  const cycle = (phase ?? 0) + (partner ? 1.08 : 0);
+  return { step: Math.sin(cycle) * strength, lift: Math.cos(cycle) * strength };
+}
 
 export function transitionWeight(elapsed: number, duration: number) {
   const t = clamp(elapsed / duration, 0, 1);

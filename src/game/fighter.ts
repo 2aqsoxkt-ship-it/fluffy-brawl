@@ -8,7 +8,8 @@ import type { RigBones } from './rig.js';
 import type { ActionKind, CharId } from '../shared/types.js';
 import { getChar } from '../shared/characters.js';
 import type { SkillLoadout } from '../shared/loadouts.js';
-import { advanceStride, transitionWeight, turnStep } from './motion.js';
+import { advanceStride, sameAction, transitionWeight, turnStep } from './motion.js';
+import { moveSpeedFactor } from '../shared/sim.js';
 import { sampleCombatMotion } from './choreography.js';
 import type { CombatMotionInput } from './choreography.js';
 import type { OfficeChair } from './model-standby.js';
@@ -48,6 +49,7 @@ export class FighterView {
   body = new THREE.Group();
   private stride = { phase: 0, speed: 0 };
   private motionState = '';
+  private motionAction: ViewSnap | null = null;
   private transitionTime = 0;
   private transitionDuration = 0;
   private tween: { node: THREE.Object3D; pos: THREE.Vector3; rot: THREE.Quaternion; scale: THREE.Vector3 }[] = [];
@@ -164,6 +166,7 @@ export class FighterView {
 
   resetLifePose() {
     this.motionState = '';
+    this.motionAction = null;
     this.stride = { phase: 0, speed: 0 };
     this.flash = this.swapPulse = 0;
   }
@@ -173,10 +176,11 @@ export class FighterView {
     const act = snap;
     const ground = snap.groundY ?? 0;
     const locomotion = act.alive && (act.action === 'run' || act.action === 'dash');
-    const initialized = this.motionState !== '';
-    const key = act.action + ':' + act.skill + ':' + (act.actionCastId ?? act.actionSeq ?? '') + ':'
-      + (this.charId === 'duo' ? snap.lead : 0) + ':' + (act.action === 'guard' && !!act.braced);
-    if (this.motionState !== key) {
+    const travelAttack = act.alive && !locomotion && act.action !== 'idle' && moveSpeedFactor(act.action, act.skill) > 0;
+    const initialized = this.motionAction !== null;
+    const key = (this.charId === 'duo' ? snap.lead : 0) + ':' + (act.action === 'guard' && !!act.braced);
+    // The server adds a cast ID on acknowledgement; it is the same windup, not a new pose.
+    if (!this.motionAction || !sameAction(this.motionAction, act) || this.motionState !== key) {
       for (const p of this.tween) { p.pos.copy(p.node.position); p.rot.copy(p.node.quaternion); p.scale.copy(p.node.scale); }
       this.transitionTime = 0;
       this.transitionDuration = !initialized ? 0
@@ -185,8 +189,9 @@ export class FighterView {
             : act.action === 'attack' ? .035 : .052;
       this.motionState = key;
     } else this.transitionTime += dt;
+    this.motionAction = act;
     const distance = initialized ? Math.hypot(snap.x - this.root.position.x, snap.z - this.root.position.z) : 0;
-    this.stride = advanceStride(this.stride, distance, dt, locomotion && snap.y - ground < .10, act.action === 'dash',
+    this.stride = advanceStride(this.stride, distance, dt, (locomotion || travelAttack) && snap.y - ground < .10, act.action === 'dash',
       this.charId === 'duo' ? .7 : 1);
     const anim: AnimInput = {
       action: act.action,
@@ -247,6 +252,7 @@ export class FighterView {
           isSub,
           stridePhase: anim.stridePhase,
           strideSpeed: anim.strideSpeed,
+          travelAttack: travelAttack && snap.y - ground < .10,
           lead: anim.lead,
           braced: anim.braced,
           actionTiming: anim.actionTiming,
@@ -288,8 +294,8 @@ export class FighterView {
     this.aura.scale.setScalar(ult ? 2.7 + Math.sin(now * 12) * 0.35 : 2.3);
 
     this.root.position.set(snap.x, snap.y, snap.z);
-    this.root.rotation.y = initialized && (locomotion || act.action === 'idle')
-      ? turnStep(this.root.rotation.y, snap.face, dt) : snap.face;
+    this.root.rotation.y = initialized && snap.alive && dt > 0
+      ? turnStep(this.root.rotation.y, snap.face, dt, locomotion || act.action === 'idle' ? 24 : 36) : snap.face;
     if (this.charId === 'girl' && snap.alive && snap.y - ground < .38) {
       const rig = this.models[0]?.rigs[0]?.tripo;
       if (rig) this.body.position.y += plantTripoFeet(rig, ground) / this.root.scale.y;

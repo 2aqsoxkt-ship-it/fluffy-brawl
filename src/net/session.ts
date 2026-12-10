@@ -387,7 +387,8 @@ export class LocalSession extends Emitter implements SessionLike {
         for (const [id, brain] of this.brains) setPlayerInput(current, id, brain.update(current));
         const snap: Snapshot = stepMatch(current);
         // 本机训练完成目标时，监听器可能同步结束这一局。
-        this.emit('snap', { snap:snapshotForArenaViewer(current,snap,'local'), serverTime: Date.now() });
+        // Catch-up ticks share a callback, not a timestamp. Keep interpolation evenly spaced.
+        this.emit('snap', { snap: snapshotForArenaViewer(current, snap, 'local'), serverTime: Date.now(), sampleTime: (now - this.acc) / 1000 });
         if (this.match !== current) return;
         if (snap.phase === 'ended') {
           this.stop();

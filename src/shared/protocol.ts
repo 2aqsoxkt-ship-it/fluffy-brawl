@@ -58,7 +58,7 @@ export interface NetEvents {
   room: RoomStateMsg;
   left: undefined;
   matchStart: MatchStartMsg;
-  snap: { snap: Snapshot; serverTime: number };
+  snap: { snap: Snapshot; serverTime: number; sampleTime?: number };
   matchEnd: { winner: string | null; players: PlayerResult[] };
   pong: { ts: number; serverTime: number };
   toast: string;

@@ -72,3 +72,9 @@ test('pacing does not skip a warm 60Hz background or weak 33Hz machine already s
     assert.equal(draws.every(Boolean), true);
   }
 });
+
+test('a 60Hz callback arriving slightly early after a late battle draw does not skip again', () => {
+  const game = new RenderPacer();
+  const samples = [0, 16.7, 33.4, 66.2, 81.9, 98.8, 115.3, 147.4, 162.6, 179.2];
+  assert.ok(samples.every(t => game.take(t, 60)));
+});
