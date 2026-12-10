@@ -7,7 +7,8 @@ import './style/controls.css';
 import './style/settings.css';
 import './style/practice-hub.css';
 
-import { assets, missingOriginalModels, ORIGINAL_MODELS } from './game/assets.js';
+import { assets, missingOriginalModels, originalModelKeys, ORIGINAL_MODELS } from './game/assets.js';
+import type { ModelKey } from './game/assets.js';
 import { TextureDetail } from './game/texture-detail.js';
 import { Showcase } from './game/showcase.js';
 import { Battle } from './game/battle.js';
@@ -97,9 +98,9 @@ class App {
   private lastLobbyDraw = -Infinity;
   private renderedBattle: Battle | null = null;
   private booted = false;
-  private modelLoad: Promise<void> | null = null;
+  private modelFocus: readonly ModelKey[] = [];
+  private warmingModel: ModelKey | null = null;
   private waitingForMatchModels = false;
-  private get loadingModels() { return this.modelLoad !== null; }
   private netId: string | null = null;
   private resultShown = false;
 
@@ -184,7 +185,7 @@ class App {
     if (!this.joinCode && auto === 'battle') {
       this.openSelect('solo');
       const preview = document.querySelector('.screen.select');
-      void this.loadRealModels().then(() => {
+      void this.loadFocusedModels().then(() => {
         if (preview?.isConnected && this.mode === 'solo' && !this.battle) this.playLocal();
       });
     } else if (!this.joinCode && (auto === 'select' || auto === 'demo')) {
@@ -193,6 +194,7 @@ class App {
   }
 
   private boot() {
+    assets.onStatus(() => this.syncRealModelStatus());
     this.showLobby();
     if (this.joinCode) {
       this.screens.toast('房间 ' + this.joinCode + ' · 选个角色加入');
@@ -203,8 +205,7 @@ class App {
     $('#boot').classList.add('done');
     this.booted = true;
     window.setTimeout(() => { $('#boot').style.display = 'none'; }, 500);
-    $('#model-load-retry').addEventListener('click', () => this.loadRealModels());
-    this.loadRealModels();
+    $('#model-load-retry').addEventListener('click', () => this.loadFocusedModels(true));
   }
 
   private syncRealModelStatus() {
@@ -219,40 +220,74 @@ class App {
     if (previouslyWaiting && !this.waitingForMatchModels && inLiveBattle && !this.settings.opened) {
       battle.input.setEnabled(true);
     }
-    const roomModels = this.room?.phase === 'select' ? this.room.modelPreparation?.characters : undefined;
-    const remaining = battle ? this.waitingForMatchModels
-      : roomModels ? missingOriginalModels(roomModels, assets.models).length > 0 : assets.models.size < assets.total;
-    state.hidden = !remaining;
-    retry.hidden = this.loadingModels || !remaining;
-    const msg = this.waitingForMatchModels
-      ? this.loadingModels ? '联机仍在进行，原版角色载入后可操作。' : '原版角色还未载入，重试后可操作。'
-      : roomModels ? this.loadingModels ? '本局原版角色加载中' : '本局原版角色未加载，请重试'
-        : this.loadingModels ? '角色加载中 · ' + assets.models.size + '/' + assets.total : '角色还未加载完成';
+    const missing = !battle || this.waitingForMatchModels
+      ? this.modelFocus.filter(key => !assets.models.has(key)) : [];
+    const labels: Record<ModelKey, string> = { cat: '白猫', dog: '黄狗', office: '橘总', girl: '青岚' };
+    let failed = false;
+    const detail = missing.map(key => {
+      const status = assets.status(key);
+      let progress: string;
+      switch (status.phase) {
+      case 'idle': progress = '等待加载'; break;
+      case 'connect': progress = status.retry ? '正在重试' : '连接中'; break;
+      case 'download': progress = status.total
+        ? Math.min(99, Math.floor(status.received / status.total * 100)) + '%' : '下载中'; break;
+      case 'parse': progress = '正在载入'; break;
+      case 'failed': failed = true; progress = '加载失败'; break;
+      default: progress = '已载入';
+      }
+      return labels[key] + ' ' + progress;
+    });
+    state.hidden = missing.length === 0;
+    retry.hidden = !failed;
+    const prefix = this.waitingForMatchModels ? '联机仍在进行，载入后可操作 · ' : '原版角色 · ';
+    const msg = missing.length ? prefix + detail.join(' / ') : '';
     if (label.textContent !== msg) label.textContent = msg;
-    if (roomModels && !battle) this.reportRoomModels();
+    this.reportRoomModels();
   }
 
-  private loadRealModels(): Promise<void> {
-    if (this.modelLoad) return this.modelLoad;
-    // Keep menus responsive; only the real selected assets are allowed on stage.
-    const featured = ORIGINAL_MODELS[this.charId];
-    this.modelLoad = assets.loadAll(() => this.syncRealModelStatus(), featured).then(() => {
-      this.textureDetail.update(assets, this.preferences.renderMode === 'sharp');
-    }).catch(err => {
-      console.error('[models]', err);
-    }).finally(() => {
-      this.modelLoad = null;
-      this.syncRealModelStatus();
-    });
+  private focusModels(characters: readonly CharId[]) {
+    this.modelFocus = originalModelKeys(characters);
+    return this.loadFocusedModels();
+  }
+
+  private loadFocusedModels(retry = false) {
+    const work = assets.loadModels(this.modelFocus, { retry });
     this.syncRealModelStatus();
-    return this.modelLoad;
+    return work.then(() => {
+      if (this.modelFocus.some(key => !assets.models.has(key))) return;
+      this.textureDetail.update(assets, this.preferences.renderMode === 'sharp');
+      this.warmOtherModels();
+    });
+  }
+
+  private warmOtherModels() {
+    if (this.warmingModel || this.modelFocus.some(key => !assets.models.has(key))) return;
+    // Lobby previews still fill in, one at a time after the required fighters.
+    const key = originalModelKeys(CHARS.map(c => c.id)).find(k => assets.status(k).phase === 'idle');
+    if (!key) return;
+    this.warmingModel = key;
+    void assets.loadModels([key], { priority: 'low' }).then(() => {
+      this.warmingModel = null;
+      if (this.modelFocus.every(key => assets.models.has(key))) {
+        this.textureDetail.update(assets, this.preferences.renderMode === 'sharp');
+      }
+      this.warmOtherModels();
+    });
+  }
+
+  private selectModelCharacters(): readonly CharId[] {
+    if (this.mode === 'solo') return localRosterCharacters(2, this.charId);
+    if (this.mode === 'challenge' && this.pendingChallenge) return localRosterCharacters(2, this.charId, this.pendingChallenge.opponentCharId);
+    return [this.charId];
   }
 
   private requireOriginalModels(characters: readonly CharId[] = CHARS.map(c => c.id)): boolean {
     if (missingOriginalModels(characters, assets.models).length === 0) return true;
-    const alreadyLoading = this.loadingModels;
-    if (!alreadyLoading) this.loadRealModels();
-    this.screens.toast(alreadyLoading ? '角色模型正在加载，完成后再开始。' : '正在重试原版角色模型，加载完成后再开始。');
+    this.modelFocus = originalModelKeys(characters);
+    const failed = this.modelFocus.some(key => assets.status(key).phase === 'failed');
+    void this.loadFocusedModels(failed);
+    this.screens.toast(failed ? '正在重试原版角色，载入后可开始。' : '角色模型正在加载。');
     return false;
   }
 
@@ -358,7 +393,7 @@ class App {
       },
       onSettings: (trigger) => this.openSettings(trigger, false),
     });
-    this.syncRealModelStatus();
+    void this.focusModels([this.charId]);
   }
 
   private updatePreferences(patch: Partial<GamePreferences>): boolean {
@@ -464,6 +499,7 @@ class App {
         this.showcase.setChar(id);
         this.screens.selectChar(id);
         if (this.room) this.net.pickChar(id, this.skillLoadout[id]);
+        else void this.focusModels(this.selectModelCharacters());
         this.sfx.ui();
       },
       onConfirm: () => this.confirmSelect(),
@@ -474,6 +510,7 @@ class App {
       },
       onRotate: (dx) => this.showcase.rotate(dx),
     });
+    void this.focusModels(this.selectModelCharacters());
   }
 
   private confirmSelect() {
@@ -666,6 +703,7 @@ class App {
           this.syncRealModelStatus();
         },
       });
+      void this.focusModels(room.modelPreparation?.characters ?? [this.charId]);
     } else if (room.phase === 'playing' || room.phase === 'countdown') {
       this.screens.hideRoom();
     }
@@ -726,7 +764,7 @@ class App {
     const { w, h } = this.logicalSize();
     this.battle.resize(w, h);
     this.onResize();
-    this.syncRealModelStatus();
+    void this.focusModels(start.players.flatMap(player => player.charId ? [player.charId] : []));
   }
 
   private finishMatch(winner: string | null, snap: Snapshot) {

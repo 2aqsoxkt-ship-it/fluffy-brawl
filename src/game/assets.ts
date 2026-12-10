@@ -16,8 +16,12 @@ export const ORIGINAL_MODELS: Readonly<Record<CharId, readonly ModelKey[]>> = {
   girl: ['girl'],
 };
 
+export function originalModelKeys(characters: readonly CharId[]) {
+  return [...new Set(characters.flatMap(char => ORIGINAL_MODELS[char]))];
+}
+
 export function missingOriginalModels(characters: readonly CharId[], loaded: ReadonlyMap<ModelKey, unknown>) {
-  return [...new Set(characters.flatMap(char => ORIGINAL_MODELS[char]))].filter(key => !loaded.has(key));
+  return originalModelKeys(characters).filter(key => !loaded.has(key));
 }
 
 const RIG_KIND: Record<ModelKey, RigKind> = {
@@ -78,67 +82,190 @@ function attachOfficeChair(group: THREE.Group, key: ModelKey) {
   group.userData.ownedGeometries.push(...chair.geometries);
 }
 
+export type ModelLoadStatus =
+  | { phase: 'idle' | 'ready' | 'failed' }
+  | { phase: 'connect' | 'parse'; retry: boolean }
+  | { phase: 'download'; received: number; total?: number; retry: boolean };
+
+type ModelJob = { urgent: boolean; work: Promise<void> };
+
+const MODEL_KEYS = Object.keys(FILES) as ModelKey[];
+const MAX_MODEL_BYTES = 16 * 1024 * 1024;
+const IDLE_TIMEOUT = [15000, 25000];
+const TRANSFER_LIMIT = 180000;
+const DECODE_TIMEOUT = 25000;
+
+function glbLength(bytes: ArrayBuffer) {
+  if (bytes.byteLength < 12) throw new Error('Incomplete GLB');
+  const header = new DataView(bytes);
+  const length = header.getUint32(8, true);
+  if (header.getUint32(0, true) !== 0x46546c67 || header.getUint32(4, true) !== 2
+      || length < 20 || length > MAX_MODEL_BYTES) throw new Error('Invalid GLB response');
+  return length;
+}
+
+async function modelBytes(
+  response: Response, signal: AbortSignal, onChunk: (received: number, total?: number) => void,
+) {
+  // Older WebViews may expose fetch without a readable response stream.
+  if (!response.body?.getReader) return response.arrayBuffer();
+  const reader = response.body.getReader();
+  const prefix = new Uint8Array(12);
+  let data: Uint8Array<ArrayBuffer> | null = null;
+  let received = 0;
+  let ended = false;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (signal.aborted) throw new Error('Model request aborted');
+      if (done) { ended = true; break; }
+      if (!value?.byteLength) continue;
+      if (!data) {
+        prefix.set(value.subarray(0, prefix.byteLength - received), received);
+        if (received + value.byteLength >= prefix.byteLength) {
+          // The streamed bytes are decoded. Content-Length might be the gzip/br size.
+          data = new Uint8Array(glbLength(prefix.buffer));
+          data.set(prefix);
+        }
+      }
+      if (data) {
+        if (received + value.byteLength > data.byteLength) throw new Error('Invalid GLB length');
+        data.set(value, received);
+      }
+      received += value.byteLength;
+      onChunk(received, data?.byteLength);
+    }
+    if (!data || received !== data.byteLength) throw new Error('Incomplete GLB response');
+    return data.buffer;
+  } finally {
+    if (!ended) void reader.cancel().catch(() => {});
+    reader.releaseLock();
+  }
+}
+
 export class Assets {
-  models = new Map<ModelKey, ModelInfo>();
-  loaded = 0;
-  total = 4;
+  readonly models = new Map<ModelKey, ModelInfo>();
+  readonly total = MODEL_KEYS.length;
+  get loaded() { return this.models.size; }
 
   private preload: Promise<void> | null = null;
+  private readonly pending = new Map<ModelKey, ModelJob>();
+  private readonly states = new Map<ModelKey, ModelLoadStatus>();
+  private readonly observers = new Set<() => void>();
+
+  status(key: ModelKey): ModelLoadStatus {
+    return this.states.get(key) ?? { phase: this.models.has(key) ? 'ready' : 'idle' };
+  }
+
+  onStatus(listener: () => void) {
+    this.observers.add(listener);
+    return () => this.observers.delete(listener);
+  }
+
+  private setStatus(key: ModelKey, state: ModelLoadStatus) {
+    this.states.set(key, state);
+    for (const notify of this.observers) notify();
+  }
 
   loadAll(onProgress?: (p: number) => void, preferred: readonly ModelKey[] = ['cat', 'dog']): Promise<void> {
     if (this.preload) return this.preload;
-    const base = import.meta.env.BASE_URL || '/';
-    const keys = Object.keys(FILES) as ModelKey[];
-    this.loaded = this.models.size;
-    const jobs = keys.filter(key => !this.models.has(key)).map(async key => {
-      let lastError: unknown;
-      for (let attempt = 0; attempt < 2; attempt += 1) {
-        try {
-          const address = base + 'assets/models/' + FILES[key] + '?v=111' + (attempt ? '&r=1' : '');
-          const info = await this.fetchModel(key, address, preferred.includes(key), attempt);
-          this.models.set(key, info);
-          break;
-        } catch (error) { lastError = error; }
-      }
-      if (!this.models.has(key)) console.warn('[models] ' + key + ' original model unavailable', lastError);
-      this.loaded += 1;
-      onProgress?.(this.loaded / keys.length);
-    });
-    const preload = Promise.all(jobs).then(() => undefined).finally(() => { this.preload = null; });
+    const keys = [...new Set([...preferred, ...MODEL_KEYS])];
+    const jobs = keys.filter(key => !this.models.has(key));
+    const preload = Promise.all(jobs.map(key => this.loadModel(key, preferred.includes(key), true).then(() => {
+      onProgress?.(this.models.size / this.total);
+    }))).then(() => undefined).finally(() => { this.preload = null; });
     this.preload = preload;
     return preload;
   }
 
-  private async fetchModel(key: ModelKey, url: string, preferred: boolean, attempt: number): Promise<ModelInfo> {
+  loadModels(keys: readonly ModelKey[], options: { priority?: 'high' | 'low'; retry?: boolean } = {}): Promise<void> {
+    return Promise.all(keys.map(key => this.loadModel(key, options.priority !== 'low', options.retry === true))).then(() => {});
+  }
+
+  private loadModel(key: ModelKey, urgent: boolean, retryFailed: boolean) {
+    const pending = this.pending.get(key);
+    if (pending) {
+      pending.urgent ||= urgent;
+      return pending.work;
+    }
+    const previouslyFailed = this.status(key).phase === 'failed';
+    if (this.models.has(key) || (previouslyFailed && !retryFailed)) return Promise.resolve();
+    const job: ModelJob = { urgent, work: Promise.resolve().then(async () => {
+      const url = (import.meta.env.BASE_URL || '/') + 'assets/models/' + FILES[key] + '?v=111';
+      let lastError: unknown;
+      for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+          const info = await this.fetchModel(key, url, job.urgent, attempt, previouslyFailed || attempt > 0);
+          this.models.set(key, info);
+          this.setStatus(key, { phase: 'ready' });
+          return;
+        } catch (error) { lastError = error; }
+      }
+      // Clear this key before notifying so that a retry can start immediately.
+      this.pending.delete(key);
+      this.setStatus(key, { phase: 'failed' });
+      console.warn('[models] ' + key + ' original model unavailable', lastError);
+    }).finally(() => {
+      if (this.pending.get(key) === job) this.pending.delete(key);
+    }) };
+    this.pending.set(key, job);
+    return job.work;
+  }
+
+  private async fetchModel(key: ModelKey, url: string, urgent: boolean, attempt: number, reload: boolean): Promise<ModelInfo> {
     const controller = new AbortController();
-    let timer = 0;
+    let idle = 0;
+    let expire: (reason: string) => void = () => {};
     const timeout = new Promise<never>((_, reject) => {
-      timer = window.setTimeout(() => {
+      expire = reason => {
         controller.abort();
-        reject(new Error('Model request timed out'));
-      }, attempt ? 60000 : 30000);
+        reject(new Error(reason));
+      };
     });
+    const arm = (duration: number, reason: string) => {
+      clearTimeout(idle);
+      idle = window.setTimeout(() => expire(reason), duration);
+    };
+    const limit = window.setTimeout(() => expire('Model transfer limit reached'), TRANSFER_LIMIT);
+    arm(IDLE_TIMEOUT[attempt], 'No model response');
     try {
       return await Promise.race([timeout, (async () => {
+        const active = () => {
+          if (controller.signal.aborted) throw new Error('Model request aborted');
+        };
+        this.setStatus(key, { phase: 'connect', retry: reload });
         const response = await fetch(url, {
           signal: controller.signal,
-          cache: attempt ? 'reload' : 'default',
-          priority: preferred ? 'high' : 'low',
+          cache: reload ? 'reload' : 'default',
+          priority: urgent ? 'high' : 'low',
         });
-        if (!response.ok) throw new Error('Model HTTP ' + response.status);
-        const bytes = await response.arrayBuffer();
-        if (bytes.byteLength < 20) throw new Error('Incomplete GLB');
-        const header = new DataView(bytes);
-        if (header.getUint32(0, true) !== 0x46546c67 || header.getUint32(4, true) !== 2
-            || header.getUint32(8, true) !== bytes.byteLength) throw new Error('Invalid GLB response');
-        if (controller.signal.aborted) throw new Error('Model request aborted');
+        active();
+        if (!response.ok || response.status === 206) throw new Error('Model HTTP ' + response.status);
+        this.setStatus(key, { phase: 'download', received: 0, retry: reload });
+        if (response.body?.getReader) arm(IDLE_TIMEOUT[attempt], 'Model download stalled');
+        else clearTimeout(idle);
+        let lastPercent = 0;
+        const bytes = await modelBytes(response, controller.signal, (received, total) => {
+          arm(IDLE_TIMEOUT[attempt], 'Model download stalled');
+          const percent = total ? Math.floor(received / total * 100) : 0;
+          if (percent > lastPercent) {
+            lastPercent = percent;
+            this.setStatus(key, { phase: 'download', received, total, retry: reload });
+          }
+        });
+        active();
+        if (glbLength(bytes) !== bytes.byteLength) throw new Error('Incomplete GLB response');
+        clearTimeout(limit);
+        arm(DECODE_TIMEOUT, 'Model decoding stalled');
+        this.setStatus(key, { phase: 'parse', retry: reload });
         const loader = new GLTFLoader();
-        // 本项目使用内嵌 JPEG。普通图片解码器兼容没有完整 ImageBitmap 支持的内置浏览器。
+        // 使用内嵌 JPEG，兼容不完整支持 ImageBitmap 的内置浏览器。
         loader.register(parser => {
           parser.textureLoader = new THREE.TextureLoader(parser.options.manager);
           return { name: 'FB_JPEG_IMAGE_LOADER' };
         });
         const gltf = await loader.parseAsync(bytes, url.slice(0, url.lastIndexOf('/') + 1));
+        active();
         const raw = gltf.scene;
         raw.rotation.y = -Math.PI / 2;
         const object = new THREE.Group();
@@ -155,7 +282,8 @@ export class Assets {
         return { object, height: TARGET_HEIGHT[key], radius: Math.max(0.25, Math.max(size.x, size.z) * scale * 0.5) };
       })()]);
     } finally {
-      clearTimeout(timer);
+      clearTimeout(idle);
+      clearTimeout(limit);
     }
   }
 

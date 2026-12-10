@@ -35,10 +35,12 @@ const castReadiness = await loadTs('../src/game/cast-readiness.ts', {}, {
 async function mockAssets() {
   const attempts = [];
   const timers = new Map();
-  let timer = 0;
+  let timer = 0, now = 0;
+  const deadlines = new Map();
+  let streamedFixture;
   class Loader {
     register() { return this; }
-    async parseAsync(bytes) { return bytes.fixture; }
+    async parseAsync(bytes) { return bytes.fixture ?? streamedFixture; }
   }
   const standby = await loadTs('../src/game/model-standby.ts', {}, { three: THREE });
   const { Assets, disposeModelInstance } = await loadTs('../src/game/assets.ts', {
@@ -55,12 +57,19 @@ async function mockAssets() {
           bytes.fixture = fixture;
           resolve({ ok: true, arrayBuffer: async () => bytes });
         },
+        stream: (fixture, status = 200) => {
+          streamedFixture = fixture;
+          let sender;
+          const body = new ReadableStream({ start(c) { sender = c; } });
+          resolve({ ok: true, status, body, headers: { get: () => '7' } });
+          return sender;
+        },
         wrong: () => resolve({ ok: true, arrayBuffer: async () => new ArrayBuffer(40) }),
         error: () => reject(new Error('network')),
       });
     }),
-    window: { setTimeout: (fn) => { timers.set(++timer, fn); return timer; } },
-    clearTimeout: (id) => timers.delete(id),
+    window: { setTimeout: (fn, ms) => { timers.set(++timer, fn); deadlines.set(timer, now + ms); return timer; } },
+    clearTimeout: (id) => { deadlines.delete(id); timers.delete(id); },
   }, {
     three: THREE,
     'three/addons/loaders/GLTFLoader.js': { GLTFLoader: Loader },
@@ -70,7 +79,20 @@ async function mockAssets() {
     './tripoRig.js': { buildTripoRig: () => {}, completeWhiteCatHindRig: () => false },
     './model-standby.js': standby,
   });
-  return { assets: new Assets(), disposeModelInstance, attempts, timers };
+  const advance = async ms => {
+    const end = now + ms;
+    for (let n = 0; n < 100; n++) {
+      const next = [...deadlines].filter(([, time]) => time <= end).sort((a, b) => a[1] - b[1])[0];
+      if (!next) { now = end; return; }
+      const [id, time] = next;
+      const run = timers.get(id);
+      timers.delete(id); deadlines.delete(id); now = time;
+      run();
+      await settle();
+    }
+    assert.fail('too many timers');
+  };
+  return { assets: new Assets(), disposeModelInstance, attempts, timers, advance };
 }
 
 test('overdrag remains saturated and short button presses retain their own direction and aim', async () => {
@@ -498,6 +520,7 @@ test('timed-out GLB is aborted and cannot replace a successful reload', async ()
   const samples = [];
   const done = assets.loadAll(p => samples.push(p), ['cat']);
   assert.equal(assets.loadAll(), done, 'duplicate preload must reuse the current downloads');
+  await settle();
   assert.equal(attempts.length, 4);
   const [old, ...others] = attempts;
   assert.equal(old.options.priority, 'high');
@@ -506,7 +529,7 @@ test('timed-out GLB is aborted and cannot replace a successful reload', async ()
   timers.get(old.timer)();
   await settle();
   const retry = attempts.at(-1);
-  assert.match(retry.url, /[&?]r=1$/);
+  assert.equal(retry.url, old.url, 'reload the canonical URL so future loads can use the recovered response');
   assert.equal(retry.options.cache, 'reload');
   assert.equal(old.options.signal.aborted, true);
   retry.success(model('retry'));
@@ -523,6 +546,7 @@ test('timed-out GLB is aborted and cannot replace a successful reload', async ()
 test('an HTML response or network failure keeps a distinct lightweight actor instead of a blank view', async () => {
   const { assets, attempts, timers } = await mockAssets();
   const done = assets.loadAll();
+  await settle();
   const [first, ...others] = attempts;
   for (const entry of others) entry.success(model(entry.url));
   first.wrong();
@@ -535,12 +559,80 @@ test('an HTML response or network failure keeps a distinct lightweight actor ins
   const fallback = assets.instance('cat');
   assert.equal(fallback.userData.standby, true);
   assert.ok(fallback.children[0].isInstancedMesh && fallback.children[0].count > 5);
-  assert.equal(assets.loaded, 4);
+  assert.equal(assets.loaded, 3);
   const next = assets.loadAll();
+  await settle();
   assert.equal(attempts.length, 6);
   attempts.at(-1).success(model('recovered'));
   await next;
   assert.equal(assets.info('cat').object.children[0].name, 'recovered');
+});
+
+test('slow active GLB streams use the decoded header length and renew the stall timeout', async () => {
+  const { assets, attempts, advance, timers } = await mockAssets();
+  const loading = assets.loadModels(['office']);
+  await settle();
+  const source = Buffer.alloc(100);
+  source.writeUInt32LE(0x46546c67, 0);
+  source.writeUInt32LE(2, 4);
+  source.writeUInt32LE(source.length, 8);
+  const stream = attempts[0].stream(model('full'));
+  await settle();
+  // Split the header across chunks. Never use the response Content-Length.
+  stream.enqueue(source.subarray(0, 5));
+  await advance(12000);
+  stream.enqueue(source.subarray(5, 32));
+  await settle();
+  assert.equal(assets.status('office').total, 100);
+  assert.equal(assets.status('office').received, 32);
+  await advance(12000);
+  stream.enqueue(source.subarray(32, 68));
+  await settle();
+  await advance(12000);
+  assert.equal(attempts.length, 1, '36 seconds has passed but the stream never stalled');
+  assert.equal(assets.status('office').received, 68);
+  stream.enqueue(source.subarray(68));
+  stream.close();
+  await loading;
+  assert.equal(assets.info('office').object.children[0].name, 'full');
+  assert.equal(assets.status('office').phase, 'ready');
+  assert.equal(timers.size, 0);
+});
+
+test('a stalled transfer retries once even while another original is loading', async () => {
+  const { assets, attempts, advance, timers } = await mockAssets();
+  const warming = assets.loadModels(['office'], { priority: 'low' });
+  const other = assets.loadModels(['girl'], { priority: 'low' });
+  await settle();
+  const first = attempts[0];
+  assert.equal(first.options.priority, 'low');
+  const work = assets.loadModels(['office']);
+  await settle();
+  assert.equal(attempts.length, 2, 'selecting a prefetch does not restart the active transfer');
+  const stalled = first.stream(model('stalled'));
+  stalled.enqueue(new Uint8Array([0x67, 0x6c]));
+  const girl = attempts[1].stream(model('girl-stalled'));
+  girl.enqueue(new Uint8Array([0x67, 0x6c]));
+  await settle();
+  await advance(15000);
+  assert.equal(first.options.signal.aborted, true);
+  const retry = attempts.find(a => a.url === first.url && a.options.cache === 'reload');
+  assert.ok(retry);
+  assert.equal(retry.options.priority, 'high');
+  retry.error();
+  await Promise.all([work, warming]);
+  assert.equal(assets.status('office').phase, 'failed');
+  assert.notEqual(assets.status('girl').phase, 'failed');
+  const once = assets.loadModels(['office'], { retry: true });
+  const twice = assets.loadModels(['office'], { retry: true });
+  await settle();
+  assert.equal(attempts.filter(a => a.url === first.url).length, 3);
+  attempts.findLast(a => a.url === first.url).success(model('manual'));
+  await Promise.all([once, twice]);
+  assert.equal(assets.info('office').object.children[0].name, 'manual');
+  attempts.findLast(a => a.url.includes('street_girl')).success(model('unrelated'));
+  await other;
+  assert.equal(timers.size, 0);
 });
 
 test('room URL keeps the reachable host and strips debug options', async () => {
@@ -768,6 +860,7 @@ test('releasing held controls drops queued skills, cancels hold timers and frees
 test('disposing a standby or live character instance leaves the imported mesh shared by other views', async () => {
   const { assets, disposeModelInstance, attempts } = await mockAssets();
   const ready = assets.loadAll();
+  await settle();
   const gltf = model('shared');
   for (const a of attempts) a.success(a.url.includes('white_cat') ? gltf : model(a.url));
   await ready;

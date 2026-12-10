@@ -73,6 +73,15 @@ try{
  const hostId=await A.run('__fb.app.battle.localId');
  assert.notEqual(hostId,guestId);
  const pos=await B.run("(()=>{const p=__fb.app.battle.getLocalPlayer();return {id:p.id, x:p.x,z:p.z,mode:__fb.app.session.constructor.name}})()");
+ // Keep the receiver on a parallel lane. Otherwise the last timing-dependent
+ // samples can hit the receiver's collision radius and legitimately modify X
+ // after interpolation; this fixture is measuring interpolation, not contact.
+ await A.key('keyDown','s');
+ try {
+   await A.wait("__fb.app.battle.getLocalPlayer().z > "+(pos.z+1.65));
+ } finally {
+   await A.key('keyUp','s');
+ }
  const install=(guestId)=>{
   const b=__fb.app.battle,a=__fb.app;
   const test=window.__remoteTest={frames:[],arrivals:[],recv:[],mode:'steady',start:performance.now(),until:Infinity,lastDue:0};

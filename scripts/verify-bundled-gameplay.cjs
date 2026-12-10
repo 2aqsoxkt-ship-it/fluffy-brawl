@@ -45,7 +45,8 @@ try{
  await slow.wait("document.querySelector('#toast')?.textContent.includes('角色模型正在加载')");
  const held=events.find(x=>x.sessionId===slow.sessionId&&x.method==='Fetch.requestPaused'&&x.params.request.url.includes('rigged_office_cat'));
  const unused=events.find(x=>x.sessionId===slow.sessionId&&x.method==='Fetch.requestPaused'&&x.params.request.url.includes('rigged_street_girl'));
- assert.ok(held&&unused,'selected and unused GLBs intentionally held');
+ assert.ok(held,'selected Office GLB intentionally held');
+ assert.equal(unused,undefined,'unneeded Girl is not requested while this roster is still loading');
  await sleep(3700);
  assert.deepEqual(await slow.run("[!!__fb.app.battle,__fb.assets.models.has('office'),!!document.querySelector('.screen.select')]"),[false,false,true],
    'round must not count down or fight with invisible selected original; keep selector available');
@@ -93,9 +94,9 @@ try{
  await guest.wait("document.querySelector('#toast')?.textContent.includes('角色模型正在加载')");
  assert.ok(!(await guest.run("__fb.app.room.players.find(p=>p.id===__fb.app.room.selfId).ready")));
  const guestHolds=events.filter(x=>x.sessionId===guest.sessionId&&x.method==='Fetch.requestPaused');
- assert.equal(guestHolds.length,2);
+ assert.ok(guestHolds.some(x=>x.params.request.url.includes('rigged_street_girl')),'selected guest original is actually held');
  await Promise.all(guestHolds.map(x=>guest.call('Fetch.continueRequest',{requestId:x.params.requestId})));
- await guest.wait('__fb.assets.models.size===4');await guest.tap('.room-panel [data-a=ready]');
+ await guest.wait("['cat','dog','girl'].every(k=>__fb.assets.models.has(k))");await guest.tap('.room-panel [data-a=ready]');
  await host.wait("Array.from(document.querySelectorAll('.room-panel .slot')).length===2 && __fb.app.room.players.every(p=>p.ready)");
  await host.tap('.room-panel [data-a=start]');
  await Promise.all([host.wait("__fb.app.battle?.latest?.phase==='fight'"),guest.wait("__fb.app.battle?.latest?.phase==='fight'")]);

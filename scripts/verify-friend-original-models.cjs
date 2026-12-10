@@ -90,7 +90,7 @@ try{
    await guest.wait("__fb.assets.models.size===3 && !__fb.assets.models.has('girl')");
    await roomButton(guest,'ready');
    await host.wait("__fb.app.room.players.some(p=>p.id!==__fb.app.room.selfId && p.ready)");
-   assert.ok(countPaused(guest,'street_girl').length>=1);
+   assert.ok(!await guest.run("__fb.assets.models.has('girl')"),'the unneeded original is unavailable regardless of background request timing');
    await roomButton(host,'start');
    await Promise.all([visibleFight(host),visibleFight(guest)]);
    const info=await readFight(guest);

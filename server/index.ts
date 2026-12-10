@@ -47,17 +47,17 @@ const encodeGzip = promisify(gzip);
 const gzipCache = new Map<string, Promise<Buffer>>();
 const COMPRESSIBLE = new Set(['.html', '.js', '.css', '.json', '.svg', '.glb']);
 
-function acceptsGzip(value: string): boolean {
-  let explicit: boolean | undefined;
-  let wildcard = false;
+function encodingQuality(value: string, encoding: string): number {
+  let wildcard = 0;
   for (const part of value.toLowerCase().split(',')) {
     const [token, ...params] = part.trim().split(';');
     const quality = params.find(p => p.trim().startsWith('q='))?.trim().slice(2);
-    const enabled = quality === undefined || Number(quality) > 0;
-    if (token.trim() === 'gzip') explicit = enabled;
-    if (token.trim() === '*') wildcard = enabled;
+    const q = quality === undefined ? 1 : Number(quality);
+    const supported = q > 0 && q <= 1 ? q : 0;
+    if (token.trim() === encoding) return supported;
+    if (token.trim() === '*') wildcard = supported;
   }
-  return explicit ?? wildcard;
+  return wildcard;
 }
 
 function gzipped(file: string, cacheable: boolean): Promise<Buffer> {
@@ -146,16 +146,22 @@ const http = createServer(async (req, res) => {
       res.end(body);
       return;
     }
-    const canGzip = COMPRESSIBLE.has(ext) && acceptsGzip(String(req.headers['accept-encoding'] ?? ''));
+    const accept = String(req.headers['accept-encoding'] ?? '');
+    const gzipQ = COMPRESSIBLE.has(ext) ? encodingQuality(accept, 'gzip') : 0;
+    const brotliQ = ext === '.glb' ? encodingQuality(accept, 'br') : 0;
+    // Built files are lossless transport copies of the original rigged GLBs.
+    // Old clients and local builds without precompression keep their normal fallback.
+    const brotli = brotliQ > 0 && brotliQ >= gzipQ ? await readFile(file + '.br').catch(() => null) : null;
     const cacheable = !file.endsWith('index.html');
-    const body = canGzip ? await gzipped(file, cacheable) : await readFile(file);
+    const body = brotli ?? (gzipQ > 0 ? await gzipped(file, cacheable) : await readFile(file));
     const headers: Record<string, string | number> = {
       'content-type': MIME[ext] || 'application/octet-stream',
       'content-length': body.length,
       'cache-control': file.endsWith('index.html') ? 'no-cache' : 'public, max-age=86400',
     };
     if (COMPRESSIBLE.has(ext)) headers['vary'] = 'Accept-Encoding';
-    if (canGzip) headers['content-encoding'] = 'gzip';
+    if (brotli) headers['content-encoding'] = 'br';
+    else if (gzipQ > 0) headers['content-encoding'] = 'gzip';
     res.writeHead(200, headers);
     res.end(body);
   } catch {

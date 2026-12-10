@@ -39,22 +39,22 @@ interface FootSupport {
 
 export interface TripoQuadBones {
   kind: 'quad';
-  all: THREE.Bone[];
-  root: THREE.Bone;
-  spine0?: THREE.Bone;
-  spine1?: THREE.Bone;
-  head0?: THREE.Bone;
-  head1?: THREE.Bone;
-  head2?: THREE.Bone;
-  fl0?: THREE.Bone;
-  fl1?: THREE.Bone;
-  fr0?: THREE.Bone;
-  fr1?: THREE.Bone;
-  bl0?: THREE.Bone;
-  bl1?: THREE.Bone;
-  br0?: THREE.Bone;
-  br1?: THREE.Bone;
-  tail?: THREE.Bone;
+  all: THREE.Object3D[];
+  root: THREE.Object3D;
+  spine0?: THREE.Object3D;
+  spine1?: THREE.Object3D;
+  head0?: THREE.Object3D;
+  head1?: THREE.Object3D;
+  head2?: THREE.Object3D;
+  fl0?: THREE.Object3D;
+  fl1?: THREE.Object3D;
+  fr0?: THREE.Object3D;
+  fr1?: THREE.Object3D;
+  bl0?: THREE.Object3D;
+  bl1?: THREE.Object3D;
+  br0?: THREE.Object3D;
+  br1?: THREE.Object3D;
+  tail?: THREE.Object3D;
 }
 
 export type TripoRig = TripoBipedBones | TripoQuadBones;
@@ -457,25 +457,26 @@ export function buildTripoRig(skeleton: THREE.Skeleton, wrapper: THREE.Object3D,
   const isQuad = skeleton.bones.some((b) => b.name.includes('Limb_'));
 
   if (isQuad) {
-    const pickBone = (...names: string[]) => pick(...names) as THREE.Bone | undefined;
     const rear = actualWhiteCatRear(skeleton.bones);
     return {
       kind: 'quad',
-      all: skeleton.bones,
-      root: pickBone('tripoRoot', 'tripo::Root', 'Root') ?? skeleton.bones[0],
-      spine0: pickBone('tripoSpine_0', 'tripo::Spine_0'),
-      spine1: pickBone('tripoSpine_1', 'tripo::Spine_1'),
-      head0: pickBone('tripoHead_0', 'tripo::Head_0'),
-      head1: pickBone('tripoHead_1', 'tripo::Head_1'),
-      head2: pickBone('tripoHead_2', 'tripo::Head_2'),
-      fl0: pickBone('tripo0_Left_Limb_0', 'tripo::0_Left_Limb_0', 'tripo0_Left_Limb_1'),
-      fl1: pickBone('tripo0_Left_Limb_1', 'tripo::0_Left_Limb_1', 'tripo0_Left_Limb_2'),
-      fr0: pickBone('tripo0_Right_Limb_0', 'tripo::0_Right_Limb_0', 'tripo0_Right_Limb_1', 'tripo::0_Right_Limb_1'),
-      fr1: pickBone('tripo0_Right_Limb_1', 'tripo::0_Right_Limb_1', 'tripo0_Right_Limb_2', 'tripo::0_Right_Limb_2'),
-      bl0: rear?.drivenLeft ?? rear?.left ?? pickBone('tripo1_Left_Limb_0', 'tripo::1_Left_Limb_0'),
-      bl1: rear ? pickBone(LEFT_CALF) : pickBone('tripo1_Left_Limb_1', 'tripo::1_Left_Limb_1'),
-      br0: rear?.drivenRight ?? rear?.right ?? pickBone('tripo1_Right_Limb_0', 'tripo::1_Right_Limb_0'),
-      br1: rear?.rightCalf ?? pickBone('tripo1_Right_Limb_1', 'tripo::1_Right_Limb_1'),
+      // 白团的前右腿父节点不参与蒙皮，却会驱动子节点。每帧也必须
+      // 还原这类节点的绑定姿态，否则待机等叠加动作会不断累积旋转。
+      all: allNodes,
+      root: pick('tripoRoot', 'tripo::Root', 'Root') ?? skeleton.bones[0],
+      spine0: pick('tripoSpine_0', 'tripo::Spine_0'),
+      spine1: pick('tripoSpine_1', 'tripo::Spine_1'),
+      head0: pick('tripoHead_0', 'tripo::Head_0'),
+      head1: pick('tripoHead_1', 'tripo::Head_1'),
+      head2: pick('tripoHead_2', 'tripo::Head_2'),
+      fl0: pick('tripo0_Left_Limb_0', 'tripo::0_Left_Limb_0', 'tripo0_Left_Limb_1'),
+      fl1: pick('tripo0_Left_Limb_1', 'tripo::0_Left_Limb_1', 'tripo0_Left_Limb_2'),
+      fr0: pick('tripo0_Right_Limb_0', 'tripo::0_Right_Limb_0', 'tripo0_Right_Limb_1', 'tripo::0_Right_Limb_1'),
+      fr1: pick('tripo0_Right_Limb_1', 'tripo::0_Right_Limb_1', 'tripo0_Right_Limb_2', 'tripo::0_Right_Limb_2'),
+      bl0: rear?.drivenLeft ?? rear?.left ?? pick('tripo1_Left_Limb_0', 'tripo::1_Left_Limb_0'),
+      bl1: rear ? pick(LEFT_CALF) : pick('tripo1_Left_Limb_1', 'tripo::1_Left_Limb_1'),
+      br0: rear?.drivenRight ?? rear?.right ?? pick('tripo1_Right_Limb_0', 'tripo::1_Right_Limb_0'),
+      br1: rear?.rightCalf ?? pick('tripo1_Right_Limb_1', 'tripo::1_Right_Limb_1'),
       tail: rear?.tail,
     };
   }

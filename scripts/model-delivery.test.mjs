@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import http from 'node:http';
 import { createServer } from 'node:net';
 import { test } from 'node:test';
-import { gunzipSync } from 'node:zlib';
+import { brotliDecompressSync, gunzipSync } from 'node:zlib';
 
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 const ROOT = new URL('../', import.meta.url);
@@ -23,7 +23,7 @@ function get(port, name, encoding = 'identity') {
   });
 }
 
-test('production sends bit-identical GLB geometry with smaller gzip transfer and raw compatibility', async () => {
+test('production sends bit-identical original GLBs in compressed and raw responses', async () => {
   const reserve = createServer();
   await new Promise((resolve, reject) => { reserve.on('error', reject); reserve.listen(0, '127.0.0.1', resolve); });
   const { port } = reserve.address();
@@ -48,11 +48,16 @@ test('production sends bit-identical GLB geometry with smaller gzip transfer and
       assert.equal(a.headers['content-encoding'], 'gzip');
       assert.match(a.headers.vary, /accept-encoding/i);
       assert.deepEqual(gunzipSync(a.body), expected);
-      const b = await get(port, path, 'gzip;q=0, *;q=1');
+      const b = await get(port, path, 'gzip;q=0, br;q=0, *;q=1');
       assert.equal(b.code, 200);
       assert.equal(b.headers['content-encoding'], undefined);
       assert.match(b.headers.vary, /accept-encoding/i);
       assert.deepEqual(b.body, expected);
+      const c = await get(port, path, 'gzip;q=0, *;q=1');
+      assert.equal(c.code, 200);
+      assert.equal(c.headers['content-encoding'], 'br');
+      assert.match(c.headers.vary, /accept-encoding/i);
+      assert.deepEqual(brotliDecompressSync(c.body), expected);
       zipped += a.body.length;
       raw += expected.length;
     }));
