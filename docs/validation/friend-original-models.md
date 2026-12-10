@@ -13,3 +13,5 @@
 - 保留原有好友邀请路径和两浏览器联机回放检查。Chrome 采用微信 UA，未测微信真机。
 
 协议复测：`npm run build` 后运行 `node --test scripts/friend-original-models.test.mjs`。测试使用私有回环地址和现有服务端，覆盖同一票、迟到回报、换角、人机、换人数、离开、掉线、接回与旧网页刷新提示，不访问正式站。
+
+Chrome 复测：构建后运行 `node scripts/verify-friend-original-models.cjs`，分别传入 `unused`、`switch`、`solo`、`vacancies` 或 `drop`。可用 `CHROME_PATH` 指向本机 Chrome。
