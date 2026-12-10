@@ -10,11 +10,11 @@ export const UPGRADE_CHIP_MAX_AIR_HEIGHT = 0.9;
 
 type Location = readonly [x: number, z: number];
 const CHIP_LOCATIONS: Record<StageId, { duel: readonly Location[]; trio: readonly Location[] }> = {
-  harbor: { duel: [[0, 0]], trio: [[1.75, 0]] },
+  harbor: { duel: [[0, 0]], trio: [[2.1, 0]] },
   rail: { duel: [[0, 0], [-0.7, -3.5], [0.7, 3.5]], trio: [[1.05, 0]] },
-  forge: { duel: [[0, 0], [0, -1.4], [0, 1.4]], trio: [[0.7, -0.7]] },
+  forge: { duel: [[0, 0], [0, -1.4], [0, 1.4]], trio: [[2.1, -1.4]] },
   // Duel flanks are equally reachable from either side; trio spawns on the flanks, so it contests the valley.
-  canyon: { duel: [[0, 0], [0, -8.75], [0, 8.75]], trio: [[1.4, -0.35]] },
+  canyon: { duel: [[0, 0], [0, -11.2], [0, 11.2]], trio: [[2.8, -0.35]] },
 };
 
 export function isSkillUpgradeSlot(value: unknown): value is SkillUpgradeSlot {

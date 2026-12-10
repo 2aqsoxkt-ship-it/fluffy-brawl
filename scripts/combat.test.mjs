@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { createMatch, dashSpeedMultiplier, setPlayerInput, stepMatch, upgradePlayerSkill } from '../dist-server/src/shared/sim.js';
 import { makeInput } from '../dist-server/src/shared/protocol.js';
 import { getChar } from '../dist-server/src/shared/characters.js';
-import { groundHeight } from '../dist-server/src/shared/stages.js';
+import { groundHeight, stageShotBlocked, STAGE_HORIZONTAL_SCALE } from '../dist-server/src/shared/stages.js';
 
 function fixture(charId = 'girl', foes = 1, stage = 'harbor') {
   const players = [{ id: 'p', name: 'P', charId },
@@ -102,15 +102,28 @@ test('precision projectile reaches beyond melee but stops at the first foe; warn
 
 test('canyon terrain/rails block low direct projectiles and height separates melee and ground blasts', () => {
   const screen = fixture('duo', 1, 'canyon');
-  const cast = (i) => { if (!i) setPlayerInput(screen, 'p', { ...makeInput(1), s2: true, aimX: 0, aimZ: 5.4 }); };
-  const events = run(screen, 44, [[0,0],[0,5.4]], cast);
+  const rail = screen.stage.barriers.find(b => b.id === 'south_retaining');
+  const startZ = rail.az - 3.2, targetZ = rail.az + 2.2;
+  const cast = (i) => { if (!i) setPlayerInput(screen, 'p', { ...makeInput(1), s2: true, aimX: 0, aimZ: targetZ }); };
+  const events = run(screen, 44, [[0,startZ],[0,targetZ]], cast);
   assert.ok(events.some(e => e.t === 'boom' && e.r === 0.45), 'projectile should strike terrain/rail');
   assert.equal(events.filter(hit).length, 0);
   const melee = fixture('office', 1, 'canyon');
-  assert.ok(groundHeight(melee.stage, 0, 6.13) - groundHeight(melee.stage, 0, 4.15) > 1.8);
-  assert.equal(run(melee, 16, [[0,4.15],[0,6.13]], (i) => {
-    if (!i) setPlayerInput(melee, 'p', { ...makeInput(1), attack: true, mx: 0, mz: 1 });
-  }).filter(hit).length, 0);
+  // Find the same central slope in the scaled deck, but retain real fighter range.
+  const lowerZ = 5.1 * STAGE_HORIZONTAL_SCALE;
+  const reach = getChar('office').combo[0].range + getChar('duo').radius;
+  const span = reach - .015;
+  const upperZ = lowerZ + span;
+  const low = groundHeight(melee.stage, 0, lowerZ), high = groundHeight(melee.stage, 0, upperZ);
+  assert.ok(high - low > 1.8);
+  assert.equal(stageShotBlocked(melee.stage, {x:0,y:low+.84,z:lowerZ}, {x:0,y:high+.51,z:upperZ}), false);
+  const swing = (m) => (i) => {
+    if (!i) setPlayerInput(m, 'p', makeInput(1, { attack:true, actionMx:0, actionMz:1 }));
+  };
+  assert.equal(run(melee, 16, [[0,lowerZ],[0,upperZ]], swing(melee)).filter(hit).length, 0);
+  const flat = fixture('office');
+  assert.equal(run(flat, 16, [[0,0],[0,span]], swing(flat)).filter(hit).length, 1,
+    'same horizontal distance lands on a common level');
   const lob = fixture('office');
   assert.equal(run(lob, 58, [[0,0],[6,0,2.4]], (i) => {
     if (!i) setPlayerInput(lob, 'p', { ...makeInput(1), s3: true, aimX: 6, aimZ: 0 });

@@ -120,8 +120,9 @@ test('Duo S3 pounce physically closes distance on contact; return anchor is a se
   assert.ok(close.players[1].y>0 || pounce.players[1].vy>0);
   assert.equal(close.players[0].mechanicReady,undefined);
 
-  const setup=()=>{
-    const m=fixture('duo',['base','base','alt']); pin(m,1,6.5,0);
+  const setup=(originZ = 0)=>{
+    const m=fixture('duo',['base','base','alt']);
+    pin(m,0,0,originZ); pin(m,1,6.5,originZ);
     input(m,{s3:true});
     const s=findSnap(m,s=>cue(s,'landing-perch','armed'));
     assert.equal(s.players[0].mechanicReady.id,'landing-perch');
@@ -137,11 +138,14 @@ test('Duo S3 pounce physically closes distance on contact; return anchor is a se
   assert.ok(result.players[0].cd3>0);
   assert.equal(result.players[0].mechanicReady,undefined);
 
-  const obstacle=setup();pin(obstacle.m,0,0,3.9);
+  const wall = one.m.stage.barriers.find(b=>b.id === 'cargo_s');
+  const clearance = wall.r + getChar('duo').radius + .12;
+  const obstacle=setup(wall.az - clearance);
+  pin(obstacle.m,0,0,wall.az + clearance);
   input(obstacle.m,{s3:true});
   const denied=stepMatch(obstacle.m);
   assert.equal(cue(denied,'landing-perch','trigger'),undefined);
-  assert.ok(denied.players[0].z>3.5);
+  assert.ok(denied.players[0].z > wall.az + wall.r);
   assert.equal(denied.players[0].mechanicReady.id,'landing-perch');
   const hover = setup(); pin(hover.m,0,1.1,0,1.3);
   assert.equal(stepMatch(hover.m).players[0].mechanicReady,undefined, 'do not announce a recast while airborne');
@@ -261,10 +265,12 @@ test('ultimate mechanics pull then eject, stop a forward charge at cover, and ne
   assert.ok(hits.at(-1).kbx>0);
 
   const lane=fixture('office');lane.players[0].energy=100;
-  pin(lane,1,0,5.25);
+  const cargo = lane.stage.barriers.find(b=>b.id === 'cargo_s');
+  pin(lane,1,0,cargo.az + 2.2);
   input(lane,{ult:true});
   const stop=findSnap(lane,s=>cue(s,'rocket-lane','trigger'));
-  assert.ok(stop.players[0].z>1 && stop.players[0].z<1.78);
+  const nearWall = cargo.az - cargo.r - getChar('office').radius;
+  assert.ok(stop.players[0].z > nearWall - .3 && stop.players[0].z < nearWall);
   assert.equal(lane.players[0].act.phase,'recover');
   assert.equal(events(run(lane,15)).some(e=>e.t==='hit'),false);
 

@@ -131,8 +131,14 @@ test('starting from normal Canyon spawn, routing around the valley walls and usi
   const def = getPracticeChallenge('chip-route');
   const sim = createMatch(pair(), 81, def.stageId, def.rules);
   const attempt = new PracticeAttempt(def, 'local');
-  const routes = [[[0, 0]], [[-7.3, 0], [-7.3, -8.75], [0, -8.75]],
-    [[-7.3, -8.75], [-7.3, 8.75], [0, 8.75]]];
+  const { stageUpgradeChipPositions } = await compiled('upgrades');
+  const { getChar } = await compiled('characters');
+  const [valley,north,south] = stageUpgradeChipPositions(sim.stage, 2);
+  const detourX = Math.min(...sim.stage.barriers.map(rail => Math.min(rail.ax, rail.bx)-rail.r))
+    - getChar(sim.players[0].charId).radius - .30;
+  const routes = [[[valley.x,valley.z]],
+    [[detourX,valley.z],[detourX,north.z],[north.x,north.z]],
+    [[detourX,north.z],[detourX,south.z],[south.x,south.z]]];
   const slots = ['skill1', 'skill2', 'skill3'];
   const chips = [];
   let score = 0, waypoint = 0, result;

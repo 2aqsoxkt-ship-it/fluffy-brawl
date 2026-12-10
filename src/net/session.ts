@@ -169,8 +169,8 @@ export class NetSession extends Emitter implements SessionLike {
     }
   }
 
-  quickMatch(n: 2 | 3, charId: CharId, _stageId?: StageId, loadout?: SkillLoadout, utilityId?: UtilityId) {
-    this.raw({ t: 'quick', maxPlayers: n, charId, loadout, utilityId });
+  quickMatch(n: 2 | 3, charId: CharId, stageId?: StageId, loadout?: SkillLoadout, utilityId?: UtilityId) {
+    this.raw({ t: 'quick', maxPlayers: n, charId, stageId, loadout, utilityId });
   }
   createRoom(n: 2 | 3, charId: CharId, stageId?: StageId, rules?: MatchRules, loadout?: SkillLoadout, utilityId?: UtilityId) {
     this.raw({ t: 'create', maxPlayers: n, charId, stageId, rules, loadout, utilityId });

@@ -664,7 +664,7 @@ test('drag aiming hits the actual crest and valley even outside the old height b
     '../shared/stages.js': stages,
   });
   const stage = stages.STAGES.canyon;
-  for (const [x, z] of [[0, -8], [0, 0]]) {
+  for (const [x, z] of [[0, -8 * stages.STAGE_HORIZONTAL_SCALE], [0, 0]]) {
     const y = stages.groundHeight(stage, x, z);
     const camera = new THREE.PerspectiveCamera(40, 16 / 9, .1, 220);
     camera.position.set(x + (z === 0 ? .25 : 2), z === 0 ? 3.6 : 9, z + (z === 0 ? .4 : 1.4));

@@ -340,9 +340,9 @@ export class RoomManager {
     return room;
   }
 
-  findPublic(maxPlayers: number): Room | null {
+  findPublic(maxPlayers: number, stageId: StageId = DEFAULT_STAGE.id): Room | null {
     for (const r of this.rooms.values()) {
-      if (r.isPublic && r.maxPlayers === maxPlayers && r.phase === 'select' && r.members.length < r.maxPlayers) return r;
+      if (r.isPublic && r.stageId === stageId && r.maxPlayers === maxPlayers && r.phase === 'select' && r.members.length < r.maxPlayers) return r;
     }
     return null;
   }

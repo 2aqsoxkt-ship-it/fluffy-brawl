@@ -65,12 +65,14 @@ test('blink uses committed input direction, has no invulnerability and spends on
 
 test('blink sweeps the full path, stops at walls/players/edges and does not charge if blocked at source', () => {
   const wall = fixture('blink');
-  place(wall, 0, 0, .65);
+  const rail = wall.stage.barriers.find(b=>b.id==='cargo_s');
+  place(wall, 0, 0, rail.az-2);
   place(wall, 1, 8, 1);
   const wallSnap = act(wall, 1, { actionMx: 0, actionMz: 1 });
-  assert.ok(ev(wallSnap)?.z > .95 && ev(wallSnap)?.z < 1.69, 'harbor cargo rail at z=2.65 stops the whole body before its far side');
+  assert.ok(ev(wallSnap)?.z > rail.az-1.70 && ev(wallSnap)?.z < rail.az-.96,
+    'harbor cargo rail stops the entire body before its far side');
   const blocked = fixture('blink');
-  place(blocked, 0, 0, 1.54);
+  place(blocked, 0, 0, rail.az-1.11);
   place(blocked, 1, 8, 1);
   const noMove = act(blocked, 1, { actionMx: 0, actionMz: 1 });
   assert.equal(ev(noMove), undefined);

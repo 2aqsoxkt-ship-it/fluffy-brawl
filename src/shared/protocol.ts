@@ -14,7 +14,7 @@ import type { UtilityId } from './utility.js';
 
 export type ClientMsg =
   | { t: 'hello'; token: string | null; name: string }
-  | { t: 'quick'; maxPlayers: 2 | 3; charId: CharId; loadout?: SkillLoadout; utilityId?: UtilityId }
+  | { t: 'quick'; maxPlayers: 2 | 3; charId: CharId; stageId?: StageId; loadout?: SkillLoadout; utilityId?: UtilityId }
   | { t: 'create'; maxPlayers: 2 | 3; charId: CharId; stageId?: StageId; rules?: MatchRules; loadout?: SkillLoadout; utilityId?: UtilityId }
   | { t: 'join'; code: string; charId: CharId; loadout?: SkillLoadout; utilityId?: UtilityId }
   | { t: 'leave' }

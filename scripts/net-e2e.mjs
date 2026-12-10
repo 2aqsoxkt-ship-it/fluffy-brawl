@@ -220,6 +220,23 @@ async function main() {
   await sleep(300);
   ok(A.room?.players.length === 2, 'B 离开后房间剩 2 人（含人机）', `${A.room?.players.length}`);
 
+  const freshCanyon = await new Client('Quick Canyon check').connect();
+  const freshRail = await new Client('Brawl Rail check').connect();
+  const legacy = await new Client('Legacy default check').connect();
+  try {
+    freshCanyon.send({ t:'quick', maxPlayers:2, charId:'office', stageId:'NOT_A_MAP' });
+    for (let i=0; i<30 && !freshCanyon.msgs.some(m=>m.t==='error'&&m.code==='INVALID_STAGE'); i++) await sleep(40);
+    ok(freshCanyon.msgs.some(m=>m.t==='error'&&m.code==='INVALID_STAGE')&&!freshCanyon.started, 'Invalid quick map is rejected without silently choosing harbor');
+    freshCanyon.send({ t:'quick', maxPlayers:2, charId:'office', stageId:'canyon' });
+    freshRail.send({ t:'quick', maxPlayers:3, charId:'girl', stageId:'rail' });
+    legacy.send({ t:'quick', maxPlayers:2, charId:'duo' });
+    for (let i=0; i<30 && [freshCanyon,freshRail,legacy].some(c=>!c.started); i++) await sleep(40);
+    ok(freshCanyon.started?.stageId==='canyon' && freshCanyon.started.players.length===2, 'Chosen Canyon reaches authority in quick duel and still fills the match');
+    ok(freshRail.started?.stageId==='rail' && freshRail.started.players.length===3, 'Chosen Rail reaches authority in quick brawl and still fills all 3 places');
+    ok(legacy.started?.stageId==='harbor', 'Old quick payload still defaults to harbor');
+  } finally {
+    for (const c of [freshCanyon,freshRail,legacy]) c.close();
+  }
   A.close();
   B3.close();
   await sleep(200);

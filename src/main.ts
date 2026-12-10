@@ -404,7 +404,7 @@ class App {
       sub,
       charId: this.charId,
       joinCode: mode === 'join' ? this.joinCode : undefined,
-      stageId: mode === 'solo' || mode === 'friend' ? this.stageId : undefined,
+      stageId: mode === 'solo' || mode === 'friend' || mode === 'quick' || mode === 'brawl' ? this.stageId : undefined,
       practiceBotMode: mode === 'solo' ? this.practiceBotMode : undefined,
       onPracticeBotMode: (value) => {
         this.practiceBotMode = value;
@@ -468,11 +468,11 @@ class App {
       this.requestRoom('create');
     } else if (this.mode === 'brawl') {
       this.maxPlayers = 3;
-      this.net.quickMatch(3, this.charId, undefined, this.skillLoadout[this.charId], this.utilityId);
+      this.net.quickMatch(3, this.charId, this.stageId, this.skillLoadout[this.charId], this.utilityId);
       this.screens.toast('正在匹配三人乱斗…');
     } else {
       this.maxPlayers = 2;
-      this.net.quickMatch(2, this.charId, undefined, this.skillLoadout[this.charId], this.utilityId);
+      this.net.quickMatch(2, this.charId, this.stageId, this.skillLoadout[this.charId], this.utilityId);
       this.screens.toast('正在匹配对手…');
     }
   }
@@ -726,7 +726,7 @@ class App {
     }
     this.screens.hideResult();
     this.disposeBattle();
-    this.net.quickMatch(this.maxPlayers, this.charId, undefined, this.skillLoadout[this.charId], this.utilityId);
+    this.net.quickMatch(this.maxPlayers, this.charId, this.stageId, this.skillLoadout[this.charId], this.utilityId);
     this.screens.toast('再来一局，正在匹配…');
   }
 

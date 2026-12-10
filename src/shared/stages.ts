@@ -26,7 +26,7 @@ const apron = (scale: number, ...points: [number, number][]) =>
   nodes(...points.map(([x,z]): [number,number] => [+(x*scale).toFixed(2), +(z*scale).toFixed(2)]));
 const standardSpawns = { duel: nodes([7.0, 0], [-7.0, 0]), trio: nodes([-7.65, 0], [3.82, -6.6], [3.82, 6.6]) };
 
-export const STAGES: Record<StageId, StageDefinition> = {
+const CORE_STAGES: Record<StageId, StageDefinition> = {
   harbor: {
     id: 'harbor',
     name: '潮汐货运港',
@@ -55,7 +55,7 @@ export const STAGES: Record<StageId, StageDefinition> = {
     barriers: [wall('rivet_ne',1.8,-4.0,4.0,-2.9,0.55), wall('rivet_sw',-4.0,2.9,-1.8,4.0,0.55)],
     pads: [pad('pad_a',-7.75,-3.75), pad('pad_b',7.75,3.75), pad('pad_c',0,-7.05)],
     boosts: [boost('boost_n',-4.5,-6.0), boost('boost_s',4.5,6.0)],
-    spawns: standardSpawns,
+    spawns: { duel: standardSpawns.duel, trio: nodes([-7.65,0],[5.6,-7.5],[5.6,7.5]) },
   },
   canyon: {
     id: 'canyon',
@@ -73,14 +73,32 @@ export const STAGES: Record<StageId, StageDefinition> = {
 };
 
 export const STAGE_IDS = ['harbor', 'rail', 'forge', 'canyon'] as const;
+/** Scale both the ground grid and its clip polygon so twice the area costs the same terrain triangles. */
+export const STAGE_HORIZONTAL_SCALE = 1.45;
+const FIELD_SITE_SCALE = 1.36;
+const widePoint = ({ x, z }: StagePoint): StagePoint => p(x * STAGE_HORIZONTAL_SCALE, z * STAGE_HORIZONTAL_SCALE);
+function enlargeStage(stage: StageDefinition): StageDefinition {
+  const feature = (m: StageMarker): StageMarker => ({ ...m, x: m.x * FIELD_SITE_SCALE, z: m.z * FIELD_SITE_SCALE });
+  return {
+    ...stage,
+    boundary: stage.boundary.map(widePoint),
+    barriers: stage.barriers.map(b => ({ ...b, ax:b.ax * STAGE_HORIZONTAL_SCALE, az:b.az * STAGE_HORIZONTAL_SCALE,
+      bx:b.bx * STAGE_HORIZONTAL_SCALE, bz:b.bz * STAGE_HORIZONTAL_SCALE })),
+    pads: stage.pads.map(feature),
+    boosts: stage.boosts.map(feature),
+    // Players still open near the fight; the flanks are optional, not a run to the first encounter.
+  };
+}
+export const STAGES = Object.fromEntries(STAGE_IDS.map(id => [id,enlargeStage(CORE_STAGES[id])])) as Record<StageId, StageDefinition>;
 export const DEFAULT_STAGE = STAGES.harbor;
 export const isStageId = (value: unknown): value is StageId =>
   typeof value === 'string' && (STAGE_IDS as readonly string[]).includes(value);
 export const getStage = (id?: unknown): StageDefinition => isStageId(id) ? STAGES[id] : DEFAULT_STAGE;
 
 const saturate = (v: number) => Math.max(0, Math.min(1, v));
-const GRID = 0.5;
-function elevationNode(stage: StageDefinition, x: number, z: number): number {
+const GRID = 0.5 * STAGE_HORIZONTAL_SCALE;
+function elevationNode(stage: StageDefinition, worldX: number, worldZ: number): number {
+  const x = worldX / STAGE_HORIZONTAL_SCALE, z = worldZ / STAGE_HORIZONTAL_SCALE;
   if (stage.id === 'harbor') return 0.10 + 1.00 * saturate((Math.abs(z) - 3.3) / 2.8);
   if (stage.id === 'rail') return -0.30 + 1.65 * saturate((Math.abs(z) - 1.55) / 3.1);
   if (stage.id === 'canyon') {
@@ -372,15 +390,17 @@ function clip(triangle: TerrainTriangle, boundaries: Edge[]): TerrainTriangle[] 
 export function terrainTriangles(stage: StageDefinition): readonly TerrainTriangle[] {
   const xs = stage.boundary.map((v) => v.x);
   const zs = stage.boundary.map((v) => v.z);
-  const startX = Math.floor(Math.min(...xs) / GRID) * GRID;
-  const startZ = Math.floor(Math.min(...zs) / GRID) * GRID;
-  const endX = Math.max(...xs);
-  const endZ = Math.max(...zs);
+  const startX = Math.floor(Math.min(...xs) / GRID);
+  const startZ = Math.floor(Math.min(...zs) / GRID);
+  const endX = Math.ceil(Math.max(...xs) / GRID);
+  const endZ = Math.ceil(Math.max(...zs) / GRID);
   const result: TerrainTriangle[] = [];
   const node = (x: number, z: number) => ({ x, y: elevationNode(stage, x, z), z });
   const shape = edges(stage).map(e => ({ ...e, extent: (Math.abs(e.nx) + Math.abs(e.nz)) * GRID * .5 }));
-  for (let x = startX; x < endX; x += GRID) {
-    row: for (let z = startZ; z < endZ; z += GRID) {
+  for (let i = startX; i < endX; i++) {
+    const x = i * GRID;
+    row: for (let j = startZ; j < endZ; j++) {
+      const z = j * GRID;
       let cut = false;
       const cx = x + GRID*.5, cz = z + GRID*.5;
       for (const e of shape) {
@@ -388,7 +408,8 @@ export function terrainTriangles(stage: StageDefinition): readonly TerrainTriang
         if (center < -e.extent-1e-8) continue row;
         if (center < e.extent+1e-8) cut = true;
       }
-      const a = node(x, z), b = node(x + GRID, z), c = node(x + GRID, z + GRID), d = node(x, z + GRID);
+      const x1 = (i + 1) * GRID, z1 = (j + 1) * GRID;
+      const a = node(x, z), b = node(x1, z), c = node(x1, z1), d = node(x, z1);
       if (cut) result.push(...clip([a, c, b], shape), ...clip([a, d, c], shape));
       else result.push([a,c,b], [a,d,c]);
     }

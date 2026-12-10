@@ -116,8 +116,9 @@ export class RenderBudget {
     const sharp = o.mode === 'sharp';
     const budget = o.software ? (sharp ? 420_000 : 260_000) : o.lowPower ? (sharp ? 950_000 : 630_000)
       : o.mobile ? (sharp ? 950_000 : 770_000) : (sharp ? 2_680_000 : 1_950_000);
-    const preferred = Math.min(pref.pixelRatio, Math.sqrt(budget / area), o.software ? (sharp ? 1 : .80) : o.lowPower && !sharp ? 1.20 : Infinity);
-    const pixelRatio = sharp ? preferred : Math.min(preferred, Math.max(.65, preferred * SCALE_STEPS[this.tier]));
+    const preferred = Math.min(pref.pixelRatio, Math.sqrt(budget / area), o.software ? (sharp ? 1 : .66) : o.lowPower && !sharp ? 1.20 : Infinity);
+    const floor = o.software ? .52 : .65;
+    const pixelRatio = sharp ? preferred : Math.min(preferred, Math.max(floor, preferred * SCALE_STEPS[this.tier]));
     const effectTier = Math.max(this.tier, o.software || o.lowPower || o.mode === 'smooth' ? 1 : 0);
     return { pixelRatio: Number(pixelRatio.toFixed(3)), shadows: pref.shadows && !o.software && !o.lowPower && this.tier === 0,
       effects: EFFECT_STEPS[effectTier] };
@@ -139,7 +140,7 @@ export class RenderBudget {
     const p75 = this.samples[Math.floor(this.samples.length * 0.75)];
     this.samples.length = 0;
     this.sampledMs = 0;
-    if (p75 > 35.5) {
+    if (p75 > (this.options?.mode === 'sharp' ? 35.5 : 24)) {
       this.stableWindows = 0;
       if (this.tier === SCALE_STEPS.length - 1) return false;
       const before = this.quality;

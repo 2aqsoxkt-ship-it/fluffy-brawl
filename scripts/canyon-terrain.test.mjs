@@ -1,7 +1,7 @@
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { getStage, isStageId, STAGE_IDS, groundHeight, terrainTriangles, nearStageEdge, barrierContact,
+import { getStage, isStageId, STAGE_IDS, STAGE_HORIZONTAL_SCALE as S, groundHeight, terrainTriangles, nearStageEdge, barrierContact,
   stageShotBlocked, clearTerrainLine } from '../dist-server/src/shared/stages.js';
 import { createMatch, setPlayerInput, stepMatch } from '../dist-server/src/shared/sim.js';
 import { makeInput } from '../dist-server/src/shared/protocol.js';
@@ -9,9 +9,10 @@ import { getChar } from '../dist-server/src/shared/characters.js';
 
 const canyon = getStage('canyon');
 const crest = 8.0;
-const top = [[-9.4, -.1], [-9.4, crest], [8, crest], [8, 0]];
-const bottom = [[-9.4, -.1], [-9.4, -crest], [8, -crest], [8, 0]];
-const valley = [[-9.4, -.1], [8, 0]];
+const scaled = route => route.map(([x,z])=>[x*S,z*S]);
+const top = scaled([[-9.4, -.1], [-9.4, crest], [8, crest], [8, 0]]);
+const bottom = scaled([[-9.4, -.1], [-9.4, -crest], [8, -crest], [8, 0]]);
+const valley = scaled([[-9.4, -.1], [8, 0]]);
 const maxRadius = Math.max(...['duo', 'office', 'girl'].map(id => getChar(id).radius));
 
 function routeHeight(path) {
@@ -43,8 +44,8 @@ test('canyon: distinct low lane and two accessible flanks, without pad or boost 
   }
   assert.ok(Math.max(...middle) - Math.min(...middle) < .40);
   // Crossing directly up at centre hits the retaining rail, not an invisible border at a ramp mouth.
-  assert.ok(canyon.barriers.some(b=>barrierContact(0,3.6,maxRadius,b)));
-  assert.ok(canyon.barriers.every(b=>!barrierContact(9.2,3.6,maxRadius,b)));
+  assert.ok(canyon.barriers.some(b=>barrierContact(0,3.6*S,maxRadius,b)));
+  assert.ok(canyon.barriers.every(b=>!barrierContact(9.2*S,3.6*S,maxRadius,b)));
   const triangles = terrainTriangles(canyon);
   for(const tri of triangles) {
     const [a,b,c]=tri;
@@ -56,7 +57,7 @@ test('canyon: distinct low lane and two accessible flanks, without pad or boost 
 });
 
 test('canyon: low shot lane is clear, cliff crest and shoulder rail obstruct low but not high shots', () => {
-  const eye=(x,z,h)=>({x,z,y:groundHeight(canyon,x,z)+h});
+  const eye=(x,z,h)=>({x:x*S,z:z*S,y:groundHeight(canyon,x*S,z*S)+h});
   assert.equal(stageShotBlocked(canyon,eye(-8.9,0,.78),eye(8.9,0,.78)),false);
   assert.equal(clearTerrainLine(canyon,eye(-9.1,7,.8),eye(9.1,7,.8)),false);
   assert.equal(stageShotBlocked(canyon,eye(-9.1,7,.8),eye(9.1,7,.8)),true);

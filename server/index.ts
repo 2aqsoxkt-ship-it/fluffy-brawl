@@ -292,10 +292,12 @@ wss.on('connection', (ws: WebSocket) => {
       case 'quick': {
         if (!member) return;
         const max = msg.maxPlayers === 3 ? 3 : 2;
-        let room = manager.findPublic(max);
-        if (!room) {
-          room = manager.create(max, true);
+        if (msg.stageId !== undefined && !isStageId(msg.stageId)) {
+          send(ws, { t: 'error', code: 'INVALID_STAGE', msg: '这张地图不存在，请重新选择。' });
+          return;
         }
+        const stage = getStage(msg.stageId).id;
+        const room = manager.findPublic(max, stage) ?? manager.create(max, true, stage);
         if (member.ws === null) bind(member, ws);
         selectLoadout(member, msg.charId, msg.loadout);
         member.utilityId = normalizeUtilityId(msg.utilityId ?? member.utilityId);

@@ -63,9 +63,11 @@ export function getArenaLayout(stage: StageDefinition): ArenaLayout {
   const cached = layoutCache.get(stage);
   if (cached) return cached;
   const coords = LAYOUTS[stage.id];
-  const points = (raw: readonly SiteCoord[], kind: string, r: number) => raw.map(([x,z],i) => ({
-    id: kind + '-' + i, ...clampStageMove(stage,x,z,r + .15), r,
-  }));
+  const points = (raw: readonly SiteCoord[], kind: string, r: number) => raw.map(([x,z],i) => {
+    // Supplies and camps give the new side routes a destination; two event circles still cover the core.
+    const spread = kind === 'lava' ? (i < 2 ? 1.0 : 1.31) : kind === 'item' && i === 2 ? 1.24 : 1.36;
+    return { id: kind + '-' + i, ...clampStageMove(stage,x * spread,z * spread,r + .15), r };
+  });
   const items = points(coords.item,'item',.85).map((p,i) => ({
     ...p, kind: (['revive','tonic','ward'] as const)[i],
   }));

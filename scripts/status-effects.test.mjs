@@ -211,11 +211,12 @@ function acquireTracking(arena = false, utilityId) {
 test('tracking respects distance, brush visibility and walls, and cleanse breaks a legal chase',()=>{
   const far=acquireTracking();position(far,1,6.5,0);
   assert.equal(actor(stepMatch(far)).mechanicReady,undefined);
-  const wall=acquireTracking();position(wall,0,0,1.1);position(wall,1,0,4.1);
+  const wall=acquireTracking(), rail=wall.stage.barriers.find(b=>b.id==='cargo_s');
+  position(wall,0,0,rail.az-1.55);position(wall,1,0,rail.az+1.45);
   assert.equal(actor(stepMatch(wall)).mechanicReady,undefined);
 
-  const bush=acquireTracking(true);
-  position(bush,0,6.15,7.35);position(bush,1,8.8,7.35);
+  const bush=acquireTracking(true), grass=bush.world.layout.bushes[0];
+  position(bush,0,grass.x+grass.r+.95,grass.z);position(bush,1,grass.x,grass.z);
   bush.world.players.get('f0').revealUntil=0;
   assert.equal(arenaOpponentVisible(bush,bush.players[0],bush.players[1]),false);
   assert.equal(actor(stepMatch(bush)).mechanicReady,undefined);

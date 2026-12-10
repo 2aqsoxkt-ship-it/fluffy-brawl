@@ -30,8 +30,9 @@ const area=points=>Math.abs(points.reduce((a,p,i)=>{const k=points[(i+1)%points.
 test('all four terrain aprons extend physical extents and keep spawns and resource circles on deck',()=>{
   for(const s of Object.values(STAGES)){
     const [x,z]=extents[s.id];
+    const priorApron = s.id === 'canyon' ? 1.16 : 1.18;
     const spanX=Math.max(...s.boundary.map(p=>p.x)),spanZ=Math.max(...s.boundary.map(p=>p.z));
-    assert.ok(spanX/x>=1.15&&spanX/x<=1.19&&spanZ/z>=1.15&&spanZ/z<=1.19,s.id);
+    assert.ok(spanX/(x*priorApron)>1.44&&spanX/(x*priorApron)<1.46&&spanZ/(z*priorApron)>1.44&&spanZ/(z*priorApron)<1.46,s.id);
     const layout=getArenaLayout(s);
     for(const sites of Object.values(layout))for(const p of sites){
       assert.ok(nearStageEdge(s,p.x,p.z).clearance>=p.r+.10,s.id+' '+p.id);

@@ -6,6 +6,7 @@ import * as THREE from 'three';
 import {
   STAGES, groundHeight, nearStageEdge, barrierContact, stageEdgeContact, terrainTriangles,
 } from '../dist-server/src/shared/stages.js';
+import { getArenaLayout } from '../dist-server/src/shared/arena-encounters.js';
 import { createMatch, setPlayerInput, stepMatch } from '../dist-server/src/shared/sim.js';
 import { getChar } from '../dist-server/src/shared/characters.js';
 import { makeInput } from '../dist-server/src/shared/protocol.js';
@@ -81,13 +82,27 @@ function mapRoutes(stage) {
       queue.push([nx, nz]);
     }
   }
-  for (const point of [...stage.spawns.duel, ...stage.spawns.trio, ...stage.pads, ...stage.boosts]) {
+  const layout = getArenaLayout(stage);
+  for (const point of [...stage.spawns.duel, ...stage.spawns.trio, ...stage.pads, ...stage.boosts,
+    ...layout.bushes, ...layout.healing, ...layout.items, ...layout.camps, ...layout.lava]) {
     assert.ok(isOpen(point.x, point.z), `${stage.id} blocked marker ${JSON.stringify(point)}`);
     assert.ok(visited.has(key(Math.round(point.x / step), Math.round(point.z / step))), `${stage.id} unreachable marker ${JSON.stringify(point)}`);
   }
 }
 
+// Measured from the unmodified 1.6.0 terrain and non-overlapping, interior wall capsules.
+const v160 = {
+  harbor:[640.8372,625.666404,5590], rail:[662.5804,655.509736,5682],
+  forge:[601.48,594.168052,5246], canyon:[846.9306,829.642432,7190],
+};
 for (const stage of Object.values(STAGES)) {
+  test(stage.id + ': doubles playable ground without adding terrain triangles', () => {
+    const [oldArea, oldPlayable, oldTriangles] = v160[stage.id];
+    const barriers = stage.barriers.reduce((a,b) => a + 2*b.r*Math.hypot(b.bx-b.ax,b.bz-b.az) + Math.PI*b.r*b.r, 0);
+    assert.ok(area(stage.boundary) / oldArea >= 2);
+    assert.ok((area(stage.boundary) - barriers) / oldPlayable >= 2);
+    assert.ok(Math.abs(terrainTriangles(stage).length - oldTriangles) <= 10);
+  });
   test(stage.id + ': render triangles match authoritative height; all routes and markers reachable', () => {
     const triangles = terrainTriangles(stage);
     let sum = 0;
@@ -162,6 +177,15 @@ test('camera: two opposite edges and a three-way spread remain inside phone fram
     [{ x:0,z:-10.7,y:0,height:1.4,radius:.7,local:true }, { x:0,z:10.7,y:1.2,height:1.6,radius:.5 }],
     [{ x:10.7,z:1.8,y:0,height:1.4,radius:.7,local:true }, { x:-10.7,z:1.8,y:0,height:1.6,radius:.5 }, { x:0,z:-10.7,y:1.5,height:1.4,radius:.7 }],
   ];
+  for (const stage of Object.values(STAGES)) {
+    const bounds=stage.boundary;
+    for (const points of [[bounds[0],bounds[4]],[bounds[0],bounds[2],bounds[5]]]) {
+      spread.push(points.map((point,i)=>{
+        const x=point.x*.91,z=point.z*.91;
+        return {x,z,y:groundHeight(stage,x,z),height:i===0?1.4:1.6,radius:i===0?.7:.5,local:i===0};
+      }));
+    }
+  }
   const depthView = new THREE.PerspectiveCamera(40, 844 / 390, .1, 220);
   const cinematic = new BattleCamera(depthView);
   const depth = (enabled) => {

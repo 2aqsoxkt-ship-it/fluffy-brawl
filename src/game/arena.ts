@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { DEFAULT_STAGE, barrierHeight, groundHeight, stageEdgeIndex, terrainTriangles } from '../shared/stages.js';
+import { DEFAULT_STAGE, STAGE_HORIZONTAL_SCALE, barrierHeight, groundHeight, stageEdgeIndex, terrainTriangles } from '../shared/stages.js';
 import type { StageDefinition, StageId, StagePoint, TerrainTriangle, TerrainVertex } from '../shared/stages.js';
 import type { BoostSnapshot } from '../shared/types.js';
 import { UPGRADE_CHIP_RADIUS } from '../shared/upgrades.js';
@@ -44,6 +44,7 @@ const THEMES: Record<StageId, Theme> = {
 };
 
 const MAP_SPAN = 39;
+const FIELD_MAP_SPAN = MAP_SPAN * STAGE_HORIZONTAL_SCALE;
 const ROTATE_RING = new THREE.Vector3(0,0,1);
 
 function rng(seed: number) {
@@ -137,7 +138,7 @@ function surfaceTexture(stage: StageDefinition, theme: Theme): THREE.Texture {
     // Derive terrain bands from the playable heights; the flanks aren't decals on a level plane.
     const contour = ['#38434d','#434b50','#4a555a','#555f64','#646b69','#73756e','#807d70','#8b8272','#9a8c76'];
     for (let x=-18; x<18; x+=0.25) for (let z=-13.25; z<13.25; z+=0.25) {
-      const y = groundHeight(stage,x+0.125,z+0.125);
+      const y = groundHeight(stage,(x+0.125)*STAGE_HORIZONTAL_SCALE,(z+0.125)*STAGE_HORIZONTAL_SCALE);
       const band = Math.max(0,Math.min(contour.length-1,Math.floor((y+1.18)*1.78)));
       fill(x,z,x+0.25,z+0.25,contour[band]);
     }
@@ -170,13 +171,14 @@ function surfaceTexture(stage: StageDefinition, theme: Theme): THREE.Texture {
     label(0,-6.9,'HEAT BAY',0.48);
     label(0,6.8,'RETURN LINE',0.48);
   }
-  const inset = stage.boundary.map(({ x, z }) => ({ x: x * 0.945, z: z * 0.945 }));
-  path(stage.boundary.map(({x,z})=>({x:x*.865,z:z*.865})),theme.pale,0.055,[.19,.44],true);
+  const designBoundary = stage.boundary.map(({ x, z }) => ({ x: x / STAGE_HORIZONTAL_SCALE, z: z / STAGE_HORIZONTAL_SCALE }));
+  const inset = designBoundary.map(({ x, z }) => ({ x: x * 0.945, z: z * 0.945 }));
+  path(designBoundary.map(({x,z})=>({x:x*.865,z:z*.865})),theme.pale,0.055,[.19,.44],true);
   path(inset,'#21252b',0.27,[],true);
   path(inset,theme.lane,0.15,[0.31,0.28],true);
   for (const m of [...stage.pads, ...stage.boosts]) {
     ctx.beginPath();
-    ctx.arc(u(m.x),v(m.z),m.r*unit,0,Math.PI*2);
+    ctx.arc(u(m.x / STAGE_HORIZONTAL_SCALE),v(m.z / STAGE_HORIZONTAL_SCALE),m.r*unit / STAGE_HORIZONTAL_SCALE,0,Math.PI*2);
     ctx.lineWidth = 0.075 * unit;
     ctx.strokeStyle = '#d2ddd7';
     ctx.setLineDash([0.3*unit,0.21*unit]);
@@ -226,7 +228,7 @@ function terrainMesh(stage: StageDefinition, triangles: readonly TerrainTriangle
     const ramp = Math.min(1,slope/(Math.abs(dz1*dx2-dx1*dz2)));
     for (const p of triangle) {
       points.push(p.x,p.y,p.z);
-      uvs.push(0.5+p.x/MAP_SPAN,0.5-p.z/MAP_SPAN);
+      uvs.push(0.5+p.x/FIELD_MAP_SPAN,0.5-p.z/FIELD_MAP_SPAN);
       // 给台地和斜坡不同的明度；在低画质下也不能把坡看成平纹理。
       const exposure = THREE.MathUtils.clamp(0.81+0.08*p.y-0.13*ramp,0.59,1);
       colors.push(exposure,exposure,exposure);
@@ -313,7 +315,7 @@ export class Arena {
   constructor(readonly stage: StageDefinition = DEFAULT_STAGE) {
     this.theme = THEMES[stage.id];
     this.lighting = this.theme.lighting;
-    this.fog = new THREE.Fog(this.theme.horizon, 24, 100);
+    this.fog = new THREE.Fog(this.theme.horizon, 24*STAGE_HORIZONTAL_SCALE, 100*STAGE_HORIZONTAL_SCALE);
     this.clearHorizon = this.fog.color.clone();
     this.floorRadius = Math.max(...stage.boundary.map(p=>Math.hypot(p.x,p.z)));
     this.group.name = 'arena/' + stage.id;
@@ -505,6 +507,9 @@ export class Arena {
   }
 
   private addBackdrop() {
+    const backdrop = new THREE.Group();
+    backdrop.name = 'arena-backdrop';
+    backdrop.scale.set(STAGE_HORIZONTAL_SCALE,1,STAGE_HORIZONTAL_SCALE);
     const items:Box[]=[];
     const glows:Box[]=[];
     const box=(x:number,y:number,z:number,w:number,h:number,d:number,color:number,yaw=0)=>items.push({x,y,z,w,h,d,color,yaw});
@@ -551,7 +556,7 @@ export class Arena {
           addQuad(ridge,[last[0],-4,last[2]],last,next,[next[0],-4,next[2]]);
           last=next;
         }
-        this.group.add(meshOf(ridge,new THREE.MeshBasicMaterial({color,side:THREE.DoubleSide})));
+        backdrop.add(meshOf(ridge,new THREE.MeshBasicMaterial({color,side:THREE.DoubleSide})));
       }
       for(const x of [-11.8,10.9]) {
         box(x,-1.25,-18,8.9,1.22,11.7,0x415063);
@@ -579,7 +584,7 @@ export class Arena {
         const peak=1.6+random()*4.2,r=peak*.25;
         trees.push(x-r,-.3,z,x+r,-.3,z,x,peak,z);
       }
-      this.group.add(meshOf(trees,new THREE.MeshBasicMaterial({color:0x394e58,side:THREE.DoubleSide})));
+      backdrop.add(meshOf(trees,new THREE.MeshBasicMaterial({color:0x394e58,side:THREE.DoubleSide})));
     } else if (this.stage.id==='canyon') {
       // The large rock masses and watch posts sit outside the walkable arena.
       for (const cliff of [
@@ -601,8 +606,8 @@ export class Arena {
           for (const t of [.34,.61]) addQuad(layers,layer(low,high,t),layer(nextL,nextH,t),layer(nextL,nextH,t+.028),layer(low,high,t+.028));
           high=nextH;low=nextL;
         }
-        this.group.add(meshOf(face,new THREE.MeshBasicMaterial({color:cliff.tint,side:THREE.DoubleSide})));
-        this.group.add(meshOf(layers,new THREE.MeshBasicMaterial({color:0xd4a28b,transparent:true,opacity:.24,side:THREE.DoubleSide})));
+        backdrop.add(meshOf(face,new THREE.MeshBasicMaterial({color:cliff.tint,side:THREE.DoubleSide})));
+        backdrop.add(meshOf(layers,new THREE.MeshBasicMaterial({color:0xd4a28b,transparent:true,opacity:.24,side:THREE.DoubleSide})));
       }
       for(const x of [-21.4,20.7]){
         box(x,-1.4,-4.4,7.3,3.9,6.2,0x544952);
@@ -634,8 +639,9 @@ export class Arena {
         glow(s*17.25,-.95,1.6,.67,.038,14.6,0xff7f41);
       }
     }
-    if(items.length) this.group.add(boxBatch(items,new THREE.MeshStandardMaterial({roughness:0.74,metalness:0.18})));
-    if(glows.length) this.group.add(boxBatch(glows,new THREE.MeshBasicMaterial({toneMapped:false})));
+    if(items.length) backdrop.add(boxBatch(items,new THREE.MeshStandardMaterial({roughness:0.74,metalness:0.18})));
+    if(glows.length) backdrop.add(boxBatch(glows,new THREE.MeshBasicMaterial({toneMapped:false})));
+    this.group.add(backdrop);
   }
 
   flashFence(angle: number) {
@@ -655,8 +661,8 @@ export class Arena {
   update(dt: number, now: number) {
     this.encounters.update(dt,now);
     const mist=this.encounters.fogMix;
-    this.fog.near=24-mist*14;
-    this.fog.far=100-mist*36;
+    this.fog.near=(24-mist*14)*STAGE_HORIZONTAL_SCALE;
+    this.fog.far=(100-mist*36)*STAGE_HORIZONTAL_SCALE;
     this.fog.color.lerpColors(this.clearHorizon,this.mistHorizon,mist*.72);
     for(const [i,f] of this.fence.entries()){
       f.flash=Math.max(0,f.flash-dt*3);

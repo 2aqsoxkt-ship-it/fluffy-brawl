@@ -759,9 +759,27 @@ export class Screens {
   }
 }
 
+const MAP_NOTES: Record<StageId, string> = {
+  harbor: '装卸坡道 · 双侧货场',
+  rail: '高站台 · 低轨道',
+  forge: '中央高台 · 两翼绕行',
+  canyon: '深谷主道 · 双侧山脊',
+};
+
 function stageSelector(selected: StageId) {
-  return `<label class="stage-picker"><span>地图</span><select aria-label="选择地图">${STAGE_IDS.map((id) =>
-    `<option value="${id}"${selected === id ? ' selected' : ''}>${escapeHtml(STAGES[id].name)}</option>`).join('')}</select></label>`;
+  return `<button type="button" class="stage-picker" data-a="stage-pick" data-stage-current="${selected}"
+    aria-haspopup="dialog" aria-expanded="false"><span class="stage-picker__tag">选地图 · ${STAGE_IDS.length} 张</span>
+    <strong>${escapeHtml(STAGES[selected].name)}</strong><span aria-hidden="true">▾</span></button>`;
+}
+
+function mapSilhouette(id: StageId) {
+  const polygon = STAGES[id].boundary;
+  const bound = Math.max(...polygon.map(p => Math.max(Math.abs(p.x), Math.abs(p.z) * 1.6)));
+  const pos = polygon.map(p => `${(32 + p.x*26/bound).toFixed(2)},${(19 + p.z*24/bound).toFixed(2)}`).join(' ');
+  return `<svg class="stage-map-shape" aria-hidden="true" viewBox="0 0 64 38"><polygon points="${pos}"/>
+    <path d="${id === 'canyon' ? 'M10 22 23 16 37 22 54 15 M11 25 23 21 37 26 52 20'
+      : id === 'rail' ? 'M13 16 H51 M13 22 H51 M21 16 V22 M32 16 V22 M43 16 V22'
+      : id === 'forge' ? 'M22 19 28 13 H36 L42 19 36 25 H28 Z' : 'M13 14 H51 M13 25 H51 M23 14 L26 21 M41 25 L38 18'}"/></svg>`;
 }
 
 function practiceBotSelector(selected: PracticeBotMode) {
@@ -775,10 +793,54 @@ function practiceBotSelector(selected: PracticeBotMode) {
 }
 
 function onStageChoice(el: HTMLElement, apply?: (id: StageId) => void) {
-  el.querySelector<HTMLSelectElement>('.stage-picker select')?.addEventListener('change', (ev) => {
-    const id = (ev.currentTarget as HTMLSelectElement).value;
-    if (isStageId(id)) apply?.(id);
-  });
+  const trigger = el.querySelector<HTMLButtonElement>('[data-a="stage-pick"]');
+  if (!trigger || !apply) return;
+  trigger.onclick = () => {
+    const picked = getStage(trigger.dataset.stageCurrent).id;
+    const overlay = document.createElement('div');
+    overlay.className = 'stage-map-overlay';
+    overlay.innerHTML = `<section class="stage-map-panel" role="dialog" aria-modal="true" aria-label="选择地图">
+      <header><div><small>ARENA SELECT · 0${STAGE_IDS.length}</small><h2>选择对战地图</h2></div>
+      <button type="button" class="ghost-btn" data-map-close>返回</button></header>
+      <div class="stage-map-grid">${STAGE_IDS.map(id => `<button type="button" class="stage-map-card"
+        data-map-choice="${id}" aria-pressed="${id === picked}">${mapSilhouette(id)}
+        <span><b>${escapeHtml(STAGES[id].name)}</b><small>${escapeHtml(MAP_NOTES[id])}</small></span>
+        <i aria-hidden="true">${id === picked ? '✓' : '›'}</i></button>`).join('')}</div></section>`;
+    const before = Array.from(el.children, node => ({ node: node as HTMLElement, inert: (node as HTMLElement).inert }));
+    for (const { node } of before) node.inert = true;
+    el.appendChild(overlay);
+    trigger.setAttribute('aria-expanded','true');
+    const close = (restore = true) => {
+      for (const { node, inert } of before) node.inert = inert;
+      overlay.remove();
+      trigger.setAttribute('aria-expanded','false');
+      if (restore && trigger.isConnected) trigger.focus({ preventScroll: true });
+    };
+    const back = overlay.querySelector<HTMLButtonElement>('[data-map-close]')!;
+    const cards = Array.from(overlay.querySelectorAll<HTMLButtonElement>('[data-map-choice]'));
+    back.onclick = () => close();
+    overlay.onclick = event => { if (event.target === overlay) close(); };
+    overlay.onkeydown = event => {
+      if (event.key === 'Escape') {
+        event.preventDefault(); event.stopPropagation(); close();
+      } else if (event.key === 'Tab') {
+        const first = back, last = cards[cards.length - 1];
+        if (document.activeElement === (event.shiftKey ? first : last)) {
+          event.preventDefault(); (event.shiftKey ? last : first).focus();
+        }
+      }
+    };
+    for (const choice of cards) choice.onclick = () => {
+      const id = choice.dataset.mapChoice;
+      if (!isStageId(id)) return;
+      trigger.dataset.stageCurrent = id;
+      const caption = trigger.querySelector('strong');
+      if (caption) caption.textContent = STAGES[id].name;
+      close();
+      if (id !== picked) apply(id);
+    };
+    (cards.find(node => node.dataset.mapChoice === picked) ?? back).focus({ preventScroll: true });
+  };
 }
 
 function escapeHtml(s: string) {
