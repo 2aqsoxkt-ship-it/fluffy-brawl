@@ -701,6 +701,10 @@ export class Arena {
 
   setEncounterWorld(world?:ArenaWorldSnapshot) { this.encounters.setWorld(world); }
 
+  warmNeutralGraphics(renderer: Pick<THREE.WebGLRenderer, 'compileAsync'>, camera: THREE.Camera, scene: THREE.Scene) {
+    return this.encounters.warmNeutralGraphics(renderer, camera, scene);
+  }
+
   setUpgradePickups(pickups?: ReadonlyArray<TerrainVertex & { id: string; active: boolean }>) {
     // The authoritative simulation makes only one chip active at a time.
     const pickup = pickups?.find(p => p.active);

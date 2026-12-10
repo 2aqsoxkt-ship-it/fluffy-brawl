@@ -229,3 +229,45 @@
   .practice-live { top: calc(52px + var(--safe-t)); }
   .practice-live small { font-size: 8px; }
 }
+
+.practice-technique-menu { margin: 5px 0 9px; }
+.practice-technique-menu .practice-intro { margin-bottom: 5px; }
+.practice-technique-menu .practice-intro b { color: #def2ff; }
+.practice-technique-buttons { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 7px; }
+.practice-technique-buttons button {
+  display: flex; flex-direction: column; align-items: flex-start; justify-content: center;
+  gap: 3px; min-width: 0; padding: 7px 9px;
+  border: 1px solid #3a6e82; border-radius: 9px; text-align: left; cursor: pointer;
+  background: linear-gradient(150deg, #174052, #132840);
+  color: #e0faff; font: 720 12px var(--font);
+}
+.practice-technique-buttons button:focus-visible { outline: 2px solid #baf4ff; outline-offset: 2px; }
+.practice-technique-buttons small { color: #b3d1df; font: 500 10px var(--font); }
+.technique-live {
+  width: min(51%, 295px); padding: 6px 8px;
+  border-color: #5893a6; --trial-tone: #b7f5ed;
+}
+.technique-live .practice-live-head { color: #d7f7ff; font-size: 11px; }
+.technique-live ol {
+  display: flex; flex-wrap: wrap; gap: 4px; margin: 4px 0; padding: 0; list-style: none;
+}
+.technique-live ol li {
+  display: flex; gap: 3px; align-items: center;
+  border-radius: 12px; padding: 1px 5px 1px 2px; border: 1px solid #456176;
+  color: #b7c7da; font-size: 9px; line-height: 1.2;
+}
+.technique-live ol li span {
+  display: grid; place-items: center; width: 13px; height: 13px;
+  border-radius: 8px; background: #3d576c; color: #fff; font: 700 9px var(--mono);
+}
+.technique-live ol li[data-step="current"] { border-color: #8aeaee; color: #edffff; }
+.technique-live ol li[data-step="current"] span { background: #b7f5ed; color: #142e42; }
+.technique-live ol li[data-step="done"] { border-color: #528275; color: #a8e7c5; }
+.technique-live p { margin: 3px 0 0; font-size: 11px; line-height: 1.28; color: #e6f5fc; }
+@media (max-width: 400px), (max-height: 365px) {
+  .practice-technique-buttons { gap: 4px; }
+  .practice-technique-buttons button { padding-inline: 5px; }
+  .practice-technique-buttons small { font-size: 9px; }
+  .technique-live { width: min(55%, 265px); }
+  .technique-live p { font-size: 10px; }
+}

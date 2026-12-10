@@ -7,10 +7,12 @@ import type {
 } from '../shared/practice-challenges.js';
 import { getChar } from '../shared/characters.js';
 import { getStage } from '../shared/stages.js';
-import type { Snapshot } from '../shared/types.js';
+import type { InputFrame, Snapshot } from '../shared/types.js';
+import { TECHNIQUE_DRILLS } from '../shared/technique-drills.js';
+import type { PracticeScenario, TechniqueDrill, TechniqueGrader } from '../shared/technique-drills.js';
 
 interface PracticeHubOptions {
-  readonly onStart: (challenge: PracticeChallenge) => void;
+  readonly onStart: (challenge: PracticeScenario) => void;
   readonly onBack: () => void;
   readonly host?: HTMLElement;
   readonly storage?: Pick<Storage, 'getItem' | 'setItem'>;
@@ -45,6 +47,9 @@ export class PracticeHub {
   private readonly host: HTMLElement;
   private records: PracticeRecords;
   private attempt: PracticeAttempt | null = null;
+  private technique: { def: TechniqueDrill; grader: TechniqueGrader; finished: boolean } | null = null;
+  private techniqueNodes: { state: HTMLElement; steps: HTMLElement[]; hint: HTMLElement } | null = null;
+  private lastTechniqueStage = -1;
   private layer: HTMLElement | null = null;
   private progressNodes: ProgressNodes | null = null;
   private priorFocus: HTMLElement | null = null;
@@ -68,7 +73,13 @@ export class PracticeHub {
         <div><p class="practice-kicker">单机 · 挑战练习</p><h2 id="practice-title">试炼场</h2></div>
         <button class="practice-secondary" data-practice="back" type="button">返回大厅</button>
       </header>
-      <p class="practice-intro">三种短局，练进攻、跑图和防守。奖牌和最佳用时保存在本机。</p>
+      <section class="practice-technique-menu" aria-label="实操教学">
+        <p class="practice-intro"><b>实操教学</b> · 每项都可反复练，不影响好友房。</p>
+        <div class="practice-technique-buttons">${TECHNIQUE_DRILLS.map(def => `
+          <button type="button" data-technique="${def.id}"><b>${def.name}</b><small>${def.short}</small></button>
+        `).join('')}</div>
+      </section>
+      <p class="practice-intro">奖牌挑战 · 最佳成绩保存在本机</p>
       <div class="practice-grid">
         ${PRACTICE_CHALLENGES.map((def: PracticeChallenge, index) => `
           <article class="practice-card" data-trial="${def.id}">
@@ -90,6 +101,9 @@ export class PracticeHub {
       </div>
     `);
     shell.querySelector<HTMLButtonElement>('[data-practice="back"]')!.onclick = () => this.back();
+    for (const def of TECHNIQUE_DRILLS) {
+      shell.querySelector<HTMLButtonElement>('[data-technique="' + def.id + '"]')!.onclick = () => this.start(def);
+    }
     for (const def of PRACTICE_CHALLENGES) {
       shell.querySelector<HTMLButtonElement>('[data-challenge="' + def.id + '"]')!.onclick = () => this.start(def);
     }
@@ -119,8 +133,45 @@ export class PracticeHub {
     this.renderProgress(this.attempt.progress);
   }
 
-  /** Feed every local snapshot. Returns non-null once, after showing/persisting the result. */
-  update(snap: Snapshot): PracticeResult | null {
+  beginTechnique(def: TechniqueDrill, grader: TechniqueGrader) {
+    this.close(false);
+    this.technique = { def, grader, finished: false };
+    const strip = document.createElement('aside');
+    strip.className = 'practice-live technique-live';
+    strip.dataset.technique = def.id;
+    strip.setAttribute('aria-label', '实操教学进度');
+    strip.innerHTML = `
+      <div class="practice-live-head"><b>${def.name}</b><strong data-v="lesson-state">准备</strong></div>
+      <ol>${def.steps.map((step, index) => `<li><span>${index + 1}</span>${step}</li>`).join('')}</ol>
+      <p data-v="lesson-hint" aria-live="polite"></p>
+    `;
+    this.techniqueNodes = {
+      state: strip.querySelector('[data-v="lesson-state"]')!,
+      steps: Array.from(strip.querySelectorAll('li')),
+      hint: strip.querySelector('[data-v="lesson-hint"]')!,
+    };
+    this.layer = strip;
+    this.host.append(strip);
+    this.renderTechnique('countdown');
+  }
+
+  observeInput(frame: InputFrame) { this.technique?.grader.observeInput(frame); }
+  resetTechniqueInput() { this.technique?.grader.resetInput?.(); }
+
+  /** Feed every local snapshot. Returns non-null once, after showing the result. */
+  update(snap: Snapshot): PracticeResult | { completed: boolean } | null {
+    const lesson = this.technique;
+    if (lesson && !lesson.finished) {
+      lesson.grader.update(snap);
+      const completed = lesson.grader.stage >= lesson.def.steps.length;
+      if (completed || snap.phase === 'ended') {
+        lesson.finished = true;
+        this.showTechniqueResult(lesson.def, completed, lesson.grader.hint);
+        return { completed };
+      }
+      this.renderTechnique(snap.phase);
+      return null;
+    }
     if (!this.attempt) return null;
     const result = this.attempt.update(snap);
     if (!result) {
@@ -140,10 +191,11 @@ export class PracticeHub {
 
   close(restoreFocus = false) {
     this.attempt = null;
+    this.technique = null;
     this.removeLayer(restoreFocus);
   }
 
-  private start(def: PracticeChallenge) {
+  private start(def: PracticeScenario) {
     this.close(false);
     this.options.onStart(def);
   }
@@ -204,6 +256,42 @@ export class PracticeHub {
     shell.focus({ preventScroll: true });
   }
 
+  private renderTechnique(phase: Snapshot['phase']) {
+    const lesson = this.technique, nodes = this.techniqueNodes;
+    if (!lesson || !nodes) return;
+    const step = lesson.grader.stage;
+    if (step !== this.lastTechniqueStage) {
+      this.lastTechniqueStage = step;
+      nodes.steps.forEach((node, i) => {
+        node.dataset.step = i < step ? 'done' : i === step ? 'current' : 'later';
+        if (i === step) node.setAttribute('aria-current', 'step');
+        else node.removeAttribute('aria-current');
+      });
+    }
+    const label = phase === 'countdown' ? '准备' : `${Math.min(step + 1, nodes.steps.length)}/${nodes.steps.length}`;
+    if (label !== nodes.state.textContent) nodes.state.textContent = label;
+    const hint = phase === 'countdown' ? lesson.def.intro : lesson.grader.hint;
+    if (hint !== nodes.hint.textContent) nodes.hint.textContent = hint;
+  }
+
+  private showTechniqueResult(def: TechniqueDrill, completed: boolean, hint: string) {
+    const shell = this.modal('practice-finish', `
+      <header class="practice-result-head">
+        <div><p class="practice-kicker">实操教学 · ${def.name}</p>
+          <h2 id="practice-title">${completed ? '练习完成' : '这次还没完成'}</h2></div>
+      </header>
+      <p class="practice-result-tip" data-v="result-hint"></p>
+      <footer class="practice-actions">
+        <button type="button" class="practice-secondary" data-practice="back">返回试炼场</button>
+        <button type="button" class="practice-primary" data-practice="retry">再练一次</button>
+      </footer>
+    `);
+    shell.querySelector('[data-v="result-hint"]')!.textContent = hint;
+    shell.querySelector<HTMLButtonElement>('[data-practice="back"]')!.onclick = () => this.back();
+    shell.querySelector<HTMLButtonElement>('[data-practice="retry"]')!.onclick = () => this.start(def);
+    shell.focus({ preventScroll: true });
+  }
+
   private modal(variant: string, content: string) {
     this.removeLayer(false);
     this.priorFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
@@ -249,6 +337,8 @@ export class PracticeHub {
     this.layer?.remove();
     this.layer = null;
     this.progressNodes = null;
+    this.techniqueNodes = null;
+    this.lastTechniqueStage = -1;
     this.rendered = {};
     for (const [el, inert] of this.inertRestore) el.inert = inert;
     this.inertRestore.clear();

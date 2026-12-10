@@ -339,7 +339,7 @@ export type SimEvent =
   | { id: number; t: 'boom'; x: number; y: number; z: number; r: number; kind: string }
   | { id: number; t: 'fence'; x: number; z: number; angle: number }
   | { id: number; t: 'swap'; src: string; lead: number }
-  | { id: number; t: 'perfect'; src: string }
+  | { id: number; t: 'perfect'; src: string; attacker?: string; castId?: number }
   | { id: number; t: 'block'; src: string; dst: string; x: number; y: number; z: number; castId?: number; skill?: string }
   | { id: number; t: 'guardbreak'; src: string; dst: string; x: number; y: number; z: number; castId?: number; skill?: string }
   | { id: number; t: 'link'; src: string; skill: string }

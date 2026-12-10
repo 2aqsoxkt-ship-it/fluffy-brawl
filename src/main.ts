@@ -12,17 +12,22 @@ import type { ModelKey } from './game/assets.js';
 import { TextureDetail } from './game/texture-detail.js';
 import { Showcase } from './game/showcase.js';
 import { Battle } from './game/battle.js';
+import { MatchPerfCapture } from './game/render/match-perf-capture.js';
 import { Sfx } from './game/sfx.js';
 import { TouchInput } from './game/input.js';
 import { Screens } from './ui/screens.js';
 import { SettingsPanel } from './ui/settings.js';
 import { PracticeHub } from './ui/practice-hub.js';
-import type { PracticeChallenge } from './shared/practice-challenges.js';
+import { isTechniqueDrill } from './shared/technique-drills.js';
+import type { PracticeScenario } from './shared/technique-drills.js';
+import { WalkAttackDrill } from './shared/drill-walk-attack.js';
+import { ManualAimDrill } from './shared/drill-manual-aim.js';
+import { CounterDrill, counterDrillBotFrame } from './shared/drill-counter.js';
 import { defaultGamePreferences, isSoftwareWebGL, readGamePreferences, RenderBudget, saveGamePreferences } from './game/preferences.js';
 import type { GamePreferences } from './game/preferences.js';
 import { BattleRenderPacer, RenderPacer } from './game/render-pacing.js';
 import { LocalSession, NetSession, localRosterCharacters } from './net/session.js';
-import type { PracticeBotMode } from './net/session.js';
+import type { LocalLesson, PracticeBotMode } from './net/session.js';
 import { codeInInvite, inviteScope, roomInviteUrl, syncRoomShareUrl } from './net/invite.js';
 import type { SessionLike } from './shared/protocol.js';
 import type { CharId, MatchStartMsg, PlayerBrief, RoomStateMsg, Snapshot } from './shared/types.js';
@@ -41,6 +46,7 @@ type Mode = 'quick' | 'brawl' | 'friend' | 'solo' | 'join' | 'challenge';
 const $ = <T extends HTMLElement>(sel: string) => document.querySelector(sel) as T;
 const MATCH_RULES_KEY = 'fb_match_rules_v1';
 const LOADOUTS_KEY = 'fb_skill_loadouts_v1';
+const LESSON_LOADOUT: SkillLoadout = ['base', 'base', 'base'];
 function readLoadoutPreference(): Record<CharId, SkillLoadout> {
   let raw: Partial<Record<CharId, unknown>> = {};
   try { raw = JSON.parse(localStorage.getItem(LOADOUTS_KEY) ?? '{}') ?? {}; } catch { /* 载入默认配招 */ }
@@ -62,8 +68,8 @@ class App {
   private screens: Screens;
   private settings: SettingsPanel;
   private practice: PracticeHub;
-  private pendingChallenge: PracticeChallenge | null = null;
-  private activeChallenge: PracticeChallenge | null = null;
+  private pendingChallenge: PracticeScenario | null = null;
+  private activeChallenge: PracticeScenario | null = null;
   private preferences = readGamePreferences();
   private settingsInput: { input: TouchInput; enabled: boolean } | null = null;
   private sfx = new Sfx();
@@ -103,6 +109,7 @@ class App {
   private waitingForMatchModels = false;
   private netId: string | null = null;
   private resultShown = false;
+  private readonly perf = MatchPerfCapture.attach(location.search, $('#app'));
 
   constructor() {
     const canvas = $('#gl') as unknown as HTMLCanvasElement;
@@ -279,7 +286,10 @@ class App {
 
   private selectModelCharacters(): readonly CharId[] {
     if (this.mode === 'solo') return localRosterCharacters(2, this.charId);
-    if (this.mode === 'challenge' && this.pendingChallenge) return localRosterCharacters(2, this.charId, this.pendingChallenge.opponentCharId);
+    if (this.mode === 'challenge' && this.pendingChallenge) {
+      const d = this.pendingChallenge;
+      return localRosterCharacters(2, (isTechniqueDrill(d) && d.fixedChar) || this.charId, d.opponentCharId);
+    }
     return [this.charId];
   }
 
@@ -350,8 +360,9 @@ class App {
       this.screens.toast(e.msg);
     });
     s.on('toast', (msg) => this.screens.toast(msg));
-    s.on('pong', () => {
+    s.on('pong', ({ ts }) => {
       if (this.battle) this.battle.hud.ping(this.net.latency);
+      if (this.session === s) this.perf?.onRtt(Date.now() - ts);
     });
     s.on('left', () => {
       this.room = null;
@@ -462,7 +473,8 @@ class App {
     this.room = null;
     this.screens.hideRoom();
     this.showcase.setMode('select');
-    this.showcase.setChar(this.charId);
+    const lesson = mode === 'challenge' && isTechniqueDrill(this.pendingChallenge) ? this.pendingChallenge : null;
+    this.showcase.setChar(lesson?.fixedChar ?? this.charId);
     $('#scrim')?.classList.remove('battle');
     const labels: Record<Mode, [string, string]> = {
       quick: ['快速对战', '1v1'],
@@ -471,14 +483,15 @@ class App {
       solo: ['单机练习', 'AI'],
       join: ['好友房', this.joinCode ? `房号 ${this.joinCode}` : '加入'],
       challenge: [this.pendingChallenge?.name ?? '训练挑战',
-        this.pendingChallenge ? getStage(this.pendingChallenge.stageId).name + ' · ' + this.pendingChallenge.rules.durationSec + ' 秒' : '单人'],
+        lesson ? '实操教学' : this.pendingChallenge ? getStage(this.pendingChallenge.stageId).name + ' · ' + this.pendingChallenge.rules.durationSec + ' 秒' : '单人'],
     };
     const [m, sub] = labels[mode];
-    const confirmLabel = mode === 'friend' ? '创建房间' : mode === 'join' ? '加入房间' : mode === 'solo' ? '开始练习' : mode === 'challenge' ? '开始挑战' : '开始战斗';
+    const confirmLabel = mode === 'friend' ? '创建房间' : mode === 'join' ? '加入房间' : mode === 'solo' ? '开始练习' : mode === 'challenge' ? (lesson ? '开始教学' : '开始挑战') : '开始战斗';
     this.screens.showSelect({
       mode: m,
       sub,
-      charId: this.charId,
+      charId: lesson?.fixedChar ?? this.charId,
+      fixedChar: !!lesson?.fixedChar,
       joinCode: mode === 'join' ? this.joinCode : undefined,
       stageId: mode === 'solo' || mode === 'friend' || mode === 'quick' || mode === 'brawl' ? this.stageId : undefined,
       practiceBotMode: mode === 'solo' ? this.practiceBotMode : undefined,
@@ -491,12 +504,13 @@ class App {
         localStorage.setItem('fb_stage', id);
       },
       ...(mode === 'solo' || mode === 'friend' ? { rules: this.customRules, rulesScope: mode === 'solo' ? 'solo' : 'prepare', onRules: (rules: MatchRules) => this.rememberRules(rules) } : {}),
-      getLoadout: (id) => this.skillLoadout[id],
-      onLoadout: (id, loadout) => this.rememberLoadout(id, loadout),
+      getLoadout: (id) => lesson ? LESSON_LOADOUT : this.skillLoadout[id],
+      onLoadout: lesson ? undefined : (id, loadout) => this.rememberLoadout(id, loadout),
       utilityId: this.utilityId,
-      onUtility: (utilityId) => this.rememberUtility(utilityId),
+      onUtility: lesson ? undefined : (utilityId) => this.rememberUtility(utilityId),
       confirmLabel,
       onPick: (id) => {
+        if (lesson?.fixedChar) return;
         this.charId = id;
         this.showcase.setChar(id);
         this.screens.selectChar(id);
@@ -579,7 +593,7 @@ class App {
     this.screens.setRoomRequestPending(null);
   }
 
-  private prepareChallenge(definition: PracticeChallenge) {
+  private prepareChallenge(definition: PracticeScenario) {
     if (this.activeChallenge?.id === definition.id && this.resultShown) {
       this.startChallenge(definition);
       return;
@@ -589,21 +603,35 @@ class App {
     this.openSelect('challenge');
   }
 
-  private startChallenge(definition: PracticeChallenge) {
-    if (!this.requireOriginalModels(localRosterCharacters(2, this.charId, definition.opponentCharId))) return;
+  private startChallenge(definition: PracticeScenario) {
+    const technique = isTechniqueDrill(definition) ? definition : null;
+    const char = technique?.fixedChar ?? this.charId;
+    if (!this.requireOriginalModels(localRosterCharacters(2, char, definition.opponentCharId))) return;
     this.practice.close();
     this.pendingChallenge = null;
     this.activeChallenge = definition;
     this.mode = 'challenge';
     this.maxPlayers = 2;
     this.local?.dispose();
-    const local = new LocalSession(definition.botMode, definition.rules, this.skillLoadout[this.charId], definition.opponentCharId, this.utilityId);
+    const gap = technique?.id === 'manual-aim' ? 3.2 : technique?.id === 'counter' ? .82 : 2;
+    const lesson: LocalLesson | undefined = technique ? {
+      spawn: [{ x: -gap, z: 0 }, { x: gap, z: 0 }],
+      observeInput: frame => this.practice.observeInput(frame),
+      resetInput: () => this.practice.resetTechniqueInput(),
+      botFrame: technique.id === 'counter' ? counterDrillBotFrame : undefined,
+    } : undefined;
+    const local = new LocalSession(definition.botMode, definition.rules,
+      lesson ? LESSON_LOADOUT : this.skillLoadout[char], definition.opponentCharId, this.utilityId, lesson);
     this.local = local;
     local.name = this.net.name;
     this.bindLocal(local);
     this.session = local;
-    this.practice.begin(definition.id, local.id);
-    local.quickMatch(2, this.charId, definition.stageId);
+    if (isTechniqueDrill(definition)) {
+      const grader = definition.id === 'walk-attack' ? new WalkAttackDrill(local.id)
+        : definition.id === 'manual-aim' ? new ManualAimDrill(local.id) : new CounterDrill(local.id);
+      this.practice.beginTechnique(definition, grader);
+    } else this.practice.begin(definition.id, local.id);
+    local.quickMatch(2, char, definition.stageId);
     this.refreshLocalPause();
   }
 
@@ -732,8 +760,9 @@ class App {
     this.screens.hideResult();
     this.battleStart = start;
     this.input = new TouchInput($('#controls-root'), () => this.sfx.unlock());
-    this.input.setChar(this.charId);
-    this.input.setUtility(start.players.find(p => p.id === localId)?.utilityId);
+    const localFighter = start.players.find(p => p.id === localId);
+    this.input.setChar(localFighter?.charId ?? this.charId);
+    this.input.setUtility(localFighter?.utilityId);
     $('#scrim')?.classList.add('battle');
     this.battle = new Battle(
       $('#hud-root'),
@@ -752,6 +781,10 @@ class App {
         getCameraEffects: () => this.preferences.cameraEffects,
         advanceSession: session instanceof LocalSession ? (now, beforeTick) => session.advanceFrame(now, beforeTick) : undefined,
         clearLocalInput: session instanceof LocalSession ? () => session.clearInput() : undefined,
+        ...(this.perf ? {
+          perfInput: frame => this.perf!.onInput(frame),
+          perfSnapshot: (tick, seq) => this.perf!.onSnapshot(tick, seq),
+        } : {}),
       },
       this.input,
       stage,
@@ -919,6 +952,7 @@ class App {
     const dt = Math.min(0.05, frameMs / 1000);
     this.last = now;
     if (document.hidden || !this.booted) return;
+    this.perf?.onFrame(now, this.battle?.inFight === true && !this.resultShown && !this.settings.opened);
     if (this.battle !== this.renderedBattle) {
       this.renderedBattle = this.battle;
       this.renderBudget.resetSamples();
@@ -935,7 +969,9 @@ class App {
       battle.update(dt, now / 1000, present);
       if (present && this.battle === battle) {
         this.draw(battle.scene, battle.camera, now);
-        battle.warmCountdownGraphics(this.renderer);
+        this.perf?.onSubmit(now, battle.perfPoseSequence);
+        const neutralBudget = !this.softwareWebGL && !this.lowPowerGpuHint && frameMs <= 24;
+        battle.warmCountdownGraphics(this.renderer, neutralBudget);
       }
     } else {
       const lobbyMs = now - this.lastLobbyDraw;

@@ -55,10 +55,13 @@ export interface BattleCallbacks {
   getCameraEffects: () => boolean;
   advanceSession?: (nowMs: number, beforeTick: (nowMs: number) => void) => void;
   clearLocalInput?: () => void;
+  perfInput?: (frame: InputFrame) => void;
+  perfSnapshot?: (tick: number, actionSeq: number | undefined) => void;
 }
 
 export class Battle {
   scene = new THREE.Scene();
+  perfPoseSequence: number | undefined;
   camera: THREE.PerspectiveCamera;
   readonly arena: Arena;
   fx = new Fx();
@@ -104,6 +107,7 @@ export class Battle {
   private zoneViews = new Map<number, THREE.Mesh<THREE.CircleGeometry, THREE.MeshBasicMaterial>>();
   private readonly idleZones = { ground: [] as THREE.MeshBasicMaterial[], delayed: [] as THREE.MeshBasicMaterial[] };
   private zoneWarmStep = 0;
+  private healthyCountdownDraws = 0;
   private readonly canSpawnZones: boolean;
   private lobWarnings = new Map<string, {
     x: number; z: number; born: number; until: number; proj: number | null;
@@ -241,6 +245,7 @@ export class Battle {
     if (this.disposed || !this.input.enabled || (!periodic && !this.input.hasPendingPress)) return;
     do {
       const frame = this.input.buildFrame(++this.seq);
+      this.cb.perfInput?.(frame);
       if (!this.cutin) this.predictAction(frame, now);
       this.session.sendInput(frame);
     } while (this.input.hasPendingPress);
@@ -254,15 +259,25 @@ export class Battle {
     // A normal stick/guard release only updates the held values, even if another
     // finger just submitted a skill. A deliberate session reset drops queued input.
     if (reset && this.cb.clearLocalInput) this.cb.clearLocalInput();
-    else this.session.sendInput(this.input.buildFrame(++this.seq));
+    else {
+      const frame = this.input.buildFrame(++this.seq);
+      this.cb.perfInput?.(frame);
+      this.session.sendInput(frame);
+    }
   }
 
   get hasEnded(): boolean { return this.ended; }
+  get inFight(): boolean { return !this.ended && this.latest?.phase === 'fight'; }
 
-  warmCountdownGraphics(renderer: THREE.WebGLRenderer) {
+  warmCountdownGraphics(renderer: THREE.WebGLRenderer, neutralBudget = false) {
     if (this.latest?.phase !== 'countdown') return;
+    this.healthyCountdownDraws = neutralBudget ? Math.min(12, this.healthyCountdownDraws + 1) : 0;
     if (this.basicGuide.warm(renderer, this.camera, this.scene)) return;
-    if (this.fx.warmNext(renderer, this.camera, this.scene) || !this.canSpawnZones || this.zoneWarmStep >= 2) return;
+    if (this.fx.warmNext(renderer, this.camera, this.scene)) return;
+    if (!this.canSpawnZones || this.zoneWarmStep >= 2) {
+      if (this.healthyCountdownDraws >= 12 && this.latest.world?.monsters.length) this.arena.warmNeutralGraphics(renderer, this.camera, this.scene);
+      return;
+    }
     const delayed = this.zoneWarmStep++ > 0;
     // Zone materials depend on the presence of the coffee texture, not on radius or opacity.
     const material = this.borrowZone(delayed, 0xffffff);
@@ -327,6 +342,7 @@ export class Battle {
     this.consumeEvents(snap.events);
 
     const me = snap.players.find((p) => p.id === this.localId);
+    this.cb.perfSnapshot?.(snap.tick, me?.actionSeq);
     if (me && !this.pred.init) {
       this.pred = { x: me.x, z: me.z, face: me.face, init: true };
     }
@@ -1130,6 +1146,7 @@ export class Battle {
       base.groundY = floor;
       if (base.alive) base.y = floor + above;
       view.update(base, dt, this.poseClock);
+      if (this.cb.perfInput && view.id === this.localId) this.perfPoseSequence = base.actionSeq;
       const fall = this.fallViews.get(view.id);
       if (fall !== undefined) view.root.position.y = floor - fall * fall * 26;
     }

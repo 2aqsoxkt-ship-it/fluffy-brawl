@@ -4,7 +4,7 @@ import { BotBrain } from '../shared/bot.js';
 import { createMatch, setPlayerInput, stepMatch, snapshotForArenaViewer, upgradePlayerSkill } from '../shared/sim.js';
 import type { MatchState } from '../shared/sim.js';
 import { getChar } from '../shared/characters.js';
-import { DEFAULT_STAGE } from '../shared/stages.js';
+import { DEFAULT_STAGE, groundHeight } from '../shared/stages.js';
 import type { StageId } from '../shared/stages.js';
 import { normalizeMatchRules } from '../shared/rules.js';
 import type { MatchRules } from '../shared/rules.js';
@@ -241,6 +241,14 @@ export function localRosterCharacters(n: 2 | 3, charId: CharId, trialOpponent?: 
   return roster;
 }
 
+/** Explicit offline lesson setup; never used by the normal lobby or network session. */
+export interface LocalLesson {
+  readonly spawn: readonly [{ x: number; z: number }, { x: number; z: number }];
+  readonly observeInput: (frame: InputFrame) => void;
+  readonly resetInput: () => void;
+  readonly botFrame?: (match: MatchState, botId: string, seq: number) => InputFrame;
+}
+
 export class LocalSession extends Emitter implements SessionLike {
   private stageId: StageId = DEFAULT_STAGE.id;
   private playerCount: 2 | 3 = 2;
@@ -265,6 +273,7 @@ export class LocalSession extends Emitter implements SessionLike {
   constructor(
     private readonly practiceBotMode: PracticeBotMode = 'active',
     rules?: MatchRules, loadout?: SkillLoadout, private readonly trialOpponent?: CharId, utilityId?: UtilityId,
+    private readonly lesson?: LocalLesson,
   ) {
     super();
     this.rules = normalizeMatchRules(rules);
@@ -274,10 +283,12 @@ export class LocalSession extends Emitter implements SessionLike {
 
   sendInput(frame: InputFrame) {
     if (!this.match || this.paused) return;
+    if (this.match.phase === 'fight') this.lesson?.observeInput(frame);
     setPlayerInput(this.match, this.id, frame);
   }
 
   clearInput() {
+    this.lesson?.resetInput();
     if (this.match) setPlayerInput(this.match, this.id, null);
   }
 
@@ -357,7 +368,7 @@ export class LocalSession extends Emitter implements SessionLike {
     ];
     for (let i = 1; i < characters.length; i += 1) {
       const other = characters[i];
-      const label = this.practiceBotMode === 'stationary' ? '站桩' : 'AI';
+      const label = this.lesson ? '陪练' : this.practiceBotMode === 'stationary' ? '站桩' : 'AI';
       roster.push({ id: `bot${i}`, name: `${getChar(other).name}·${label}`, charId: other, utilityId: normalizeUtilityId(), bot: true, ready: true, online: true });
     }
     this.match = createMatch(
@@ -367,6 +378,19 @@ export class LocalSession extends Emitter implements SessionLike {
       this.rules,
       !this.trialOpponent,
     );
+    if (this.lesson && n === 2) {
+      const match = this.match;
+      match.observePerfectSource = Boolean(this.lesson.botFrame);
+      match.upgradePickups = [];
+      match.boosts = [];
+      match.players.forEach((player, i) => {
+        const { x, z } = this.lesson!.spawn[i];
+        const other = this.lesson!.spawn[1 - i];
+        player.pos = { x, y: groundHeight(match.stage, x, z), z };
+        player.face = Math.atan2(other.x - x, other.z - z);
+        player.invuln = 0;
+      });
+    }
     this.brains.clear();
     // 站桩人机不提交操作，受击、击退和重生仍走原有模拟。
     if (this.practiceBotMode === 'active') {
@@ -417,6 +441,7 @@ export class LocalSession extends Emitter implements SessionLike {
     for (let i = 0; i < 3 && !this.paused && this.acc >= tickMs; i += 1) {
       this.acc -= tickMs;
       for (const [id, brain] of this.brains) setPlayerInput(current, id, brain.update(current));
+      if (this.lesson?.botFrame) setPlayerInput(current, 'bot1', this.lesson.botFrame(current, 'bot1', current.tick + 1));
       const snap: Snapshot = stepMatch(current);
       // Several catch-up ticks share a frame, not a timestamp.
       this.emit('snap', { snap: snapshotForArenaViewer(current, snap, 'local'), serverTime: Date.now(), sampleTime: (now - this.acc) / 1000 });

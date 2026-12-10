@@ -161,6 +161,7 @@ export class ArenaEncountersView {
   private readonly items=new Map<string,ItemView>();
   private readonly vents=new Map<string,{ patch:Patch; site:Spot }>();
   private latest: ArenaWorldSnapshot|undefined;
+  private neutralWarmupStep = 0;
   private fogTarget=0;
   fogMix=0;
 
@@ -173,6 +174,17 @@ export class ArenaEncountersView {
     for(const h of layout.healing)this.group.add(markGround(triangles,h,'heal'));
     for(const c of layout.camps)this.group.add(markGround(triangles,c,'camp'));
     for(const i of layout.items)this.group.add(markGround(triangles,i,'cache'));
+  }
+
+  warmNeutralGraphics(renderer: Pick<THREE.WebGLRenderer, 'compileAsync'>, camera: THREE.Camera, scene: THREE.Scene) {
+    if (this.neutralWarmupStep >= 2) return false;
+    // Exact first-visible sentinel variants, without adding a renderable to the arena.
+    const sample = this.neutralWarmupStep++ === 0
+      ? new THREE.Mesh(this.monsterShape, this.rocks) : new THREE.Sprite(this.hpBack);
+    try {
+      void renderer.compileAsync(sample, camera, scene).catch(() => {});
+    } catch { /* The first ordinary draw remains the fallback. */ }
+    return true;
   }
 
   private monster(id:string) {

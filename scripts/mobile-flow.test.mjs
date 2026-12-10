@@ -684,7 +684,7 @@ async function mockLocalPractice(step = () => ({ phase: 'fight' })) {
       snapshotForArenaViewer: (_match, snap) => snap,
       upgradePlayerSkill: () => false,
     },
-    '../shared/stages.js': { DEFAULT_STAGE: { id: 'harbor' } },
+    '../shared/stages.js': { DEFAULT_STAGE: { id: 'harbor' }, groundHeight: () => 0 },
     '../shared/rules.js': { normalizeMatchRules },
     '../shared/utility.js': { normalizeUtilityId },
     '../shared/loadouts.js': { normalizeSkillLoadout: (raw) => raw ?? ['base', 'base', 'base'] },

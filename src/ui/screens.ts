@@ -42,6 +42,7 @@ export interface SelectOpts {
   mode: string;
   sub: string;
   charId: CharId;
+  fixedChar?: boolean;
   joinCode?: string;
   stageId?: StageId;
   onStage?: (id: StageId) => void;
@@ -313,7 +314,7 @@ export class Screens {
           <span class="mode-tag">${escapeHtml(o.mode)} <b>${escapeHtml(o.sub)}</b></span>
         </div>
         <div class="select-options">
-          ${o.stageId ? stageSelector(o.stageId) : o.joinCode ? `<span class="mode-tag">ROOM <b>${escapeHtml(o.joinCode)}</b></span>` : '<span class="mode-tag">SELECT YOUR FIGHTER</span>'}
+          ${o.stageId ? stageSelector(o.stageId) : o.joinCode ? `<span class="mode-tag">ROOM <b>${escapeHtml(o.joinCode)}</b></span>` : o.fixedChar ? '<span class="mode-tag">本课固定角色</span>' : '<span class="mode-tag">SELECT YOUR FIGHTER</span>'}
           ${o.practiceBotMode ? practiceBotSelector(o.practiceBotMode) : ''}
           ${o.rules && o.onRules ? `<button type="button" class="match-rules-trigger" data-a="rules" aria-haspopup="dialog" title="${escapeHtml(ruleSummary(o.rules))}">对局规则</button>` : ''}
         </div>
@@ -336,6 +337,7 @@ export class Screens {
 
     const cards = el.querySelector('.sel-cards') as HTMLDivElement;
     for (const c of CHARS) {
+      if (o.fixedChar && c.id !== o.charId) continue;
       const b = document.createElement('button');
       b.className = `c-card${c.id === o.charId ? ' active' : ''}`;
       b.dataset.id = c.id;

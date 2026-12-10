@@ -276,6 +276,8 @@ export interface BoostState {
 }
 
 export interface MatchState {
+  /** Offline teaching records the exact attacker for the defensive lesson. */
+  observePerfectSource?: boolean;
   world: ArenaWorld;
   /** Monotonic transport clock. World time does not advance during a cut-in. */
   tick: number;
@@ -892,7 +894,9 @@ function applyHit(
       dst.perfectT = 0;
       dst.counterT = sec(COUNTER_WINDOW_SEC);
       dst.counterSerial += 1;
-      ev(m, { t: 'perfect', src: dst.id });
+      ev(m, m.observePerfectSource
+        ? { t: 'perfect', src: dst.id, attacker: src.id, castId: charge.cast.id }
+        : { t: 'perfect', src: dst.id });
       if (!basic && src.act) src.act.t = Math.max(0, src.act.t - 8);
     }
     return;
