@@ -32,12 +32,14 @@ interface FootSupport {
   thigh: THREE.Object3D;
   calf: THREE.Object3D;
   foot: THREE.Object3D;
-  points: THREE.Vector3[];
+  points: readonly THREE.Vector3[];
   chain?: readonly THREE.Object3D[];
   calfIndex?: number;
   anchor: THREE.Vector3;
   planted: boolean;
 }
+
+export type SolePoints = readonly [readonly THREE.Vector3[], readonly THREE.Vector3[]];
 
 export interface TripoQuadBones {
   kind: 'quad';
@@ -204,12 +206,15 @@ function poseSeat(rig: TripoBipedBones, l: readonly [number, number, number] = s
 }
 
 function captureRest(all: THREE.Object3D[], wrapper: THREE.Object3D) {
+  wrapper.parent?.updateWorldMatrix(true, false);
   wrapper.updateMatrixWorld(true);
   for (const b of all) {
     b.userData.restQ = b.quaternion.clone();
-    b.userData.restWorldQ = b.getWorldQuaternion(new THREE.Quaternion());
+    const worldQ = new THREE.Quaternion();
+    b.matrixWorld.decompose(scratchPosition, worldQ, scratchScale);
+    b.userData.restWorldQ = worldQ;
     const pq = new THREE.Quaternion();
-    if (b.parent) b.parent.getWorldQuaternion(pq);
+    b.parent?.matrixWorld.decompose(scratchPosition, pq, scratchScale);
     b.userData.parentRestWorldQ = pq;
   }
 }
@@ -221,14 +226,10 @@ function resetAll(all: THREE.Object3D[]) {
   }
 }
 
-function collectFootSupport(
-  wrapper: THREE.Object3D, skeleton: THREE.Skeleton, thigh?: THREE.Object3D, calf?: THREE.Object3D,
-  foot?: THREE.Object3D, toe?: THREE.Object3D,
-): FootSupport | undefined {
-  if (!thigh || !calf || !foot || !toe) return;
+function measureSole(wrapper: THREE.Object3D, skeleton: THREE.Skeleton, foot: THREE.Object3D, toe: THREE.Object3D) {
   const footIndex = skeleton.bones.indexOf(foot as THREE.Bone);
   const toeIndex = skeleton.bones.indexOf(toe as THREE.Bone);
-  if (footIndex < 0 || toeIndex < 0) return;
+  if (footIndex < 0 || toeIndex < 0) return [];
   // Measured support vertices from the selected boot. Cache a small support
   // hull per shoe so the realtime solver never scans the full skinned mesh.
   const basis: THREE.Vector3[] = [];
@@ -262,7 +263,15 @@ function collectFootSupport(
       }
     }
   });
-  const points = samples.filter((p, i) => p && samples.findIndex(q => q?.equals(p)) === i);
+  return samples.filter((p, i) => p && samples.findIndex(q => q?.equals(p)) === i);
+}
+
+function collectFootSupport(
+  wrapper: THREE.Object3D, skeleton: THREE.Skeleton, thigh?: THREE.Object3D, calf?: THREE.Object3D,
+  foot?: THREE.Object3D, toe?: THREE.Object3D, measured?: readonly THREE.Vector3[],
+): FootSupport | undefined {
+  if (!thigh || !calf || !foot || !toe) return;
+  const points = measured ?? measureSole(wrapper, skeleton, foot, toe);
   if (!points.length) return;
   // Cache the actual ordered joint chain (including any imported twist nodes).
   const path = [foot];
@@ -465,7 +474,7 @@ function layerRig(rig: TripoRig, layers: readonly MotionLayer[], sub: boolean) {
 }
 
 /** 从 Tripo 导出的骨架自动识别双足或四足骨骼并记录绑定姿态 */
-export function buildTripoRig(skeleton: THREE.Skeleton, wrapper: THREE.Object3D, groundedHumanoid = false): TripoRig {
+export function buildTripoRig(skeleton: THREE.Skeleton, wrapper: THREE.Object3D, groundedHumanoid = false, soles?: SolePoints): TripoRig {
   // 遍历整个场景节点（而不只是 skeleton.bones），确保能拿到作为父节点的 L_Upperarm / L_Forearm / L_Thigh / L_Calf
   const byName = new Map<string, THREE.Object3D>();
   const allNodes: THREE.Object3D[] = [];
@@ -539,8 +548,8 @@ export function buildTripoRig(skeleton: THREE.Skeleton, wrapper: THREE.Object3D,
     footR: pick('R_Foot'),
   };
   if (groundedHumanoid) {
-    const l = collectFootSupport(wrapper, skeleton, result.thighL, result.calfL, result.footL, pick('L_ToeBase'));
-    const r = collectFootSupport(wrapper, skeleton, result.thighR, result.calfR, result.footR, pick('R_ToeBase'));
+    const l = collectFootSupport(wrapper, skeleton, result.thighL, result.calfL, result.footL, pick('L_ToeBase'), soles?.[0]);
+    const r = collectFootSupport(wrapper, skeleton, result.thighR, result.calfR, result.footR, pick('R_ToeBase'), soles?.[1]);
     if (l && r) result.support = [l, r];
   }
   return result;

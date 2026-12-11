@@ -56,3 +56,21 @@ test('a driver rejecting both asynchronous requests neither retries nor prevents
   assert.equal(n,2);
   view.dispose();
 });
+
+test('only completed programs get one clipped draw and late completion cannot resurrect a disposed scene', async () => {
+  const view=create(), camera=new THREE.PerspectiveCamera(), scene=new THREE.Scene();
+  const finish=[];
+  const renderer={compileAsync:()=>new Promise(resolve=>finish.push(resolve))};
+  view.warmNeutralGraphics(renderer,camera,scene);
+  view.warmNeutralGraphics(renderer,camera,scene);
+  assert.equal(view.takeReadySample(),undefined);
+  finish[0]();
+  await new Promise(resolve=>setImmediate(resolve));
+  const sample=view.takeReadySample();
+  assert.ok(sample.isMesh && sample.position.y < -camera.far && !sample.frustumCulled);
+  assert.equal(view.takeReadySample(),undefined);
+  view.dispose();
+  finish[1]();
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(view.takeReadySample(),undefined);
+});

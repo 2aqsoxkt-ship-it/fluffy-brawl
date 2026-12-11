@@ -5,6 +5,7 @@ import { clone as cloneSkinned } from 'three/addons/utils/SkeletonUtils.js';
 import { buildAutoRig } from './rig.js';
 import { humanBonesFromSkeleton } from './humanRig.js';
 import { buildTripoRig, completeWhiteCatHindRig } from './tripoRig.js';
+import type { SolePoints } from './tripoRig.js';
 import { createOfficeChair, createStandbyModel } from './model-standby.js';
 import type { RigBones, RigKind } from './rig.js';
 
@@ -71,6 +72,8 @@ export interface ModelInfo {
   object: THREE.Object3D;
   height: number;
   radius: number;
+  // Clones of this exact asset share foot-local hulls, never bones or planted anchors.
+  solesByMesh?: Map<number, SolePoints>;
 }
 
 function attachOfficeChair(group: THREE.Group, key: ModelKey) {
@@ -292,7 +295,7 @@ export class Assets {
   }
 
   /** 复制一份可独立着色的模型（共享几何体，克隆材质） */
-  instance(key: ModelKey, opts: { toon?: boolean; outline?: boolean; color?: string | number; tint?: number } = {}): THREE.Group {
+  instance(key: ModelKey, opts: { toon?: boolean; outline?: boolean; color?: string | number; tint?: number; animate?: boolean } = {}): THREE.Group {
     const info = this.models.get(key);
     const group = new THREE.Group();
     if (!info) {
@@ -308,10 +311,12 @@ export class Assets {
     const clone = PRE_RIGGED[key] ? cloneSkinned(info.object) : info.object.clone(true);
     const mats: THREE.Material[] = [];
     const rigs: RigBones[] = [];
+    let meshIndex = 0;
     const toReplace: { parent: THREE.Object3D; oldMesh: THREE.Mesh; mat: THREE.Material }[] = [];
     clone.traverse((child) => {
       const mesh = child as THREE.Mesh;
       if (!mesh.isMesh) return;
+      const index = meshIndex++;
       const prev = mesh.material as THREE.MeshStandardMaterial;
       const map = prev && 'map' in prev ? (prev.map as THREE.Texture | null) : null;
       if (map) map.colorSpace = THREE.SRGBColorSpace;
@@ -331,9 +336,13 @@ export class Assets {
         mesh.receiveShadow = false;
         mesh.frustumCulled = false;
         const sm = mesh as THREE.SkinnedMesh;
-        if (sm.isSkinnedMesh) {
+        if (sm.isSkinnedMesh && opts.animate !== false) {
           try {
-            const tripo = buildTripoRig(sm.skeleton, clone, key === 'girl');
+            const soles = info.solesByMesh?.get(index);
+            const tripo = buildTripoRig(sm.skeleton, clone, key === 'girl', soles);
+            if (!soles && tripo.kind === 'biped' && tripo.support) {
+              (info.solesByMesh ??= new Map()).set(index, [tripo.support[0].points, tripo.support[1].points]);
+            }
             const fallbackBone = sm.skeleton.bones[0];
             rigs.push({ kind: RIG_KIND[key], root: fallbackBone, torso: fallbackBone, head: fallbackBone, tripo });
           } catch (err) {

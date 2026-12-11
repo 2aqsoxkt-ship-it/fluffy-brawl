@@ -90,6 +90,10 @@ body {
   overflow: hidden;
 }
 
+#app.match-result-open > :is(#hud-root, #controls-root, #fx-layer, .combat-overlay) {
+  display: none;
+}
+
 .screen {
   position: absolute;
   inset: 0;

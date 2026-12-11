@@ -40,9 +40,13 @@ test('missing cast assets are not instantiated and both pets appear ready as a p
   models.set('girl',stageModel('girl'));view.refreshAssets();
   assert.deepEqual(instances,['girl']);
   models.set('dog',stageModel('dog'));view.refreshAssets();
+  assert.deepEqual(instances,['girl','cat','dog']);
+  view.setMode('select');
   assert.equal(view.solo.userData.model.children.length,2);
   assert.deepEqual(instances,['girl','cat','dog','cat','dog']);
   view.refreshAssets();
   models.set('office',stageModel('office'));view.refreshAssets();
+  assert.deepEqual(instances,['girl','cat','dog','cat','dog'],'hidden cast waits for the lobby');
+  view.setMode('lobby');
   assert.deepEqual(instances,['girl','cat','dog','cat','dog','office'],'late model never reclones attached casts');
 });

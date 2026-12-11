@@ -291,7 +291,8 @@ function summary(trace) {
       if(sign*(here[axis]-target)>=0)return;
       await page.key('keyDown',k);
       try{
-        await page.wait("Math.abs(__fb.app.battle.getLocalPlayer()."+axis+"-("+target+"))<.35",5500);
+        // A slow peer may deliver a position beyond the waypoint between polls.
+        await page.wait(sign+"*(__fb.app.battle.getLocalPlayer()."+axis+"-("+target+"))>=-.35",5500);
       }finally{await page.key('keyUp',k);}
     }
     await Promise.all([
@@ -312,6 +313,7 @@ function summary(trace) {
       assert.equal(await B.run("Boolean(document.querySelector('[data-match-perf]'))"),false);
     }
     const init=coldMode ? await A.run('__threePerfInit') : await A.run('('+instrument.toString()+')('+delayIn+','+skipShaderLogs+')');
+    if(onSoftware)assert.match(init.gpu,/swiftshader|llvmpipe|softpipe|software raster|\bwarp\b/i,'confirmed software WebGL backend');
     assert.deepEqual(init.roster.sort(),['duo','girl','office']);
     const stick={...await A.center('.stick-zone'),id:1};
     const show=name=>A.run("__threePerf.marks.push({name:"+JSON.stringify(name)+",t:performance.now()});true");
@@ -347,8 +349,10 @@ function summary(trace) {
     const coldStudy=coldMode?{mode:coldMode,warm:await A.run('__threeWarm'),countdown:trace.draws.filter(d=>d.phase==='countdown'),
       firstDraws:trace.firstResourceCalls}:undefined;
     if(coldMode==='gate'){
-      assert.equal(coldStudy.warm.length,onSoftware?0:2,'healthy WebGL only, two scoped materials');
-      assert.ok(coldStudy.warm.every(x=>x.phase==='countdown'&&x.settledDraws>=12&&x.hasWorld&&!x.software&&!x.lowPower));
+      if (onSoftware) assert.ok(coldStudy.warm.length <= 2, 'short or heavily loaded countdowns may skip the optional samples');
+      else assert.equal(coldStudy.warm.length,2,'healthy hardware countdown prepares both materials');
+      assert.ok(coldStudy.warm.every(x=>x.phase==='countdown'&&x.hasWorld&&x.software===onSoftware&&
+        (onSoftware ? x.settledDraws>=3 : x.settledDraws>=12 && !x.lowPower)));
       assert.ok(coldStudy.firstDraws.some(x=>x.parent?.startsWith('neutral/')&&x.phase==='fight'));
     }
     let localPhoneReport;

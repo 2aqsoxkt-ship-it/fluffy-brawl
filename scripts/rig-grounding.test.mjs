@@ -14,6 +14,7 @@ registerHooks({ resolve(id, context, next) {
 const { buildTripoRig, plantTripoFeet, poseTripoRig } = await import('../src/game/tripoRig.ts');
 const { combatMotionTiming } = await import('../src/game/choreography.ts');
 const { computePose } = await import('../src/game/anim.ts');
+const { Assets, disposeModelInstance } = await import('../src/game/assets.ts');
 
 async function selectedHuman() {
   const file = readFileSync(new URL('../public/assets/models/rigged_street_girl.glb', import.meta.url));
@@ -63,6 +64,26 @@ async function selectedHuman() {
   const sole = () => boot.reduce((min, i) => Math.min(min, mesh.localToWorld(mesh.getVertexPosition(i, p)).y), Infinity);
   return { rig, actor, body, boot, sole };
 }
+
+test('instances of the same fighter reuse measured soles but plant and animate independently', async () => {
+  const fixture = await selectedHuman();
+  const assets = new Assets(), original = { object: fixture.body.children[0], height: 1.66, radius: .4 };
+  assets.models.set('girl', original);
+  const first = assets.instance('girl'), second = assets.instance('girl');
+  try {
+    const a = first.userData.rigs[0].tripo.support, b = second.userData.rigs[0].tripo.support;
+    for (let i = 0; i < 2; i++) {
+      assert.equal(a[i].points, b[i].points);
+      assert.notEqual(a[i].foot, b[i].foot);
+      assert.notEqual(a[i].anchor, b[i].anchor);
+      assert.notEqual(a[i].chain, b[i].chain);
+      assert.deepEqual(a[i].points.map(p => p.toArray()), fixture.rig.support[i].points.map(p => p.toArray()));
+    }
+  } finally {
+    disposeModelInstance(first);
+    disposeModelInstance(second);
+  }
+});
 
 function pose(f, input) {
   const p = computePose(input);

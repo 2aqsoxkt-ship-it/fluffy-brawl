@@ -387,7 +387,8 @@ function clip(triangle: TerrainTriangle, boundaries: Edge[]): TerrainTriangle[] 
   return triangles;
 }
 
-export function terrainTriangles(stage: StageDefinition): readonly TerrainTriangle[] {
+/** Optionally collect triangles from boundary cells while the grid is already being clipped. */
+export function terrainTriangles(stage: StageDefinition, boundaryCells?: TerrainTriangle[]): readonly TerrainTriangle[] {
   const xs = stage.boundary.map((v) => v.x);
   const zs = stage.boundary.map((v) => v.z);
   const startX = Math.floor(Math.min(...xs) / GRID);
@@ -410,9 +411,32 @@ export function terrainTriangles(stage: StageDefinition): readonly TerrainTriang
       }
       const x1 = (i + 1) * GRID, z1 = (j + 1) * GRID;
       const a = node(x, z), b = node(x1, z), c = node(x1, z1), d = node(x, z1);
-      if (cut) result.push(...clip([a, c, b], shape), ...clip([a, d, c], shape));
-      else result.push([a,c,b], [a,d,c]);
+      if (cut) {
+        const first = result.length;
+        result.push(...clip([a, c, b], shape), ...clip([a, d, c], shape));
+        if (boundaryCells) {
+          for (let k = first; k < result.length; k++) boundaryCells.push(result[k]);
+        }
+      } else result.push([a,c,b], [a,d,c]);
     }
+  }
+  return result;
+}
+
+/** Harbor and rail elevations only vary along Z. One clipped strip per grid row spans the same plane. */
+export function deckSurface(stage: StageDefinition, detailed: readonly TerrainTriangle[]): readonly TerrainTriangle[] {
+  if (stage.id !== 'harbor' && stage.id !== 'rail') return detailed;
+  const bounds = edges(stage);
+  const xs = stage.boundary.map(p => p.x), zs = stage.boundary.map(p => p.z);
+  const left = Math.min(...xs), right = Math.max(...xs);
+  const start = Math.floor(Math.min(...zs) / GRID), end = Math.ceil(Math.max(...zs) / GRID);
+  const result: TerrainTriangle[] = [];
+  for (let row = start; row < end; row++) {
+    const z = row * GRID, next = (row + 1) * GRID;
+    const low = elevationNode(stage, 0, z), high = elevationNode(stage, 0, next);
+    const a = { x: left, y: low, z }, b = { x: right, y: low, z };
+    const c = { x: right, y: high, z: next }, d = { x: left, y: high, z: next };
+    result.push(...clip([a,c,b], bounds), ...clip([a,d,c], bounds));
   }
   return result;
 }

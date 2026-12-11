@@ -8,6 +8,7 @@ type Spot = { id:string; x:number; z:number; r:number };
 type ItemKind = ArenaWorldSnapshot['items'][number]['kind'];
 type PatchKind = 'grass' | 'heal' | 'camp' | 'cache' | 'warning' | 'lava';
 type Patch = THREE.Mesh<THREE.BufferGeometry, THREE.ShaderMaterial>;
+type TerrainStrip = { triangles: readonly TerrainTriangle[]; minX: number; maxX: number };
 
 const PATCH_TINT: Record<PatchKind, number> = {
   grass: 0x348282, heal: 0x66ffbe, camp: 0xd7a77b, cache:0x6aaacb, warning: 0xffba55, lava: 0xff532c,
@@ -16,11 +17,15 @@ const PATCH_MODE: Record<PatchKind, number> = { grass:0, heal:1, camp:2, cache:2
 
 // Use a subset of the actual deck triangles. The circle is cut in the shader,
 // not a floating disc that would intersect slopes or leave ground gaps.
-function markGround(triangles: readonly TerrainTriangle[], s: Spot, kind: PatchKind): Patch {
+function markGround(strips: readonly TerrainStrip[], s: Spot, kind: PatchKind): Patch {
   const vertices: number[] = [];
-  for (const t of triangles) {
-    if (t.every(p=>p.x<s.x-s.r) || t.every(p=>p.x>s.x+s.r) || t.every(p=>p.z<s.z-s.r) || t.every(p=>p.z>s.z+s.r)) continue;
-    for (const p of t) vertices.push(p.x,p.y+.026,p.z);
+  const left = s.x - s.r, right = s.x + s.r, near = s.z - s.r, far = s.z + s.r;
+  for (const strip of strips) {
+    if (strip.maxX < left || strip.minX > right) continue;
+    for (const t of strip.triangles) {
+      if (t.every(p=>p.x<left) || t.every(p=>p.x>right) || t.every(p=>p.z<near) || t.every(p=>p.z>far)) continue;
+      for (const p of t) vertices.push(p.x,p.y+.026,p.z);
+    }
   }
   const geo = new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute(vertices,3));
   const mat = new THREE.ShaderMaterial({
@@ -162,18 +167,32 @@ export class ArenaEncountersView {
   private readonly vents=new Map<string,{ patch:Patch; site:Spot }>();
   private latest: ArenaWorldSnapshot|undefined;
   private neutralWarmupStep = 0;
+  private readonly readySamples: THREE.Object3D[] = [];
+  private disposed = false;
   private fogTarget=0;
   fogMix=0;
 
-  constructor(stage:StageDefinition, private readonly triangles:readonly TerrainTriangle[]){
+  private readonly strips: TerrainStrip[] = [];
+
+  constructor(stage:StageDefinition, triangles:readonly TerrainTriangle[]){
+    // The deck is emitted column by column. Keep its original triangle order within each patch.
+    for (let i = 0; i < triangles.length; i += 64) {
+      const batch = triangles.slice(i, i + 64);
+      let minX = Infinity, maxX = -Infinity;
+      for (const [a,b,c] of batch) {
+        minX = Math.min(minX, a.x, b.x, c.x);
+        maxX = Math.max(maxX, a.x, b.x, c.x);
+      }
+      this.strips.push({ triangles: batch, minX, maxX });
+    }
     const layout=getArenaLayout(stage);
     this.group.name='arena-encounters';
     this.group.visible=false;
     if(layout.bushes.length)this.group.add(vegetation(stage,layout.bushes));
-    for(const b of layout.bushes)this.group.add(markGround(triangles,b,'grass'));
-    for(const h of layout.healing)this.group.add(markGround(triangles,h,'heal'));
-    for(const c of layout.camps)this.group.add(markGround(triangles,c,'camp'));
-    for(const i of layout.items)this.group.add(markGround(triangles,i,'cache'));
+    for(const b of layout.bushes)this.group.add(markGround(this.strips,b,'grass'));
+    for(const h of layout.healing)this.group.add(markGround(this.strips,h,'heal'));
+    for(const c of layout.camps)this.group.add(markGround(this.strips,c,'camp'));
+    for(const i of layout.items)this.group.add(markGround(this.strips,i,'cache'));
   }
 
   warmNeutralGraphics(renderer: Pick<THREE.WebGLRenderer, 'compileAsync'>, camera: THREE.Camera, scene: THREE.Scene) {
@@ -182,9 +201,21 @@ export class ArenaEncountersView {
     const sample = this.neutralWarmupStep++ === 0
       ? new THREE.Mesh(this.monsterShape, this.rocks) : new THREE.Sprite(this.hpBack);
     try {
-      void renderer.compileAsync(sample, camera, scene).catch(() => {});
+      void renderer.compileAsync(sample, camera, scene).then(() => {
+        if (!this.disposed) this.readySamples.push(sample);
+      }).catch(() => {});
     } catch { /* The first ordinary draw remains the fallback. */ }
     return true;
+  }
+
+  takeReadySample() {
+    const sample = this.readySamples.shift();
+    if (sample) {
+      // Submit the real vertex buffers and initialize uniforms, with every vertex outside the arena camera.
+      sample.frustumCulled = false;
+      sample.position.y = -10000;
+    }
+    return sample;
   }
 
   private monster(id:string) {
@@ -228,7 +259,7 @@ export class ArenaEncountersView {
       v.body.material=v.attackIn>0?this.alertRocks:this.rocks;
       if(v.attackIn>0 && mob.attackR>0){
         if(!v.warning){
-          v.warning=markGround(this.triangles,{...mob,id:'sentinel-'+mob.id,r:mob.attackR},'warning');
+          v.warning=markGround(this.strips,{...mob,id:'sentinel-'+mob.id,r:mob.attackR},'warning');
           v.warning.renderOrder=3;this.group.add(v.warning);
         }
         v.warning.visible=true;
@@ -243,7 +274,7 @@ export class ArenaEncountersView {
       let v=this.vents.get(area.id);
       if(!v || v.site.x!==area.x || v.site.z!==area.z || v.site.r!==area.r){
         if(v){this.group.remove(v.patch);v.patch.geometry.dispose();v.patch.material.dispose();}
-        const patch=markGround(this.triangles,area,'warning');this.group.add(patch);
+        const patch=markGround(this.strips,area,'warning');this.group.add(patch);
         v={patch,site:area};this.vents.set(area.id,v);
       }
       const k=event.phase==='warning'?'warning':'lava';
@@ -271,6 +302,9 @@ export class ArenaEncountersView {
   }
 
   dispose(){
+    this.disposed = true;
+    this.strips.length = 0;
+    this.readySamples.length = 0;
     const geometries=new Set<THREE.BufferGeometry>([this.monsterShape,...this.itemShapes.values()]);
     const materials=new Set<THREE.Material>([this.rocks,this.alertRocks,this.drops,this.hpBack,this.hpOn]);
     this.group.traverse(o=>{

@@ -59,6 +59,7 @@ export class FighterView {
   private shield: THREE.Sprite;
   private blob: THREE.Sprite;
   private flash = 0;
+  private paintedFlash = NaN;
   private lastLead = 0;
   private roleElapsed = Infinity;
   private readonly roleStart = [new THREE.Vector3(), new THREE.Vector3()];
@@ -92,6 +93,7 @@ export class FighterView {
       transparent: true,
       opacity: local ? 0.85 : 0.4,
       side: THREE.DoubleSide,
+      forceSinglePass: true,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
     });
@@ -101,6 +103,7 @@ export class FighterView {
     this.root.add(this.ring);
 
     this.aura = glowSprite(new THREE.Color(ch.color2).getHex(), 2.4, 0);
+    this.aura.visible = false;
     this.aura.position.y = 0.6;
     this.root.add(this.aura);
 
@@ -151,6 +154,7 @@ export class FighterView {
       changed = true;
     });
     if (!changed) return;
+    this.paintedFlash = NaN;
     const nodes = new Set<THREE.Object3D>([this.body]);
     for (const m of this.models) {
       nodes.add(m.group);
@@ -377,11 +381,15 @@ export class FighterView {
     if (this.charId === 'duo') this.settleDuoFormation(leadIdx, dt);
 
     this.flash = Math.max(0, this.flash - dt * 9);
-    for (const m of this.models) setMaterialFlash(m.mats, this.flash);
+    if (this.flash !== this.paintedFlash) {
+      for (const m of this.models) setMaterialFlash(m.mats, this.flash);
+      this.paintedFlash = this.flash;
+    }
 
     const ult = act.action === 'ult';
     const auraMat = this.aura.material as THREE.SpriteMaterial;
     auraMat.opacity = ult ? 0.5 + Math.sin(now * 20) * 0.18 : Math.max(0, auraMat.opacity - dt * 3);
+    this.aura.visible = auraMat.opacity > 0;
     this.aura.scale.setScalar(ult ? 2.7 + Math.sin(now * 12) * 0.35 : 2.3);
 
     this.root.position.set(snap.x, snap.y, snap.z);
@@ -418,6 +426,7 @@ export class FighterView {
 
     const ringMat = this.ring.material as THREE.MeshBasicMaterial;
     ringMat.opacity = snap.alive ? (this.isLocal ? 0.85 : 0.35) : 0;
+    this.ring.visible = snap.alive;
     this.ring.scale.setScalar(snap.alive ? 1 : 0.01);
     this.blob.visible = snap.alive;
   }

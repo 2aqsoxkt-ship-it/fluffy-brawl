@@ -1,6 +1,8 @@
 import { createServer } from 'node:http';
 import { createRequire } from 'node:module';
+import { createReadStream } from 'node:fs';
 import { readFile, stat } from 'node:fs/promises';
+import { pipeline } from 'node:stream/promises';
 import { extname, join, normalize, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
@@ -131,21 +133,21 @@ const http = createServer(async (req, res) => {
       }
       // Safari and some WeChat webviews probe bytes 0-1 before assigning the
       // native inline player. MP4 data is never gzipped or routed to the SPA.
-      const body = await readFile(file);
+      const { size } = await stat(file);
       if (req.headers.range !== undefined && /^bytes=/i.test(req.headers.range.trim())) {
-        const range = clipByteRange(req.headers.range, body.length);
+        const range = clipByteRange(req.headers.range, size);
         if (!range) {
-          res.writeHead(416, { ...base, 'content-range': `bytes */${body.length}`, 'content-length': 0 });
+          res.writeHead(416, { ...base, 'content-range': `bytes */${size}`, 'content-length': 0 });
           res.end();
           return;
         }
         const { start, end } = range;
-        res.writeHead(206, { ...base, 'content-range': `bytes ${start}-${end}/${body.length}`, 'content-length': end - start + 1 });
-        res.end(body.subarray(start, end + 1));
+        res.writeHead(206, { ...base, 'content-range': `bytes ${start}-${end}/${size}`, 'content-length': end - start + 1 });
+        await pipeline(createReadStream(file, { start, end }), res);
         return;
       }
-      res.writeHead(200, { ...base, 'content-length': body.length });
-      res.end(body);
+      res.writeHead(200, { ...base, 'content-length': size });
+      await pipeline(createReadStream(file), res);
       return;
     }
     const accept = String(req.headers['accept-encoding'] ?? '');
@@ -167,6 +169,10 @@ const http = createServer(async (req, res) => {
     res.writeHead(200, headers);
     res.end(body);
   } catch {
+    if (res.destroyed || res.headersSent) {
+      res.destroy();
+      return;
+    }
     res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' });
     res.end('Fluffy Brawl server: 前端尚未构建（npm run build）');
   }

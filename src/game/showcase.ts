@@ -91,8 +91,8 @@ export class Showcase {
     );
     this.scene.add(this.particles);
 
-    this.buildTrio();
-    this.buildSolo('duo');
+    this.setChar('duo');
+    this.setMode('lobby');
   }
 
   private normalize(group: THREE.Group, target: number) {
@@ -154,8 +154,6 @@ export class Showcase {
   refreshAssets() {
     if (this.modelCount === assets.models.size) return;
     this.modelCount = assets.models.size;
-    this.buildTrio();
-    this.buildSolo(this.charId);
     this.setMode(this.mode);
   }
 
@@ -194,19 +192,20 @@ export class Showcase {
     }
     this.solo.clear();
     const g = this.makeChar(charId, true, 2.05);
-    const ch = getChar(charId);
     g.position.set(0.05, 0, 0);
     this.solo.add(g);
     this.layoutDuo(g);
     this.solo.userData.model = g;
-    this.glow.material.color.set(ch.color);
-    this.glow.material.opacity = 0.32;
-    this.light.color.set(ch.color);
   }
 
   setChar(charId: CharId) {
+    const ch = getChar(charId);
+    this.glow.material.color.set(ch.color);
+    this.glow.material.opacity = 0.32;
+    this.light.color.set(ch.color);
     if (charId === this.charId) return;
-    this.buildSolo(charId);
+    this.charId = charId;
+    if (this.mode === 'select') this.buildSolo(charId);
     this.dragYaw = 0;
     this.targetYaw = 0;
   }
@@ -214,6 +213,7 @@ export class Showcase {
   setMode(mode: 'lobby' | 'select') {
     this.mode = mode;
     if (mode === 'select') {
+      this.buildSolo(this.charId);
       this.trio.visible = false;
       this.solo.visible = true;
       this.root.position.x = 0;
@@ -222,6 +222,7 @@ export class Showcase {
       this.ring.scale.setScalar(1.35);
       this.disc.scale.set(1, 1, 1);
     } else {
+      this.buildTrio();
       this.trio.visible = true;
       this.solo.visible = false;
       // 左侧被按钮卡片占掉近一半屏宽，把整座"舞台"右移，让三人完整落在右侧安全区

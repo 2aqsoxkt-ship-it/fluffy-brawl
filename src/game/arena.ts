@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { DEFAULT_STAGE, STAGE_HORIZONTAL_SCALE, barrierHeight, groundHeight, stageEdgeIndex, terrainTriangles } from '../shared/stages.js';
+import { DEFAULT_STAGE, STAGE_HORIZONTAL_SCALE, barrierHeight, deckSurface, groundHeight, stageEdgeIndex, terrainTriangles } from '../shared/stages.js';
 import type { StageDefinition, StageId, StagePoint, TerrainTriangle, TerrainVertex } from '../shared/stages.js';
 import type { BoostSnapshot } from '../shared/types.js';
 import { UPGRADE_CHIP_RADIUS } from '../shared/upgrades.js';
@@ -55,7 +55,7 @@ function rng(seed: number) {
 }
 
 /** 地面引导图与圆形交互点按同一世界坐标投影，不再画一个另设半径的圆台。 */
-function surfaceTexture(stage: StageDefinition, theme: Theme): THREE.Texture {
+function paintSurface(stage: StageDefinition, theme: Theme): HTMLCanvasElement {
   const c = document.createElement('canvas');
   c.width = c.height = 1024;
   const ctx = c.getContext('2d')!;
@@ -185,7 +185,14 @@ function surfaceTexture(stage: StageDefinition, theme: Theme): THREE.Texture {
     ctx.stroke();
     ctx.setLineDash([]);
   }
-  const tex = new THREE.CanvasTexture(c);
+  return c;
+}
+
+// Rematches can reuse the immutable painted deck. Each arena still owns and frees its GPU texture.
+let lastSurface: { stage: StageDefinition; canvas: HTMLCanvasElement } | undefined;
+function surfaceTexture(stage: StageDefinition, theme: Theme): THREE.Texture {
+  if (lastSurface?.stage !== stage) lastSurface = { stage, canvas: paintSurface(stage, theme) };
+  const tex = new THREE.CanvasTexture(lastSurface.canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.anisotropy = 4;
   return tex;
@@ -319,11 +326,12 @@ export class Arena {
     this.clearHorizon = this.fog.color.clone();
     this.floorRadius = Math.max(...stage.boundary.map(p=>Math.hypot(p.x,p.z)));
     this.group.name = 'arena/' + stage.id;
-    const terrain = terrainTriangles(stage);
-    this.group.add(terrainMesh(stage,terrain,this.theme));
+    const boundaryCells: TerrainTriangle[] = [];
+    const terrain = terrainTriangles(stage, boundaryCells);
+    this.group.add(terrainMesh(stage,deckSurface(stage, terrain),this.theme));
     this.encounters = new ArenaEncountersView(stage,terrain);
     this.group.add(this.encounters.group);
-    this.buildBorder(borderEdges(stage,terrain));
+    this.buildBorder(borderEdges(stage, boundaryCells));
     this.buildBarriers();
     this.buildInteraction();
     this.group.add(this.upgradePickup.root);
@@ -357,7 +365,7 @@ export class Arena {
     const radius = UPGRADE_CHIP_RADIUS;
     const halo = new THREE.Mesh(
       new THREE.RingGeometry(radius*0.82, radius, 32, 1),
-      new THREE.MeshBasicMaterial({ color:0x76f7d9, transparent:true, opacity:0.62, depthWrite:false, side:THREE.DoubleSide, toneMapped:false }),
+      new THREE.MeshBasicMaterial({ color:0x76f7d9, transparent:true, opacity:0.62, depthWrite:false, side:THREE.DoubleSide, forceSinglePass:true, toneMapped:false }),
     );
     const beacon = new THREE.Mesh(
       new THREE.CylinderGeometry(0.19, 0.46, 1.8, 10, 1, true),
@@ -434,7 +442,7 @@ export class Arena {
         mesh.setMatrixAt(i,o.matrix);
         const ring = new THREE.Mesh(
           new THREE.RingGeometry(v.r*0.51,v.r*0.77,24,1,0,Math.PI*1.74),
-          new THREE.MeshBasicMaterial({color:spec.color,side:THREE.DoubleSide,transparent:true,opacity:0.82,depthWrite:false}),
+          new THREE.MeshBasicMaterial({color:spec.color,side:THREE.DoubleSide,forceSinglePass:true,transparent:true,opacity:0.82,depthWrite:false}),
         );
         ring.quaternion.setFromUnitVectors(new THREE.Vector3(0,0,1),norm);
         ring.position.set(v.x,y+spec.depth+0.035,v.z);
@@ -473,7 +481,8 @@ export class Arena {
       ].join('\n'),
     });
     const sky=new THREE.Mesh(new THREE.SphereGeometry(128,22,14),shader);
-    sky.renderOrder=-20;
+    // Opaque pass: shade only pixels still visible behind the deck and basin.
+    sky.renderOrder = 2;
     this.group.add(sky);
   }
 
@@ -497,6 +506,7 @@ export class Arena {
       ].join('\n'),
     });
     const plane = new THREE.Mesh(new THREE.PlaneGeometry(150,150),shader);
+    plane.renderOrder = 1;
     plane.position.y=this.theme.below;
     plane.rotation.x=-Math.PI*0.5;
     this.group.add(plane);
@@ -704,6 +714,8 @@ export class Arena {
   warmNeutralGraphics(renderer: Pick<THREE.WebGLRenderer, 'compileAsync'>, camera: THREE.Camera, scene: THREE.Scene) {
     return this.encounters.warmNeutralGraphics(renderer, camera, scene);
   }
+
+  takeReadyNeutralSample() { return this.encounters.takeReadySample(); }
 
   setUpgradePickups(pickups?: ReadonlyArray<TerrainVertex & { id: string; active: boolean }>) {
     // The authoritative simulation makes only one chip active at a time.

@@ -23,7 +23,7 @@ async function load(path){
   if(m.status==='linked')await m.evaluate();return m.namespace;
 }
 
-const { STAGES, groundHeight, terrainTriangles, nearStageEdge, barrierContact }=await load('shared/stages.ts');
+const { STAGES, groundHeight, terrainTriangles, deckSurface, nearStageEdge, barrierContact }=await load('shared/stages.ts');
 const { getArenaLayout }=await load('shared/arena-encounters.ts');
 const { ArenaEncountersView }=await load('game/arena-encounters-view.ts');
 const { Arena }=await load('game/arena.ts');
@@ -118,4 +118,60 @@ test('the upgrade chip outline and plus marks reuse the backdrop light layout in
   assert.equal(pickup.visible, true);
   assert.deepEqual(pickup.position.toArray(), [1, 2, 3]);
   arena.dispose();
+});
+
+test('only boundary cells are needed to reproduce every fence segment', () => {
+  for (const stage of Object.values(STAGES)) {
+    const rim = [];
+    const deck = terrainTriangles(stage, rim);
+    assert.ok(rim.length > 0 && rim.length < deck.length / 5, stage.id);
+    function border(triangles) {
+      const segments = [];
+      for (const t of triangles) for (let i = 0; i < 3; i++) {
+        const p = t[i], q = t[(i + 1) % 3];
+        if (stage.boundary.some((a, j) => {
+          const b = stage.boundary[(j + 1) % stage.boundary.length];
+          const onLine = v => Math.abs((v.x - a.x) * (b.z - a.z) - (v.z - a.z) * (b.x - a.x)) < 1e-6;
+          return onLine(p) && onLine(q);
+        })) segments.push([p, q]);
+      }
+      return segments;
+    }
+    assert.deepEqual(border(rim), border(deck), stage.id);
+  }
+});
+
+test('row strips cover the precise playable deck at the original elevation', () => {
+  for (const stage of Object.values(STAGES)) {
+    const detailed = terrainTriangles(stage), surface = deckSurface(stage, detailed);
+    if (stage.id === 'forge' || stage.id === 'canyon') {
+      assert.equal(surface, detailed);
+      continue;
+    }
+    assert.ok(surface.length < detailed.length / 20);
+    assert.ok(Math.abs(surface.reduce((sum, t) => sum + area(t), 0) - area(stage.boundary)) < 1e-6);
+    for (const t of surface) {
+      for (const weights of [[.2,.3,.5], [.82,.11,.07], [0,.5,.5], [1,0,0]]) {
+        const at = axis => t.reduce((sum,p,i) => sum+p[axis]*weights[i],0);
+        assert.ok(Math.abs(at('y') - groundHeight(stage,at('x'),at('z'))) < 1e-7);
+      }
+    }
+  }
+});
+
+test('opaque foreground occludes the basin and sky before shading, and flat pickup rings use one pass', () => {
+  const arena = new Arena(STAGES.harbor);
+  try {
+    const deck = arena.group.getObjectByName('terrain/harbor');
+    const sky = arena.group.children.find(o => o.geometry?.type === 'SphereGeometry');
+    const basin = arena.group.children.find(o => o.geometry?.type === 'PlaneGeometry');
+    assert.ok(deck.renderOrder < basin.renderOrder && basin.renderOrder < sky.renderOrder);
+    assert.equal(sky.material.depthWrite, false);
+    const rings = arena.group.children.filter(o => o.geometry?.type === 'RingGeometry');
+    rings.push(arena.group.getObjectByName('skill-upgrade-chip').children.find(o => o.geometry?.type === 'RingGeometry'));
+    assert.equal(rings.length, 6);
+    assert.ok(rings.every(o => o.material.forceSinglePass && o.material.side === THREE.DoubleSide));
+  } finally {
+    arena.dispose();
+  }
 });

@@ -98,11 +98,13 @@ class App {
   private readonly shadowDraw = new RenderPacer();
   private textureDetail = new TextureDetail();
   private softwareWebGL = false;
+  private softwareParallelCompile = false;
   private lowPowerGpuHint = false;
   private renderWidth = 1;
   private renderHeight = 1;
   private lastLobbyDraw = -Infinity;
   private renderedBattle: Battle | null = null;
+  private staticBattleDrawn = false;
   private booted = false;
   private modelFocus: readonly ModelKey[] = [];
   private warmingModel: ModelKey | null = null;
@@ -125,6 +127,8 @@ class App {
       stencil: false,
     });
     this.softwareWebGL = isSoftwareWebGL(this.renderer.getContext());
+    this.softwareParallelCompile = this.softwareWebGL && this.renderer.extensions.has('KHR_parallel_shader_compile');
+    this.renderer.debug.checkShaderErrors = import.meta.env.DEV || new URLSearchParams(location.search).has('shaderDebug');
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.06;
@@ -168,6 +172,7 @@ class App {
     window.addEventListener('orientationchange', () => setTimeout(() => this.onResize(), 250));
     document.addEventListener('visibilitychange', () => {
       this.last = performance.now();
+      this.staticBattleDrawn = false;
       this.lastLobbyDraw = -Infinity;
       this.renderBudget.resetSamples();
       this.battleDraw.reset();
@@ -270,7 +275,7 @@ class App {
   }
 
   private warmOtherModels() {
-    if (this.warmingModel || this.modelFocus.some(key => !assets.models.has(key))) return;
+    if (this.battle || this.warmingModel || this.modelFocus.some(key => !assets.models.has(key))) return;
     // Lobby previews still fill in, one at a time after the required fighters.
     const key = originalModelKeys(CHARS.map(c => c.id)).find(k => assets.status(k).phase === 'idle');
     if (!key) return;
@@ -347,8 +352,7 @@ class App {
         const selfId = this.session?.id ?? this.netId ?? 'local';
         this.input?.setEnabled(false);
         this.syncRealModelStatus();
-        $('#hud-root').style.display = 'none';
-        $('#controls-root').style.display = 'none';
+        $('#app').classList.add('match-result-open');
         this.screens.showResult(
           { winner, players, selfId, context: this.resultContext() },
           this.resultActions(),
@@ -472,9 +476,9 @@ class App {
     this.mode = mode;
     this.room = null;
     this.screens.hideRoom();
-    this.showcase.setMode('select');
     const lesson = mode === 'challenge' && isTechniqueDrill(this.pendingChallenge) ? this.pendingChallenge : null;
     this.showcase.setChar(lesson?.fixedChar ?? this.charId);
+    this.showcase.setMode('select');
     $('#scrim')?.classList.remove('battle');
     const labels: Record<Mode, [string, string]> = {
       quick: ['快速对战', '1v1'],
@@ -641,8 +645,7 @@ class App {
     this.closeSettingsForTransition();
     this.input?.setEnabled(false);
     this.local?.dispose();
-    $('#hud-root').style.display = 'none';
-    $('#controls-root').style.display = 'none';
+    $('#app').classList.add('match-result-open');
   }
 
   private leaveChallenge(reopen: boolean) {
@@ -752,8 +755,7 @@ class App {
     this.session = session;
     this.resultShown = false;
     this.closeSettingsForTransition();
-    $('#hud-root').style.display = '';
-    $('#controls-root').style.display = '';
+    $('#app').classList.remove('match-result-open');
     if (this.battle) this.disposeBattle();
     this.screens.hideAll();
     this.screens.hideRoom();
@@ -799,6 +801,9 @@ class App {
     const { w, h } = this.logicalSize();
     this.battle.resize(w, h);
     this.onResize();
+    if (this.softwareParallelCompile || (!this.softwareWebGL && !this.lowPowerGpuHint)) {
+      this.battle.prepareSceneGraphics(this.renderer, this.softwareWebGL);
+    }
     void this.focusModels(start.players.flatMap(player => player.charId ? [player.charId] : []));
   }
 
@@ -810,8 +815,7 @@ class App {
     this.input?.setEnabled(false);
     this.syncRealModelStatus();
     // 结算时让画面干净：隐藏战斗 HUD 与触控按钮，只留 3D 场景做背景
-    $('#hud-root').style.display = 'none';
-    $('#controls-root').style.display = 'none';
+    $('#app').classList.add('match-result-open');
     const players = snap.players.map((p) => ({
       id: p.id,
       name: p.name,
@@ -900,8 +904,7 @@ class App {
     this.screens.hideRoom();
     $('#hud-root').innerHTML = '';
     $('#fx-layer').innerHTML = '';
-    $('#hud-root').style.display = '';
-    $('#controls-root').style.display = '';
+    $('#app').classList.remove('match-result-open');
   }
 
   private logicalSize() {
@@ -913,6 +916,7 @@ class App {
   }
 
   private onResize() {
+    this.staticBattleDrawn = false;
     const { w, h } = this.logicalSize();
     // 逻辑视口单位：竖屏强制旋转时，CSS 的 vw/vh 仍按物理竖屏求值，
     // 因此把逻辑横屏尺寸写进变量，全站尺寸统一用 calc(N * var(--vw))。
@@ -955,6 +959,7 @@ class App {
     this.perf?.onFrame(now, this.battle?.inFight === true && !this.resultShown && !this.settings.opened);
     if (this.battle !== this.renderedBattle) {
       this.renderedBattle = this.battle;
+      this.staticBattleDrawn = false;
       this.renderBudget.resetSamples();
       this.lastLobbyDraw = -Infinity;
       this.battleDraw.reset();
@@ -963,14 +968,33 @@ class App {
     }
     if (this.battle) {
       const battle = this.battle;
+      if (this.resultShown || (this.local && this.session === this.local && this.settings.opened)) {
+        if (!this.staticBattleDrawn) {
+          this.draw(battle.scene, battle.camera, now);
+          this.staticBattleDrawn = true;
+        }
+        return;
+      }
+      if (this.staticBattleDrawn) {
+        this.staticBattleDrawn = false;
+        this.battleDraw.reset();
+        this.renderBudget.resetSamples();
+      }
       if (!battle.hasEnded && this.renderBudget.observe(frameMs)) this.applyRenderBudget();
       // Input and the local fixed-time simulation still run between displayed frames.
       const present = this.battleDraw.take(now);
       battle.update(dt, now / 1000, present);
-      if (present && this.battle === battle) {
-        this.draw(battle.scene, battle.camera, now);
+      if (present && this.battle === battle && battle.canDrawScene) {
+        const neutralBudget = this.softwareWebGL ? this.softwareParallelCompile && frameMs <= 100 :
+          !this.lowPowerGpuHint && frameMs <= 24;
+        const sample = neutralBudget ? battle.takeCountdownSample() : undefined;
+        if (sample) battle.scene.add(sample);
+        try {
+          this.draw(battle.scene, battle.camera, now);
+        } finally {
+          sample?.removeFromParent();
+        }
         this.perf?.onSubmit(now, battle.perfPoseSequence);
-        const neutralBudget = !this.softwareWebGL && !this.lowPowerGpuHint && frameMs <= 24;
         battle.warmCountdownGraphics(this.renderer, neutralBudget);
       }
     } else {

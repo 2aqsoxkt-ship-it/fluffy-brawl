@@ -104,10 +104,13 @@ export class Battle {
   private override: (ActionTime & { comboIndex: number; startsAt: number; face: number | null }) | null = null;
   private localAction: ActionTime | null = null;
   private projViews = new Map<number, THREE.Group>();
+  private readonly idleProjectiles = new Map<string, THREE.Group>();
   private zoneViews = new Map<number, THREE.Mesh<THREE.CircleGeometry, THREE.MeshBasicMaterial>>();
   private readonly idleZones = { ground: [] as THREE.MeshBasicMaterial[], delayed: [] as THREE.MeshBasicMaterial[] };
   private zoneWarmStep = 0;
   private healthyCountdownDraws = 0;
+  private neutralWarmDrawTarget = 12;
+  private waitForProgramsUntil = 0;
   private readonly canSpawnZones: boolean;
   private lobWarnings = new Map<string, {
     x: number; z: number; born: number; until: number; proj: number | null;
@@ -269,15 +272,38 @@ export class Battle {
   get hasEnded(): boolean { return this.ended; }
   get inFight(): boolean { return !this.ended && this.latest?.phase === 'fight'; }
 
+  prepareSceneGraphics(renderer: THREE.WebGLRenderer, software: boolean) {
+    if (!renderer.extensions.has('KHR_parallel_shader_compile')) return;
+    if (software) this.neutralWarmDrawTarget = 3;
+    this.waitForProgramsUntil = performance.now() + 250;
+    try {
+      void renderer.compileAsync(this.scene, this.camera).catch(() => {}).finally(() => {
+        this.waitForProgramsUntil = 0;
+      });
+    } catch {
+      this.waitForProgramsUntil = 0;
+    }
+  }
+
+  get canDrawScene() {
+    // A reconnect can arrive in combat. Only the opening countdown can lend compilation time.
+    return !!this.latest && (this.latest.phase !== 'countdown' || performance.now() >= this.waitForProgramsUntil);
+  }
+
+  takeCountdownSample() {
+    if (this.latest?.phase === 'countdown' && this.latest.countdown > .2 && this.healthyCountdownDraws >= this.neutralWarmDrawTarget) {
+      return this.arena.takeReadyNeutralSample();
+    }
+  }
+
   warmCountdownGraphics(renderer: THREE.WebGLRenderer, neutralBudget = false) {
     if (this.latest?.phase !== 'countdown') return;
-    this.healthyCountdownDraws = neutralBudget ? Math.min(12, this.healthyCountdownDraws + 1) : 0;
+    this.healthyCountdownDraws = neutralBudget ? Math.min(this.neutralWarmDrawTarget, this.healthyCountdownDraws + 1) : 0;
+    if (this.healthyCountdownDraws >= this.neutralWarmDrawTarget && this.latest.countdown > .65 &&
+      this.latest.world?.monsters.length && this.arena.warmNeutralGraphics(renderer, this.camera, this.scene)) return;
     if (this.basicGuide.warm(renderer, this.camera, this.scene)) return;
     if (this.fx.warmNext(renderer, this.camera, this.scene)) return;
-    if (!this.canSpawnZones || this.zoneWarmStep >= 2) {
-      if (this.healthyCountdownDraws >= 12 && this.latest.world?.monsters.length) this.arena.warmNeutralGraphics(renderer, this.camera, this.scene);
-      return;
-    }
+    if (!this.canSpawnZones || this.zoneWarmStep >= 2) return;
     const delayed = this.zoneWarmStep++ > 0;
     // Zone materials depend on the presence of the coffee texture, not on radius or opacity.
     const material = this.borrowZone(delayed, 0xffffff);
@@ -1215,18 +1241,25 @@ export class Battle {
 
   private updateProjectiles(dt: number, now: number) {
     const snap = this.latest;
-    if (!snap) return;
+    if (!snap || (!snap.projs.length && !this.projViews.size)) return;
     const seen = new Set<number>();
     for (const pr of snap.projs) {
       seen.add(pr.id);
       let obj = this.projViews.get(pr.id);
       if (!obj) {
-        if (pr.kind === 'cat' || pr.kind === 'dog') {
+        const kind = pr.kind === 'cat' || pr.kind === 'dog' ? pr.kind : 'glow';
+        obj = this.idleProjectiles.get(kind);
+        if (obj) {
+          this.idleProjectiles.delete(kind);
+          obj.rotation.set(0, 0, 0);
+          obj.userData.hasFlightPosition = false;
+          delete obj.userData.flightYaw;
+        } else if (kind !== 'glow') {
           // Match the exact selected character. A missing model must not flash a fallback.
-          if (!assets.info(pr.kind)) continue;
-          obj = assets.instance(pr.kind, { color: 0xffffff, tint: 0.2 });
-        }
-        else {
+          if (!assets.info(kind)) continue;
+          obj = assets.instance(kind, { color: 0xffffff, tint: 0.2, animate: false });
+          obj.scale.multiplyScalar(.75);
+        } else {
           const g = new THREE.Group();
           const s = glowSprite(0xc98a4b, 1.1, 0.9);
           g.add(s);
@@ -1235,7 +1268,7 @@ export class Battle {
           g.userData.materials = [s.material, s2.material];
           obj = g;
         }
-        obj.scale.multiplyScalar(pr.kind === 'cat' || pr.kind === 'dog' ? 0.75 : 1);
+        obj.userData.projectileKind = kind;
         this.scene.add(obj);
         this.projViews.set(pr.id, obj);
       }
@@ -1256,7 +1289,12 @@ export class Battle {
     }
     for (const [id, obj] of this.projViews) {
       if (!seen.has(id)) {
-        disposeModelInstance(obj);
+        const kind: string = obj.userData.projectileKind;
+        if (this.idleProjectiles.has(kind)) disposeModelInstance(obj);
+        else {
+          obj.removeFromParent();
+          this.idleProjectiles.set(kind, obj);
+        }
         this.projViews.delete(id);
       }
     }
@@ -1320,7 +1358,7 @@ export class Battle {
 
   private updateZones(dt: number) {
     const snap = this.latest;
-    if (!snap) return;
+    if (!snap || (!snap.zones.length && !this.zoneViews.size)) return;
     const seen = new Set<number>();
     for (const z of snap.zones) {
       seen.add(z.id);
@@ -1383,6 +1421,8 @@ export class Battle {
     this.views.clear();
     for (const o of this.projViews.values()) disposeModelInstance(o);
     this.projViews.clear();
+    for (const o of this.idleProjectiles.values()) disposeModelInstance(o);
+    this.idleProjectiles.clear();
     for (const [, m] of this.zoneViews) {
       m.geometry.dispose();
       m.material.dispose();
@@ -1398,6 +1438,7 @@ export class Battle {
     this.basicGuide.dispose();
     this.fx.dispose();
     this.arena.dispose();
+    this.lights.key.dispose();
     this.scene.clear();
   }
 
