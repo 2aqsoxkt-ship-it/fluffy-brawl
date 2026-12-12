@@ -117,6 +117,7 @@ export class TouchInput {
   private basicTargetCue: 'none' | 'target' | 'follow' = 'none';
   private emergencySkill: SkillControlKind | undefined;
   private disarmed = false;
+  private hitStunned = false;
   private onUpgrade?: (slot: SkillUpgradeSlot) => void;
   private skillKit?: ReturnType<typeof resolveLoadout>;
   private skillKitKey = '';
@@ -524,7 +525,10 @@ export class TouchInput {
   private canPress(kind: ActionInput, holding = false) {
     if (!this.enabled) return false;
     if (kind === 'utility') return this.utilityReady;
-    if ((this.inputLocked && kind !== this.emergencySkill) || ((kind === 'attack' || kind === 'charge') && this.disarmed)) return false;
+    if (this.inputLocked && kind !== this.emergencySkill) return false;
+    // Keep the finger captured for a possible charge after recovery. A tap during
+    // hitstun must not flash as accepted or queue a delayed counterattack.
+    if ((kind === 'attack' || kind === 'charge') && (this.disarmed || (this.hitStunned && !holding))) return false;
     if (kind === 'dodge') return holding || !this.dodgeBlock;
     return !this.skillBlocks?.has(kind) || this.bufferableSkills?.has(kind) === true;
   }
@@ -532,6 +536,7 @@ export class TouchInput {
   private showBlocked(kind: ActionInput) {
     if (!this.enabled) return;
     if ((kind === 'attack' || kind === 'charge') && this.disarmed) { this.showTip('已被缴械'); return; }
+    if ((kind === 'attack' || kind === 'charge') && this.hitStunned) { this.showTip('受击硬直'); return; }
     const block = this.skillBlocks?.get(kind) ?? (kind === 'dodge' ? this.dodgeBlock : null);
     const reason = block ? CAST_BLOCK_TEXT[block] : kind === 'utility' ? '战术技未就绪' : '当前不可用';
     this.showTip(reason);
@@ -757,6 +762,7 @@ export class TouchInput {
     this.emergencySkill = fighting && !snap.cinematic && me.emergencySkillSlot !== undefined
       ? SKILL_CONTROLS[me.emergencySkillSlot]?.kind : undefined;
     this.disarmed = hasActiveStatus(me, 'disarmed');
+    this.hitStunned = me.hitstun > 0 || me.action === 'stun';
     this.dodgeBlock = me.dodgeCharges <= 0 ? 'cooldown'
       : me.canDodgeCancel === false ? 'control' : null;
     this.updateUtility(me, fighting && !snap.cinematic);
@@ -819,7 +825,8 @@ export class TouchInput {
     const atk = this.buttons.get('attack')!;
     const attackLeft = me.attackCooldown ?? 0;
     this.setCd('attack', attackLeft, me.attackCooldownTotal ?? 0);
-    const attackLabel = attackLeft > 0 ? '普攻冷却中，按住可准备蓄力'
+    const attackLabel = this.hitStunned ? '受击硬直，按住可准备蓄力'
+      : attackLeft > 0 ? '普攻冷却中，按住可准备蓄力'
       : '普攻，圈内自动索敌并转向；长按为蓄力重击';
     if (atk.getAttribute('aria-label') !== attackLabel) atk.setAttribute('aria-label', attackLabel);
     atk.classList.toggle('combo', me.combo > 0 && me.action === 'attack');

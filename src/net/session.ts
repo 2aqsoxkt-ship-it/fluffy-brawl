@@ -2,6 +2,7 @@ import type { CharId, InputFrame, MatchStartMsg, PlayerBrief, RoomStateMsg, Snap
 import type { NetEvents, ServerMsg, SessionLike } from '../shared/protocol.js';
 import { SNAPSHOT_GZIP_V1 } from '../shared/protocol.js';
 import { decodeSnapshot } from './snapshot-codec.js';
+import { browserStorage } from '../browser-storage.js';
 import { BotBrain } from '../shared/bot.js';
 import { createMatch, setPlayerInput, stepMatch, snapshotForArenaViewer, upgradePlayerSkill } from '../shared/sim.js';
 import type { MatchState } from '../shared/sim.js';
@@ -37,18 +38,18 @@ const TOKEN_KEY = 'fb_token';
 const NAME_KEY = 'fb_name';
 
 function pickName(): string {
-  const saved = localStorage.getItem(NAME_KEY);
+  const saved = browserStorage.getItem(NAME_KEY);
   if (saved) return saved;
   const names = ['摸鱼选手', '码头常客', '毛球收集者', '夜宵战士', '拆家小队长'];
   const n = names[Math.floor(Math.random() * names.length)] + Math.floor(Math.random() * 90 + 10);
-  localStorage.setItem(NAME_KEY, n);
+  browserStorage.setItem(NAME_KEY, n);
   return n;
 }
 
 export class NetSession extends Emitter implements SessionLike {
   id: string | null = null;
   name = pickName();
-  token: string | null = localStorage.getItem(TOKEN_KEY);
+  token: string | null = browserStorage.getItem(TOKEN_KEY);
   latency = 0;
   status: 'connecting' | 'online' | 'offline' = 'connecting';
   private ws: WebSocket | null = null;
@@ -56,12 +57,38 @@ export class NetSession extends Emitter implements SessionLike {
   private disposed = false;
   private pingTimer: number | null = null;
   private reconnectTimer: number | null = null;
-  private queue: InputFrame | null = null;
+  private leaving = false;
+  private lastReceived = 0;
   private forcePlainSnapshots = false;
 
   constructor(private url: string) {
     super();
+    window.addEventListener?.('online', this.resume);
+    globalThis.document?.addEventListener('visibilitychange', this.resume);
     this.connect();
+  }
+
+  private readonly resume = () => {
+    if (this.disposed || globalThis.document?.hidden) return;
+    if (!this.ws) {
+      if (this.reconnectTimer !== null) clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+      this.connect();
+    } else if (this.ws.readyState === 1) {
+      // Background throttling can leave a healthy socket overdue. Probe it first.
+      this.lastReceived = Math.max(this.lastReceived, Date.now() - 5000);
+      this.raw({ t: 'ping', ts: Date.now() });
+    }
+  };
+
+  private disconnected(ws: WebSocket) {
+    if (this.ws !== ws || this.disposed) return;
+    this.ws = null;
+    if (this.pingTimer !== null) clearInterval(this.pingTimer);
+    this.pingTimer = null;
+    this.latency = 0;
+    this.setStatus('offline');
+    this.scheduleReconnect();
   }
 
   private connect() {
@@ -69,6 +96,16 @@ export class NetSession extends Emitter implements SessionLike {
     this.setStatus('connecting');
     const ws = new WebSocket(this.url);
     this.ws = ws;
+    this.lastReceived = Date.now();
+    this.pingTimer = window.setInterval(() => {
+      if (this.ws !== ws || globalThis.document?.hidden) return;
+      const now = Date.now();
+      // Allow cold starts. An established connection should receive pongs or snapshots.
+      if (now - this.lastReceived >= (ws.readyState === 0 ? 45000 : 10000)) {
+        this.disconnected(ws); // A dead transport may never finish the close handshake.
+        ws.close(4100, 'Connection timeout');
+      } else if (this.status === 'online') this.raw({ t: 'ping', ts: now });
+    }, 2500);
     let offeredGzip = false;
     let acceptedGzip = false;
     if (!this.forcePlainSnapshots) {
@@ -79,13 +116,9 @@ export class NetSession extends Emitter implements SessionLike {
     }
     ws.onopen = () => {
       if (this.ws !== ws) return;
-      this.retry = 0;
-      this.setStatus('online');
+      this.lastReceived = Date.now();
       this.raw({ t: 'hello', token: this.token, name: this.name, prepareOriginalModels: true,
         snapshotCodec: offeredGzip ? SNAPSHOT_GZIP_V1 : undefined });
-      if (this.pingTimer) clearInterval(this.pingTimer);
-      this.pingTimer = window.setInterval(() => this.raw({ t: 'ping', ts: Date.now() }), 2500);
-      this.raw({ t: 'ping', ts: Date.now() });
     };
     ws.onmessage = (ev) => {
       if (this.ws !== ws) return;
@@ -102,6 +135,7 @@ export class NetSession extends Emitter implements SessionLike {
           ws.close(4101, 'Snapshot format');
           return;
         }
+        this.lastReceived = Date.now();
         this.handle(snapshot);
         return;
       }
@@ -112,16 +146,11 @@ export class NetSession extends Emitter implements SessionLike {
         return;
       }
       if (!msg || typeof msg !== 'object') return;
+      this.lastReceived = Date.now();
       if (msg.t === 'welcome') acceptedGzip = offeredGzip && msg.snapshotCodec === SNAPSHOT_GZIP_V1;
       this.handle(msg);
     };
-    ws.onclose = () => {
-      if (this.ws !== ws) return;
-      if (this.disposed) return;
-      this.setStatus('offline');
-      if (this.pingTimer) clearInterval(this.pingTimer);
-      this.scheduleReconnect();
-    };
+    ws.onclose = () => this.disconnected(ws);
     ws.onerror = () => {
       ws.close();
     };
@@ -148,22 +177,25 @@ export class NetSession extends Emitter implements SessionLike {
   }
 
   private handle(msg: ServerMsg) {
+    // A restored room is replayed immediately after welcome, before leave is acknowledged.
+    if (this.leaving && (msg.t === 'room' || msg.t === 'matchStart' || msg.t === 'snap' || msg.t === 'matchEnd')) return;
     switch (msg.t) {
       case 'welcome':
         this.id = msg.id;
         this.token = msg.token;
-        localStorage.setItem(TOKEN_KEY, msg.token);
+        browserStorage.setItem(TOKEN_KEY, msg.token);
         this.name = msg.name;
+        this.retry = 0;
+        if (this.leaving) this.raw({ t: 'leave' });
+        this.raw({ t: 'ping', ts: Date.now() });
+        this.setStatus('online');
         this.emit('welcome', { id: msg.id, token: msg.token, name: msg.name });
-        if (this.queue) {
-          this.sendInput(this.queue);
-          this.queue = null;
-        }
         break;
       case 'room':
         this.emit('room', msg.room as RoomStateMsg);
         break;
       case 'left':
+        this.leaving = false;
         this.emit('left', undefined);
         break;
       case 'matchStart':
@@ -193,13 +225,8 @@ export class NetSession extends Emitter implements SessionLike {
   }
 
   sendInput(frame: InputFrame) {
-    if (this.ws && this.ws.readyState === 1) {
-      this.ws.send(JSON.stringify({ t: 'input', frame }));
-    } else {
-      // A reconnect may take seconds. Never cast a stale action afterwards.
-      this.queue = { ...frame, attack: false, charge: false, s1: false, s2: false, s3: false,
-        dodge: false, ult: false, swap: false, utility: false, aimX: null, aimZ: null, actionMx: undefined, actionMz: undefined };
-    }
+    // The server resets held input on resume. Never replay an old gesture.
+    if (this.status === 'online' && !this.leaving) this.raw({ t: 'input', frame });
   }
 
   quickMatch(n: 2 | 3, charId: CharId, stageId?: StageId, loadout?: SkillLoadout, utilityId?: UtilityId) {
@@ -248,10 +275,13 @@ export class NetSession extends Emitter implements SessionLike {
     this.raw({ t: 'rematch' });
   }
   leave() {
-    this.raw({ t: 'leave' });
+    this.leaving = true;
+    if (this.status === 'online') this.raw({ t: 'leave' });
   }
   dispose() {
     this.disposed = true;
+    window.removeEventListener?.('online', this.resume);
+    globalThis.document?.removeEventListener('visibilitychange', this.resume);
     if (this.pingTimer) clearInterval(this.pingTimer);
     if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
     this.ws?.close();

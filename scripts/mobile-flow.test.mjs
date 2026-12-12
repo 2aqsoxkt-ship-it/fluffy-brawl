@@ -99,8 +99,8 @@ async function mockAssets() {
   return { assets: new Assets(), disposeModelInstance, attempts, timers, advance };
 }
 
-test('overdrag remains saturated and short button presses retain their own direction and aim', async () => {
-  const { TouchInput, stickVector } = await loadTs('../src/game/input.ts', {}, {
+function loadControls() {
+  return loadTs('../src/game/input.ts', {}, {
     three: THREE,
     './cast-readiness.js': castReadiness,
     ...skillTargetImports,
@@ -111,6 +111,29 @@ test('overdrag remains saturated and short button presses retain their own direc
     '../shared/input-stream.js': { ACTION_BUFFER_TICKS: 8 },
     '../shared/stages.js': stages,
   });
+}
+
+test('hitstun rejects a basic tap but preserves movement and charging after recovery', async () => {
+  const { TouchInput } = await loadControls();
+  const input = Object.create(TouchInput.prototype);
+  const tips = [];
+  Object.assign(input, { enabled: true, pending: [], keys: new Set(), dirX: 1, dirZ: 0, mag: 1, dash: false,
+    hitStunned: true, utilityReady: true, showTip: text => tips.push(text) });
+  assert.equal(input.canPress('attack', true), true);
+  input.fire('attack');
+  input.fire('charge');
+  assert.deepEqual(tips, ['受击硬直', '受击硬直']);
+  assert.equal(input.hasPendingPress, false);
+  assert.equal(input.canPress('utility'), true);
+  assert.equal(input.buildFrame(1).mx, 1);
+  input.hitStunned = false;
+  assert.equal(input.buildFrame(2).attack, false);
+  input.fire('charge');
+  assert.equal(input.buildFrame(3).charge, true);
+});
+
+test('overdrag remains saturated and short button presses retain their own direction and aim', async () => {
+  const { TouchInput, stickVector } = await loadControls();
   for (const span of [56, 70, 112, 168]) {
     const drag = stickVector(span, 0);
     assert.equal(drag.dash, true);
@@ -706,6 +729,7 @@ async function mockLocalPractice(step = () => ({ phase: 'fight' })) {
     cancelAnimationFrame: () => { queued = undefined; },
   }, {
     '../shared/protocol.js': { SNAPSHOT_GZIP_V1: 'gzip-v1' },
+    '../browser-storage.js': { browserStorage: { getItem: () => '练习测试' } },
     './snapshot-codec.js': { decodeSnapshot: () => assert.fail('local play does not receive a socket frame') },
     '../shared/bot.js': { BotBrain },
     '../shared/characters.js': { getChar: (name) => ({ name }) },

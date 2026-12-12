@@ -222,11 +222,18 @@
   }
 }
 
+.round-info {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+  text-shadow: 0 1px 3px #000;
+}
+
 .round-label {
   font-family: var(--mono);
-  font-size: 8px;
-  letter-spacing: 0.18em;
-  color: rgba(160, 200, 240, 0.45);
+  font-size: 9px;
+  color: #d2e4f6;
 }
 
 .combo-pop {
@@ -428,16 +435,30 @@
 }
 
 .ping-badge {
-  position: absolute;
-  right: calc(14px + var(--safe-r));
-  bottom: calc(8px + var(--safe-b));
   display: flex;
   align-items: center;
   gap: 5px;
   font-family: var(--mono);
   font-size: 9px;
   letter-spacing: 0.08em;
-  color: rgba(160, 200, 235, 0.4);
+  color: #bffaff;
+}
+
+.ping-badge[hidden] { display: none; }
+.ping-badge.bad { color: #ffb6bd; }
+
+.network-recovery {
+  position: absolute;
+  top: calc(120px + var(--safe-t));
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 7px 13px;
+  border: 1px solid #ffca87;
+  border-radius: 12px;
+  background: #261c16f2;
+  color: #ffe1bc;
+  font: 600 13px var(--font);
+  white-space: nowrap;
 }
 
 .ping-badge i {

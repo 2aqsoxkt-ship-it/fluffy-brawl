@@ -166,8 +166,8 @@ export class Screens {
           <h2 id="lobby-play-title">对战</h2>
           <div class="lobby-actions lobby-actions-play">
             <button type="button" class="btn-big primary" data-a="quick"><span>快速对战</span><small>1 对 1 · 人机可补位</small></button>
-            <button type="button" class="btn-big" data-a="brawl"><span>三人乱斗</span><small>三人同场，各自为战</small></button>
-            <button type="button" class="btn-big" data-a="friend"><span>好友开房</span><small>邀请好友，自选规则</small></button>
+            <button type="button" class="btn-big" data-a="brawl"><span>三人乱斗</span><small>三人各自为战</small></button>
+            <button type="button" class="btn-big" data-a="friend"><span>好友开房</span><small>邀好友，自选规则</small></button>
           </div>
         </section>
         <section class="lobby-group" aria-labelledby="lobby-practice-title">
@@ -251,7 +251,7 @@ export class Screens {
             <h3 id="guide-touch-title">手机触控</h3>
             <dl>
               <div><dt>移动</dt><dd>左侧摇杆；推到外圈冲刺</dd></div>
-              <div><dt>普攻</dt><dd>点按在地面攻击圈内自动选敌、转向。普攻只打伤害；长按后松手是蓄力重击。</dd></div>
+              <div><dt>普攻</dt><dd>按下即出招，自动转向攻击圈内的对手。继续按住，按钮亮起后松手可接蓄力重击。</dd></div>
               <div><dt>技能</dt><dd>点按施放；可瞄准的技能可拖动后松手</dd></div>
               <div><dt>防守</dt><dd>点「闪/挡」闪避，长按格挡</dd></div>
               <div><dt>其他</dt><dd>右侧大招、战术技；仅猫狗可以换位</dd></div>
@@ -582,7 +582,7 @@ export class Screens {
         if (!p) return `<div class="slot empty">${room.phase === 'select' ? '等待玩家 / 人机' : '空位'}</div>`;
         const ch = p.charId ? getChar(p.charId) : null;
         return `<div class="slot ${p.ready ? 'ready' : ''}">
-          <div class="sname"><i style="background:${ch?.color ?? '#6cf5ff'}"></i>${escapeHtml(p.name)}</div>
+          <div class="sname"><i style="background:${ch?.color ?? '#6cf5ff'}"></i><span>${escapeHtml(p.name)}</span></div>
           <div class="smeta"><span>${ch ? escapeHtml(ch.name) : '未选'}</span><span>${p.bot ? 'AI' : p.online ? '在线' : '掉线'}</span></div>
           ${p.id === room.hostId ? '<span class="tag">房主</span>' : p.ready ? '<span class="tag">已准备</span>' : ''}
         </div>`;

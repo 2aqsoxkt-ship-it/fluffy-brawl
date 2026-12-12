@@ -96,11 +96,10 @@
   .combat-utility-panel { padding: 9px; }
   .combat-utility-panel > header { margin-bottom: 5px; }
   .combat-utility-choices button { padding: 4px 7px; }
+}
+@media (max-height: 454px), (max-width: 454px) {
   .room-with-utility {
-    width: min(470px, calc(100% - 16px - var(--safe-l) - var(--safe-r)));
-    max-height: calc(100% - 12px - var(--safe-t) - var(--safe-b));
-    overflow-y: auto;
-    overscroll-behavior: contain;
+    width: min(580px, calc(100% - 16px - var(--safe-l) - var(--safe-r)));
     padding: 9px 12px;
     display: grid;
     grid-template-columns: minmax(0, .9fr) minmax(0, 1.1fr);
@@ -109,6 +108,7 @@
   }
   .room-with-utility > :not(.room-stage):not(.room-rule-summary) { grid-column: 1 / -1; }
   .room-with-utility .room-head h3 { font-size: 12px; letter-spacing: .02em; }
+  .room-with-utility .copy.room-invite-trigger { min-height: 36px; }
   .room-with-utility .code-block b { font-size: 24px; }
   .room-with-utility .room-stage { margin-top: 2px; }
   .room-with-utility .size-row { margin-top: 5px; }
@@ -119,4 +119,9 @@
   .room-with-utility .room-rule-summary button { min-height: 32px; padding-inline: 6px; white-space: nowrap; }
   .room-with-utility .room-actions { position: sticky; bottom: 0; z-index: 2; padding: 2px 0; background: #101a2e; }
   .room-with-utility .room-actions .pill { height: 34px; padding-inline: 10px; }
+}
+@media (max-width: 540px) and (orientation: landscape), (max-height: 540px) and (orientation: portrait) {
+  .room-with-utility :is(.pick-row .size-label, .stage-picker__tag) { display: none; }
+  .room-with-utility .slot .tag { right: 3px; top: 4px; padding: 2px 3px; }
+  .room-with-utility .room-rule-summary { font-size: 10px; }
 }

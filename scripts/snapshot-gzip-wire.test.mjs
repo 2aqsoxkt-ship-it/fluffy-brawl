@@ -12,8 +12,10 @@ const valid = { t:'snap', serverTime:1750000000000, snap:{ tick:85, phase:'fight
 const pack = value => gzipSync(JSON.stringify(value), {level:3});
 const asArray = buffer => buffer.buffer.slice(buffer.byteOffset, buffer.byteOffset + buffer.byteLength);
 
-async function environment() {
+async function environment(storage) {
   const outbox = [], tasks = [], sockets = [], saved = new Map();
+  const intervals = new Set();
+  let now = 1000;
   class FakeSocket {
     constructor(url) { this.url=url; this.extensions=''; sockets.push(this); }
     readyState = 0;
@@ -23,15 +25,16 @@ async function environment() {
     incoming(data) { this.onmessage?.({data}); }
     close(code) { this.readyState=3; this.code=code; this.onclose?.(); }
   }
-  const timers = { setInterval: () => 1, setTimeout: f => {tasks.push(f);return 2;}, clearTimeout:() => {} };
+  const timers = { setInterval: f => { intervals.add(f); return f; }, setTimeout: f => {tasks.push(f);return f;} };
   const ctx = vm.createContext({ ArrayBuffer, URL, Buffer, process, WebSocket: FakeSocket, window:timers,
-    localStorage:{getItem:k=>saved.get(k)??null,setItem:(k,v)=>saved.set(k,v)},
-    clearInterval:() => {} });
+    Date: { now:()=>now },
+    localStorage:storage ?? {getItem:k=>saved.get(k)??null,setItem:(k,v)=>saved.set(k,v)},
+    clearInterval:f=>intervals.delete(f), clearTimeout:f=>{if(tasks.includes(f))tasks.splice(tasks.indexOf(f),1);} });
   const synthetic = values => new vm.SyntheticModule(Object.keys(values),function () {
     for(const [k,v] of Object.entries(values))this.setExport(k,v);
   },{context:ctx});
   const files = { protocol:'../src/shared/protocol.ts', decode:'../src/net/snapshot-codec.ts',
-    session:'../src/net/session.ts', server:'../server/snapshot-codec.ts' };
+    storage:'../src/browser-storage.ts', session:'../src/net/session.ts', server:'../server/snapshot-codec.ts' };
   const units = Object.fromEntries(Object.entries(files).map(([key,file])=>[key,
     new vm.SourceTextModule(stripTypeScriptTypes(readFileSync(new URL(file,import.meta.url),'utf8'),{mode:'transform'}),{context:ctx})]));
   const stubs = {
@@ -45,12 +48,74 @@ async function environment() {
     '../shared/rules.js':{normalizeMatchRules:()=>{}},
     '../shared/utility.js':{normalizeUtilityId:()=>undefined},
   };
-  const link = id=>id.endsWith('/protocol.js')?units.protocol:id==='./snapshot-codec.js'?units.decode:synthetic(stubs[id]??assert.fail('unexpected import '+id));
+  const link = id=>id.endsWith('/protocol.js')?units.protocol:id==='./snapshot-codec.js'?units.decode:
+    id==='../browser-storage.js'?units.storage:synthetic(stubs[id]??assert.fail('unexpected import '+id));
   await units.session.link(link); await units.server.link(link);
   await units.session.evaluate(); await units.server.evaluate();
   return { ...units.decode.namespace, ...units.server.namespace, NetSession:units.session.namespace.NetSession,
-    tasks,outbox,sockets };
+    tasks,outbox,sockets, advance(ms){ now+=ms; for(const fn of [...intervals]) fn(); } };
 }
+
+const welcome = JSON.stringify({ t:'welcome',id:'p1',token:'guest-token',name:'白团' });
+
+test('storage failures preserve guest identity for this page, including reconnects',async()=>{
+  const denied=()=>{throw Error('storage disabled');};
+  const {NetSession,sockets,outbox,tasks}=await environment({getItem:denied,setItem:denied});
+  const session=new NetSession('ws://test/ws');
+  const firstName=session.name;
+  sockets[0].open();
+  assert.equal(session.status,'connecting');
+  sockets[0].incoming(welcome);
+  assert.equal(session.status,'online');
+  sockets[0].close();
+  tasks.shift()();
+  sockets[1].open();
+  assert.equal(outbox.at(-1).token,'guest-token');
+  session.dispose();
+  const samePage=new NetSession('ws://test/ws');
+  assert.equal(samePage.name,firstName);
+  assert.equal(samePage.token,'guest-token');
+  samePage.dispose();
+});
+
+test('silent socket times out once, drops held gestures and ignores late messages',async()=>{
+  const {NetSession,sockets,outbox,tasks,advance}=await environment();
+  const session=new NetSession('ws://test/ws');
+  const first=sockets[0];
+  advance(30000);
+  assert.equal(tasks.length,0,'allow a cold server to start');
+  first.open(); first.incoming(welcome);
+  advance(7500); first.incoming(JSON.stringify(valid)); advance(7500);
+  assert.equal(session.status,'online','active snapshots are a heartbeat');
+  advance(2500); advance(2500);
+  assert.equal(session.status,'offline');
+  assert.equal(first.code,4100);
+  assert.equal(tasks.length,1);
+  session.sendInput({mx:1,guard:true,attack:true});
+  tasks.shift()();
+  sockets[1].open(); session.sendInput({mx:1,dodge:true});
+  sockets[1].incoming(welcome);
+  first.incoming(JSON.stringify({t:'welcome',id:'stale'}));
+  assert.equal(session.id,'p1');
+  assert.ok(!outbox.some(m=>m.t==='input'));
+  session.sendInput({mx:0,seq:1});
+  assert.equal(outbox.at(-1).frame.seq,1);
+  session.dispose(); advance(60000);
+  assert.equal(tasks.length,0);
+});
+
+test('leaving while offline ignores the restored match until the server acknowledges leaving',async()=>{
+  const {NetSession,sockets,outbox,tasks}=await environment();
+  const session=new NetSession('ws://test/ws'), events=[];
+  for(const key of ['room','matchStart','snap','matchEnd','left'])session.on(key,()=>events.push(key));
+  sockets[0].open(); sockets[0].incoming(welcome); sockets[0].close();
+  session.leave(); tasks.shift()();
+  const next=sockets[1]; next.open(); next.incoming(welcome);
+  assert.equal(outbox.filter(m=>m.t==='leave').length,1);
+  for(const t of ['room','matchStart','snap','matchEnd','left','room'])next.incoming(JSON.stringify({t}));
+  assert.deepEqual(events,['left','room']);
+  session.dispose();
+});
 
 test('gzip fixture decodes exact UTF-8 authority content; wrong lengths, integrity and type are rejected', async()=>{
   const {decodeSnapshot,gzipSnapshot}=await environment();

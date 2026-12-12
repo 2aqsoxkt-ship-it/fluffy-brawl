@@ -51,13 +51,11 @@
 .arena-radar__condition { color: #9df1c2; }
 .arena-radar__condition[hidden] { display: none; }
 
-/* Narrow horizontal play (including a physically portrait, rotated game): the
-   utility lives near bottom center, so tuck the map below the left health bar. */
-@media (max-width: 660px) and (orientation: landscape), (max-height: 660px) and (orientation: portrait) {
+/* Keep the map between the stick and utility button, clear of damage feedback. */
+@media (max-width: 700px) and (orientation: landscape), (max-height: 700px) and (orientation: portrait) {
   .arena-radar {
-    top: calc(clamp(84px, calc(24 * var(--vh)), 92px) + var(--safe-t));
-    left: calc(8px + var(--safe-l));
-    bottom: auto;
+    left: auto;
+    right: max(calc(238px + var(--safe-r)), calc(50% - 84px));
     transform: none;
     width: clamp(145px, calc(29 * var(--vw)), 168px);
     grid-template-columns: clamp(48px, calc(11 * var(--vw)), 64px) minmax(0,1fr);

@@ -337,7 +337,11 @@ export class Battle {
       this.roster = start.players;
       this.hud.setRoster(this.roster, this.localId);
     }
-    if (this.localId !== 'local') this.remotePlayback.reanchorOnNextSnapshot();
+    if (this.localId !== 'local') {
+      this.remotePlayback.reanchorOnNextSnapshot();
+      this.override = this.localAction = null;
+      this.pred.init = false;
+    }
   }
 
   onSnapshot(snap: Snapshot, sampleTime?: number) {

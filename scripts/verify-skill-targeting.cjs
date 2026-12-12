@@ -60,10 +60,29 @@ const free=async()=>{const s=net.createServer();await new Promise(r=>s.listen(0,
     for(const [charId,slots,alt] of [['duo',[2],false],['office',[2,3],true],['girl',[1],false]]) {
       const tab=await calibrate();
       const {call,run,wait,coord,tap,touch}=tab;
+      const [width,height]={duo:[320,568],office:[667,320],girl:[568,320]}[charId];
+      await call('Emulation.setDeviceMetricsOverride',{width,height,mobile:true,deviceScaleFactor:1});
+      if(charId!=='girl') {
+        await call('Page.enable');
+        await call('Page.addScriptToEvaluateOnNewDocument',{source:charId==='duo'
+          ? "Object.defineProperty(window,'localStorage',{get(){throw new DOMException('blocked','SecurityError')}})"
+          : "Storage.prototype.setItem=function(){throw new DOMException('full','QuotaExceededError')}"});
+      }
       await call('Page.navigate',{url:base+'/?debug=1&stage=harbor'});
       await wait("document.querySelector('.lobby [data-a=solo]')");
       await tap('.lobby [data-a=solo]');
+      await wait("document.querySelector('.select [data-a=confirm]')");
+      await run("Promise.all(document.querySelector('.select').getAnimations().map(a=>a.finished)).then(()=>true)");
+      const unreachable=await run(`[...document.querySelectorAll('.select button,.select select')].filter(el=>{
+        const r=el.getBoundingClientRect();
+        return r.left<0 || r.top<0 || r.right>innerWidth || r.bottom>innerHeight ||
+          !el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+      }).map(el=>el.dataset.id||el.dataset.a||el.tagName)`);
+      assert.deepEqual(unreachable,[], 'touch targets at '+width+'x'+height);
       await tap('.select .c-card[data-id='+charId+']');
+      await wait("__fb.app.charId==='"+charId+"' && !__fb.app.battle");
+      await call('Emulation.setDeviceMetricsOverride',{width:844,height:390,mobile:true,deviceScaleFactor:2});
+      await wait("innerWidth===844 && !document.body.classList.contains('force-landscape')");
       await tap('.select [data-a=skill-guide]');
       const guides=await run("[...document.querySelectorAll('.skill-guide-grid article')].map(x=>x.textContent)");
       assert.equal(guides.length,4);

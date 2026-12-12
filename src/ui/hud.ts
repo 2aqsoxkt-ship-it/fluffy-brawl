@@ -97,7 +97,10 @@ export class Hud {
         <div class="center-col">
           <div class="timer">
             <div class="timer-ring"><span class="tval">90</span></div>
-            <div class="round-label">对局</div>
+            <div class="round-info">
+              <div class="round-label">对局</div>
+              <div class="ping-badge" hidden><i></i><span></span></div>
+            </div>
           </div>
           <div class="hud-actions">
             <button type="button" class="hbtn" data-a="settings" aria-haspopup="dialog">⚙ 设置</button>
@@ -116,7 +119,7 @@ export class Hud {
         <div class="cine-name"></div>
         <div class="cine-bar bottom"></div>
       </div>
-      <div class="ping-badge"><i></i><span>--</span></div>
+      <div class="network-recovery" role="status" hidden>网络中断，正在重连…</div>
       <div class="hud-modal hidden"></div>
     `;
     host.appendChild(this.root);
@@ -492,9 +495,12 @@ export class Hud {
     this.cineTimer = dur;
   }
 
-  ping(ms: number) {
-    this.pingEl.textContent = `${Math.round(ms)}ms`;
+  ping(ms: number | null) {
     const badge = this.pingEl.parentElement!;
+    badge.hidden = !ms;
+    this.root.querySelector<HTMLElement>('.network-recovery')!.hidden = ms !== null;
+    if (!ms) return;
+    this.pingEl.textContent = `${Math.round(ms)}ms`;
     badge.classList.toggle('bad', ms > 120);
   }
 

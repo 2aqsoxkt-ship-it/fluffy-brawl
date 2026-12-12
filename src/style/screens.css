@@ -133,7 +133,7 @@
 
 .lobby-menu {
   display: grid;
-  width: min(462px, calc(74 * var(--vw)));
+  width: min(462px, max(238px, calc(44 * var(--vw))));
   min-width: 0;
   gap: 10px;
 }
@@ -231,6 +231,7 @@
 
 /* ==================== 选人 ==================== */
 .screen.select {
+  container: select-screen / size;
   justify-content: space-between;
 }
 
@@ -606,7 +607,11 @@
 }
 
 .room-panel {
-  width: min(540px, calc(72 * var(--vw)));
+  width: min(580px, calc(100% - 24px - var(--safe-l) - var(--safe-r)));
+  max-height: calc(100% - 12px - var(--safe-t) - var(--safe-b));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  touch-action: pan-y;
   padding: 18px 20px;
   border-radius: 20px;
   background: linear-gradient(160deg, rgba(18, 27, 48, 0.97), rgba(9, 14, 27, 0.97));
@@ -711,6 +716,8 @@
   margin-bottom: 12px;
 }
 
+.pick-row .chip { flex: 1 1 auto; }
+
 .chip {
   flex: 1;
   min-width: 0;
@@ -741,6 +748,7 @@
 
 .slot {
   position: relative;
+  min-width: 0;
   min-height: 74px;
   padding: 9px 10px;
   border-radius: 12px;
@@ -767,6 +775,10 @@
   font-size: 12px;
   font-weight: 600;
 }
+
+.slot .sname span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.slot .sname i { flex: none; }
+.slot .sname:has(~ .tag) { padding-right: 42px; }
 
 .slot .sname i {
   width: 8px;
@@ -979,8 +991,7 @@
   .screen.lobby { padding: max(8px, var(--safe-t)) max(12px, var(--safe-r)) max(8px, var(--safe-b)) max(12px, var(--safe-l)); }
   .lobby-tools { gap: 4px; }
   .lobby-tools .chip, .lobby-tools .toggle { padding-left: 7px; padding-right: 7px; }
-  .logo .kicker { font-size: 8px; letter-spacing: .15em; }
-  .logo .kicker::before { width: 15px; }
+  .logo .kicker { display: none; }
   .lobby-profile { max-width: 27%; }
   .res-cell { padding: 5px 3px; }
   .res-actions { margin-top: 8px; padding-top: 6px; }
@@ -1153,6 +1164,69 @@
   background: #182e43;
   color: #e3f9ff;
   font-size: 12px;
+}
+
+/* Measure the actual landscape play area, including when the phone is rotated by CSS. */
+@container select-screen (max-width: 785px) or (max-height: 346px) {
+  .sel-head { margin: -3px -12px 0; gap: 6px; }
+  .select-options { flex-wrap: nowrap; gap: 6px; }
+  .sel-head .left { gap: 6px; white-space: nowrap; }
+  .sel-head .match-rules-trigger { min-height: 34px; white-space: nowrap; padding-inline: 7px; }
+  .sel-info {
+    left: calc(15px + var(--safe-l));
+    top: calc(50px + var(--safe-t));
+    bottom: calc(62px + var(--safe-b));
+    width: clamp(180px, calc(35 * var(--vw)), 260px);
+    justify-content: center;
+    transform: none;
+    gap: 4px;
+  }
+  .sel-info .idx, .swipe-hint { display: none; }
+  .sel-info h2 { font-size: clamp(20px, calc(6.6 * var(--vh)), 28px); }
+  .sel-info .tagline { font-size: 11px; line-height: 1.25; }
+  .stat-list { display: grid; grid-template-columns: repeat(2, 1fr); width: 100%; gap: 3px 12px; }
+  .stat-row { gap: 4px; }
+  .stat-row .sname { width: 24px; }
+  .skill-mini { gap: 2px; margin-top: 3px; }
+  .skill-mini em { width: 16px; }
+  .sel-cards {
+    left: calc(12px + var(--safe-l));
+    right: calc(148px + var(--safe-r));
+    bottom: calc(9px + var(--safe-b));
+    transform: none;
+    gap: 6px;
+  }
+  .c-card {
+    padding: 4px 9px 4px 5px;
+    gap: 5px;
+    min-height: 46px;
+    justify-content: center;
+    flex: 1 1 auto;
+    max-width: 145px;
+    white-space: nowrap;
+  }
+  .c-card .ava { width: 30px; height: 30px; flex: none; }
+  .screen.select .confirm-btn, .screen.select .select-utility-trigger {
+    min-width: 124px;
+    right: calc(12px + var(--safe-r));
+    padding-inline: 8px;
+  }
+  .confirm-btn { bottom: calc(9px + var(--safe-b)); height: 46px; font-size: 15px; }
+  .screen.select .select-utility-trigger { bottom: calc(63px + var(--safe-b)); }
+}
+
+@container select-screen (max-width: 550px) {
+  .sel-head .left .mode-tag, .stage-picker__tag, .practice-bot-picker > span { display: none; }
+}
+@container select-screen (max-width: 465px) {
+  .c-card .ava, .c-card .cname small { display: none; }
+  .c-card { padding-inline: 4px; }
+}
+@container select-screen (max-height: 295px) {
+  .sel-info .tagline { display: none; }
+}
+@container select-screen (max-height: 254px) {
+  .sel-info .stat-list { display: none; }
 }
 .match-rules-card footer .rule-apply { background: #7de7db; color: #09202b; font-weight: 750; }
 .room-rule-summary { display: flex; align-items: center; justify-content: space-between; margin-top: 6px; gap: 8px; color: #bdd7ee; font-size: 12px; }

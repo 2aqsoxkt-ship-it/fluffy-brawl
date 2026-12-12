@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { browserStorage } from './browser-storage.js';
 import './style/base.css';
 import './style/screens.css';
 import './style/room-invite.css';
@@ -49,7 +50,7 @@ const LOADOUTS_KEY = 'fb_skill_loadouts_v1';
 const LESSON_LOADOUT: SkillLoadout = ['base', 'base', 'base'];
 function readLoadoutPreference(): Record<CharId, SkillLoadout> {
   let raw: Partial<Record<CharId, unknown>> = {};
-  try { raw = JSON.parse(localStorage.getItem(LOADOUTS_KEY) ?? '{}') ?? {}; } catch { /* 载入默认配招 */ }
+  try { raw = JSON.parse(browserStorage.getItem(LOADOUTS_KEY) ?? '{}') ?? {}; } catch { /* 载入默认配招 */ }
   return {
     duo: normalizeSkillLoadout(raw.duo, 'duo'),
     office: normalizeSkillLoadout(raw.office, 'office'),
@@ -57,7 +58,7 @@ function readLoadoutPreference(): Record<CharId, SkillLoadout> {
   };
 }
 function readMatchRulePreference(): MatchRules {
-  try { return normalizeMatchRules(JSON.parse(localStorage.getItem(MATCH_RULES_KEY) ?? 'null')); } catch {
+  try { return normalizeMatchRules(JSON.parse(browserStorage.getItem(MATCH_RULES_KEY) ?? 'null')); } catch {
     return normalizeMatchRules(DEFAULT_MATCH_RULES);
   }
 }
@@ -83,10 +84,10 @@ class App {
   private maxPlayers: 2 | 3 = 2;
   private customRules = readMatchRulePreference();
   private skillLoadout = readLoadoutPreference();
-  private utilityId = readCombatUtility(localStorage);
+  private utilityId = readCombatUtility(browserStorage);
   private charId: CharId = 'duo';
-  private stageId: StageId = getStage(localStorage.getItem('fb_stage')).id;
-  private practiceBotMode: PracticeBotMode = localStorage.getItem('fb_practice_bot') === 'stationary' ? 'stationary' : 'active';
+  private stageId: StageId = getStage(browserStorage.getItem('fb_stage')).id;
+  private practiceBotMode: PracticeBotMode = browserStorage.getItem('fb_practice_bot') === 'stationary' ? 'stationary' : 'active';
   private joinCode = '';
   private invalidInvite = false;
   private roomRequest: { kind: 'join' | 'create'; code?: string; timer: number } | null = null;
@@ -109,6 +110,7 @@ class App {
   private modelFocus: readonly ModelKey[] = [];
   private warmingModel: ModelKey | null = null;
   private waitingForMatchModels = false;
+  private waitingForSnapshot = false;
   private netId: string | null = null;
   private resultShown = false;
   private readonly perf = MatchPerfCapture.attach(location.search, $('#app'));
@@ -230,7 +232,7 @@ class App {
     const inLiveBattle = !!battle && !battle.hasEnded && !this.resultShown;
     this.waitingForMatchModels = inLiveBattle && !battle.prepareOriginalFighters();
     if (this.waitingForMatchModels && !previouslyWaiting) battle?.suspendInputForSettings();
-    if (previouslyWaiting && !this.waitingForMatchModels && inLiveBattle && !this.settings.opened) {
+    if (previouslyWaiting && !this.waitingForMatchModels && !this.waitingForSnapshot && inLiveBattle && !this.settings.opened) {
       battle.input.setEnabled(true);
     }
     const missing = !battle || this.waitingForMatchModels
@@ -319,8 +321,14 @@ class App {
   private bindNet() {
     const s = this.net;
     s.on('welcome', (w) => {
+      const lostRoom = this.netId && this.netId !== w.id && this.room;
       this.netId = w.id;
-      this.screens.setStatus('online');
+      if (lostRoom && (!this.battle || this.session === s)) {
+        this.clearOnlineRoom();
+        this.screens.hideResult();
+        this.showLobby();
+        this.screens.toast('原房间已失效，请重新加入或开局');
+      }
     });
     s.on('status', (st) => {
       this.screens.setStatus(st, this.net.latency);
@@ -329,7 +337,11 @@ class App {
         this.clearRoomRequest();
         this.screens.toast('连接已断开，请重连后重试');
       }
-      if (st === 'offline' && this.battle && this.session === s) this.screens.toast('连接中断，正在自动重连…');
+      if (st === 'offline' && this.battle && this.session === s && !this.resultShown) {
+        this.waitingForSnapshot = true;
+        this.battle.input.setEnabled(false);
+        this.battle.hud.ping(null);
+      }
     });
     // A returning server connection must not take over an active offline round.
     s.on('room', (room) => {
@@ -339,7 +351,16 @@ class App {
       if (!this.pendingChallenge && !this.activeChallenge && !(this.battle && this.session instanceof LocalSession)) this.startBattle(start, s);
     });
     s.on('snap', ({ snap }) => {
-      if (this.session === s) this.battle?.onSnapshot(snap);
+      const battle = this.battle;
+      if (this.session !== s || !battle) return;
+      battle.onSnapshot(snap);
+      if (this.waitingForSnapshot && battle === this.battle) {
+        this.waitingForSnapshot = false;
+        battle.hud.ping(s.latency);
+        if (!this.settings.opened && !this.waitingForMatchModels && !battle.hasEnded && !this.resultShown) {
+          battle.input.setEnabled(true);
+        }
+      }
     });
     s.on('matchEnd', ({ winner, players }) => {
       const endedBattle = this.battle;
@@ -365,15 +386,20 @@ class App {
     });
     s.on('toast', (msg) => this.screens.toast(msg));
     s.on('pong', ({ ts }) => {
-      if (this.battle) this.battle.hud.ping(this.net.latency);
-      if (this.session === s) this.perf?.onRtt(Date.now() - ts);
+      this.screens.setStatus(s.status, s.latency);
+      if (this.battle && this.session === s && !this.waitingForSnapshot) {
+        this.battle.hud.ping(s.latency);
+        this.perf?.onRtt(Date.now() - ts);
+      }
     });
-    s.on('left', () => {
-      this.room = null;
-      this.reportedRoomModels = null;
-      syncRoomShareUrl(null);
-      this.screens.hideRoom();
-    });
+    s.on('left', () => this.clearOnlineRoom());
+  }
+
+  private clearOnlineRoom() {
+    this.room = null;
+    this.reportedRoomModels = null;
+    syncRoomShareUrl(null);
+    this.screens.hideRoom();
   }
 
   private bindLocal(s: LocalSession) {
@@ -432,7 +458,7 @@ class App {
     const battle = inMatch ? this.battle : null;
     if (this.settings.opened || (inMatch && (!battle || battle.hasEnded || this.resultShown))) return;
     if (battle) {
-      this.settingsInput = { input: battle.input, enabled: battle.input.enabled || this.waitingForMatchModels };
+      this.settingsInput = { input: battle.input, enabled: battle.input.enabled || this.waitingForMatchModels || this.waitingForSnapshot };
       battle.suspendInputForSettings();
     }
     this.settings.open(inMatch, trigger, Boolean(battle && this.session instanceof LocalSession));
@@ -448,7 +474,7 @@ class App {
     const saved = this.settingsInput;
     this.settingsInput = null;
     if (saved && this.battle?.input === saved.input && !this.battle.hasEnded && !this.resultShown) {
-      saved.input.setEnabled(saved.enabled && !this.waitingForMatchModels);
+      saved.input.setEnabled(saved.enabled && !this.waitingForMatchModels && !this.waitingForSnapshot);
     }
   }
 
@@ -459,17 +485,17 @@ class App {
 
   private rememberRules(rules: MatchRules) {
     this.customRules = normalizeMatchRules(rules);
-    try { localStorage.setItem(MATCH_RULES_KEY, JSON.stringify(this.customRules)); } catch { /* 访客模式仅本次生效 */ }
+    browserStorage.setItem(MATCH_RULES_KEY, JSON.stringify(this.customRules));
   }
 
   private rememberLoadout(char: CharId, loadout: SkillLoadout) {
     this.skillLoadout[char] = normalizeSkillLoadout(loadout, char);
-    try { localStorage.setItem(LOADOUTS_KEY, JSON.stringify(this.skillLoadout)); } catch { /* 仅本次生效 */ }
+    browserStorage.setItem(LOADOUTS_KEY, JSON.stringify(this.skillLoadout));
   }
 
   private rememberUtility(utilityId: UtilityId) {
     this.utilityId = utilityId;
-    saveCombatUtility(localStorage, utilityId);
+    saveCombatUtility(browserStorage, utilityId);
   }
 
   private openSelect(mode: Mode) {
@@ -501,11 +527,11 @@ class App {
       practiceBotMode: mode === 'solo' ? this.practiceBotMode : undefined,
       onPracticeBotMode: (value) => {
         this.practiceBotMode = value;
-        localStorage.setItem('fb_practice_bot', value);
+        browserStorage.setItem('fb_practice_bot', value);
       },
       onStage: (id) => {
         this.stageId = id;
-        localStorage.setItem('fb_stage', id);
+        browserStorage.setItem('fb_stage', id);
       },
       ...(mode === 'solo' || mode === 'friend' ? { rules: this.customRules, rulesScope: mode === 'solo' ? 'solo' : 'prepare', onRules: (rules: MatchRules) => this.rememberRules(rules) } : {}),
       getLoadout: (id) => lesson ? LESSON_LOADOUT : this.skillLoadout[id],
@@ -728,10 +754,7 @@ class App {
         },
         onLeave: () => {
           this.net.leave();
-          this.room = null;
-          this.reportedRoomModels = null;
-          syncRoomShareUrl(null);
-          this.screens.hideRoom();
+          this.clearOnlineRoom();
           this.showLobby();
           this.syncRealModelStatus();
         },
@@ -792,6 +815,7 @@ class App {
       stage,
       this.softwareWebGL || (this.lowPowerGpuHint && this.preferences.renderMode !== 'sharp'),
     );
+    if (session instanceof NetSession) this.battle.hud.ping(session.latency);
     if (session instanceof LocalSession) {
       const pauseButton = document.querySelector<HTMLElement>('#hud-root .hud-actions [data-a=settings]');
       if (pauseButton) {
@@ -886,7 +910,10 @@ class App {
 
   private backToLobby() {
     this.screens.hideResult();
-    if (this.session instanceof NetSession) this.session.leave();
+    if (this.session instanceof NetSession) {
+      this.session.leave();
+      this.clearOnlineRoom();
+    }
     if (this.local) {
       this.local.dispose();
       this.local = null;
@@ -900,6 +927,7 @@ class App {
     this.battle = null;
     this.battleStart = null;
     this.waitingForMatchModels = false;
+    this.waitingForSnapshot = false;
     this.input?.destroy();
     this.input = null;
     this.screens.hideRoom();

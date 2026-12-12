@@ -225,14 +225,21 @@ export class Showcase {
       this.buildTrio();
       this.trio.visible = true;
       this.solo.visible = false;
-      // 左侧被按钮卡片占掉近一半屏宽，把整座"舞台"右移，让三人完整落在右侧安全区
-      this.root.position.x = 2.45;
       this.camera.position.set(0.2, 2.15, 7.4);
       this.camera.lookAt(0.2, 0.95, 0);
       this.ring.scale.setScalar(1.25);
       // 三人横向铺开，地面底座同步拉成椭圆，避免只罩住半边
       this.disc.scale.set(1.45, 0.96, 1);
     }
+    this.layoutStage();
+  }
+
+  private layoutStage() {
+    // The menu occupies the left half. Match the horizontal FOV floor in resize().
+    const aspect = Math.max(16 / 9, this.camera.aspect);
+    const lobby = this.mode === 'lobby';
+    this.root.position.x = lobby ? 0.2 + 1.25 * aspect : 0;
+    this.root.scale.setScalar(lobby ? Math.min(1, 0.45 * aspect) : 1);
   }
 
   rotate(dx: number) {
@@ -252,6 +259,7 @@ export class Showcase {
       this.camera.fov = baseFov;
     }
     this.camera.updateProjectionMatrix();
+    this.layoutStage();
   }
 
   update(dt: number, now: number) {
