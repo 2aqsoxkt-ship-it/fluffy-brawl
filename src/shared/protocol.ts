@@ -73,6 +73,7 @@ export interface NetEvents {
 }
 
 export interface SessionLike {
+  readonly latency?: number;
   id: string | null;
   name: string;
   sendInput(frame: InputFrame): void;

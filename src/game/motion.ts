@@ -36,6 +36,15 @@ export function sampleAction<T extends ActionTime>(a: T, b: T, alpha: number): T
   return { ...a, actT: a.actT + (b.actT - a.actT) * alpha };
 }
 
+// On a delayed link, a valid swing can still be in transit after 240 ms.
+// Allow four simulation ticks for scheduling and jitter, with a hard expiry
+// if the command is rejected. Dodges don't have a pre-contact pose to hold.
+export function previewTimeoutSeconds(action: ActionKind, durationTicks: number, latencyMs = 0): number {
+  const ordinary = Math.min(.24, durationTicks / 30);
+  if (action === 'dodge' || !Number.isFinite(latencyMs) || latencyMs <= 0) return ordinary;
+  return Math.min(.48, Math.max(ordinary, latencyMs / 1000 + 4 / 30));
+}
+
 // Start immediately, then ease through the last part of an unconfirmed windup.
 // Only the authoritative clock can advance through a strike. Dodges stay free.
 export function previewActionTime(elapsedTicks: number, contact: number | null): number {

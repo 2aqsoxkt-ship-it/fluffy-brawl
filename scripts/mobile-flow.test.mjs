@@ -130,6 +130,21 @@ test('overdrag remains saturated and short button presses retain their own direc
   assert.equal(third.dodge || third.s2 || input.hasPendingPress, false);
 });
 
+test('high RTT keeps only unconfirmed windups alive until the next authoritative snapshot', async () => {
+  const { previewTimeoutSeconds, previewActionTime } = await loadTs('../src/game/motion.ts');
+  for (const latency of [0, undefined, -1, 65, NaN, Infinity]) {
+    assert.equal(previewTimeoutSeconds('attack', 10, latency), .24);
+  }
+  assert.equal(previewTimeoutSeconds('dodge', 9, 300), .24);
+  assert.equal(previewTimeoutSeconds('dodge', 4, 300), 4 / 30);
+  for (const action of ['attack', 'skill1', 'skill2', 'skill3', 'ult']) {
+    const end = previewTimeoutSeconds(action, 7, 230);
+    assert.ok(end > .33 && end < .4, action + ' must bridge the observed 330 ms acknowledgement');
+    assert.ok(previewActionTime(end * 30, 3) < 3);
+    assert.ok(previewTimeoutSeconds(action, 45, 1400) <= .5, 'lost connection must release the preview');
+  }
+});
+
 test('waiting for an acknowledgement keeps predicted strikes in motion before contact', async () => {
   const { previewActionTime } = await loadTs('../src/game/motion.ts');
   assert.equal(previewActionTime(-1, 3), 0);

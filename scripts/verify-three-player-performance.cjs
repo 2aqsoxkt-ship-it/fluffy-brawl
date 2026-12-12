@@ -1,6 +1,7 @@
 'use strict';
 // Loopback, not phone FPS. Run against a production bundle after npm run build.
 // node scripts/verify-three-player-performance.cjs [dist] [output.json] [--software]
+// FB_PERF_LINK_DELAY=230 delays all incoming game messages, including RTT samples.
 const assert = require('node:assert/strict');
 const cp = require('node:child_process');
 const fs = require('node:fs/promises');
@@ -155,12 +156,15 @@ function summary(trace) {
   const commands=trace.sends.filter(x=>x.act&&x.t>=from&&x.t<=to).map(command=>{
     const host=trace.snaps.find(s=>s.seq===command.seq&&s.appliedAt>=command.t);
     const draw=frames.find(d=>d.seq===command.seq&&d.t>=command.t);
+    const previewBreaks=host && draw && draw.t<host.appliedAt
+      ? frames.filter(d=>d.t>draw.t && d.t<host.appliedAt && d.seq!==command.seq &&
+          (d.pose==='run' || d.pose==='idle' || d.pose==='dash')).length : null;
     const intent=trace.touch.findLast(x=>x.button===command.act && x.t<=command.t+2 && x.t>=command.t-300
       && (x.type==='pointerdown'||x.type==='pointerup'));
     const prior=trace.snaps.findLast(x=>x.appliedAt<=command.t);
     const movement=Math.hypot(command.mx,command.mz);
     const diff=(x,y)=>x!=null&&y!=null?+(x-y).toFixed(2):null;
-    return {act:command.act,movement,seq:command.seq,ackTick:host?.tick??null,
+    return {act:command.act,movement,seq:command.seq,ackTick:host?.tick??null,previewBreaks,
       inputEvent:intent?.type??null, priorHitstun:prior?.hitstun??null,
       eventToSend:intent?Math.max(0,diff(command.t,intent.t)):null,eventToListener:diff(intent?.t,intent?.source),
       eventToFirstSubmission:diff(draw?.t,intent?.t),eventToAck:diff(host?.appliedAt,intent?.t),
@@ -187,6 +191,8 @@ function summary(trace) {
   const outDir=path.resolve(process.argv[2]??'dist');
   const output=process.argv[3]??path.join(os.tmpdir(),'fluffy-three-player-perf.json');
   const delayIn=Number(process.env.FB_PERF_RECEIVE_DELAY||'0');
+  const linkDelay=Number(process.env.FB_PERF_LINK_DELAY||'0');
+  assert.ok(Number.isFinite(linkDelay) && linkDelay>=0 && linkDelay<=2000 && !(linkDelay && delayIn));
   const skipShaderLogs=process.env.FB_PERF_SHADER_LOGS==='off';
   const testPhoneReport=process.env.FB_PERF_UI==='1';
   const coldMode=process.env.FB_PERF_COLD||'';
@@ -258,6 +264,12 @@ function summary(trace) {
     }
     const A=await open(base+'/?debug=1&char=duo&stage=harbor'+(testPhoneReport?'&perf=1':''),844,390,2);
     await A.wait("__fb.app.net.status==='online'");
+    if (linkDelay) {
+      // Let actual pong timing update the client's RTT estimate as it would on a WAN.
+      await A.run("(()=>{const n=__fb.app.net,s=n.ws,receive=s.onmessage;n.latency=0;" +
+        "s.onmessage=e=>setTimeout(()=>receive.call(s,e)," + linkDelay + ");return true})()");
+      await A.wait("__fb.app.net.latency>0");
+    }
     await A.tap('.lobby [data-a=friend]');await A.tap('.select [data-a=confirm]');
     await A.tap('.room-panel [data-size="3"]');await A.wait('__fb.app.room?.maxPlayers===3');
     await A.tap('.room-panel [data-a=invite]');
@@ -369,7 +381,7 @@ function summary(trace) {
     }
     const result={route:'normal 3-person friend room, 3 independent real WebSocket clients, loopback',
       hardwareNote:'Chrome mobile emulation on Windows; these are callback / render-submission times, not phone screen presentation',
-      version, positions:position, init, stats, localPhoneReport, coldStudy, trace};
+      version, positions:position, init, linkDelay, stats, localPhoneReport, coldStudy, trace};
     await fs.writeFile(output,JSON.stringify(result,null,2));
     assert.ok(stats.submissions>=40&&stats.commands.length>=3&&stats.commands.some(c=>c.movement>.4));
     assert.ok(stats.mixedSources===3&&stats.eventKinds.includes('hit'), 'all three players fight, including real contact '+JSON.stringify(stats.eventKinds));

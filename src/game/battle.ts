@@ -23,7 +23,7 @@ import type { StageDefinition } from '../shared/stages.js';
 import { separateFighters } from '../shared/fighter-contact.js';
 import type { ContactBody } from '../shared/fighter-contact.js';
 import { SKILL_MECHANICS } from '../shared/skill-mechanics.js';
-import { continueActionTime, previewActionTime, sameAction, sampleAction, turnStep } from './motion.js';
+import { continueActionTime, previewActionTime, previewTimeoutSeconds, sameAction, sampleAction, turnStep } from './motion.js';
 import { combatMotionTiming } from './choreography.js';
 import { CombatOverlay } from './combat-overlay.js';
 import type { CombatOutcomeKind, CombatOutcomeLane } from './combat-overlay.js';
@@ -101,7 +101,9 @@ export class Battle {
   private slowmo = 0;
   private shake = 0;
   private fovKick = 0;
-  private override: (ActionTime & { comboIndex: number; startsAt: number; face: number | null; contact: number | null }) | null = null;
+  private override: (ActionTime & {
+    comboIndex: number; startsAt: number; expiresAt: number; face: number | null; contact: number | null;
+  }) | null = null;
   private localAction: ActionTime | null = null;
   private projViews = new Map<number, THREE.Group>();
   private readonly idleProjectiles = new Map<string, THREE.Group>();
@@ -1020,7 +1022,8 @@ export class Battle {
       : magnitude > (basicAim ? .001 : .15) ? Math.atan2(mx, mz) : null;
     const preview = { action: act, actionSeq: f.seq, actT: 0, actDur: dur, startsAt: now, skill, comboIndex, face };
     const timing = combatMotionTiming({ ...preview, charId: me.charId, loadout: me.loadout, alive: true });
-    this.override = { ...preview, contact: timing ? timing.windup + timing.firstHit : null };
+    this.override = { ...preview, contact: timing ? timing.windup + timing.firstHit : null,
+      expiresAt: now + previewTimeoutSeconds(act, dur, this.session.latency) };
   }
 
   private updatePrediction(dt: number, now: number) {
@@ -1029,7 +1032,7 @@ export class Battle {
     const ch = getChar(me.charId);
     if (this.override && (sameAction(me, this.override) || !me.alive || me.hitstun > 0 || me.action === 'stun' ||
         hasActiveStatus(me, 'frozen') || (me.actionSeq ?? 0) > (this.override.actionSeq ?? 0)
-        || now - this.override.startsAt >= Math.min(0.24, this.override.actDur / 30))) {
+        || me.falling || this.latest?.phase !== 'fight' || now >= this.override.expiresAt)) {
       this.override = null;
     }
     const activeAction = this.override ? this.override.action : me.action;
