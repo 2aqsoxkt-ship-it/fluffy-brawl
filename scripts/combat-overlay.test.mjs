@@ -5,6 +5,45 @@ import vm from 'node:vm';
 import { test } from 'node:test';
 import * as THREE from 'three';
 import { DECOR, DecorParticles } from '../src/game/decor-particles.ts';
+import { SkillTrail } from '../src/game/skill-trail.ts';
+
+test('each skill uses one cached trail and follows its own release window', () => {
+  const shapes = new Set();
+  for (const actor of ['duo','office','girl']) {
+    const a = new SkillTrail(actor), b = new SkillTrail(actor);
+    assert.notEqual(a.mesh.material, b.mesh.material);
+    for (const slot of ['s1','s2','s3','ult']) {
+      const skill = actor + '_' + slot;
+      for (const alt of slot === 'ult' ? [false] : [false, true]) {
+        a.update(skill, alt, -.01, 0, 1);
+        assert.equal(a.mesh.visible, false);
+        a.update(skill, alt, 0, 0, 1);
+        b.update(skill, alt, 2, 1, 1);
+        assert.ok(a.mesh.visible && b.mesh.visible && a.mesh.scale.x * b.mesh.scale.x < 0);
+        const geo = a.mesh.geometry;
+        assert.equal(geo, b.mesh.geometry);
+        assert.equal(geo.attributes.position.count, geo.attributes.color.count);
+        assert.ok(geo.attributes.position.array.every(Number.isFinite));
+        assert.ok(geo.index.array.every(i => i < geo.attributes.position.count));
+        assert.ok(geo.boundingSphere.radius > 0 && geo.boundingSphere.radius < 4);
+        assert.equal(a.mesh.children.length, 0);
+        shapes.add(geo);
+        a.update(skill, alt, slot === 'ult' ? 7 : 6, 0, 1);
+        assert.equal(a.mesh.visible, false);
+      }
+    }
+    a.dispose();
+    b.dispose();
+  }
+  const support = new SkillTrail('duo');
+  for (const id of ['relay_shield','desk_cleanse','light_step']) {
+    support.update('support_' + id, false, 1, 0, 1);
+    assert.ok(support.mesh.visible && support.mesh.geometry.attributes.position.array.every(Number.isFinite));
+    shapes.add(support.mesh.geometry);
+  }
+  support.dispose();
+  assert.equal(shapes.size, 24);
+});
 
 async function loadFx(assets = {}) {
   const source = stripTypeScriptTypes(fs.readFileSync(new URL('../src/game/fx.ts', import.meta.url), 'utf8'), { mode: 'transform' });
@@ -171,6 +210,29 @@ test('successive impact rings and two-part warnings reuse materials with no doub
   fx.dispose();
   assert.equal(fx.group.children.length, 0);
   assert.equal(materialsFreed, 4);
+});
+
+test('impact glows reset on reuse and release materials at teardown', async () => {
+  let freed = 0;
+  const Fx = await loadFx({ glowSprite: () => {
+    const s = new THREE.Sprite();
+    s.material.addEventListener('dispose', () => freed++);
+    return s;
+  }});
+  const fx = new Fx(), p = new THREE.Vector3(1, 2, 3);
+  fx.glow(p, 0xff0000, 2);
+  const first = fx.group.children[0];
+  fx.update(.3);
+  fx.glow(p, 0x123456, 1.5);
+  assert.equal(first, fx.group.children[0]);
+  assert.equal(first.material.color.getHex(), 0x123456);
+  assert.equal(first.material.opacity, .9);
+  assert.equal(first.scale.x, 1.5);
+  for (let i = 0; i < 19; i++) fx.glow(p, 0, 1);
+  fx.clear();
+  assert.equal(freed, 8);
+  fx.dispose();
+  assert.equal(freed, 20);
 });
 
 test('beam materials keep original two-sided blending and do not expire additive ring programs', async () => {

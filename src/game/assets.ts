@@ -194,7 +194,7 @@ export class Assets {
     const previouslyFailed = this.status(key).phase === 'failed';
     if (this.models.has(key) || (previouslyFailed && !retryFailed)) return Promise.resolve();
     const job: ModelJob = { urgent, work: Promise.resolve().then(async () => {
-      const url = (import.meta.env.BASE_URL || '/') + 'assets/models/' + FILES[key] + '?v=111';
+      const url = (import.meta.env.BASE_URL || '/') + 'assets/models/' + FILES[key] + '?v=112';
       let lastError: unknown;
       for (let attempt = 0; attempt < 2; attempt++) {
         try {
@@ -274,7 +274,15 @@ export class Assets {
         const object = new THREE.Group();
         object.add(raw);
         object.updateMatrixWorld(true);
-        const bounds = new THREE.Box3().setFromObject(object);
+        // Our GLBs load in bind pose. Use their local bounds so measuring height
+        // doesn't run CPU skinning on every vertex before the first frame.
+        const bounds = new THREE.Box3(), part = new THREE.Box3();
+        object.traverse(node => {
+          if (!(node instanceof THREE.Mesh)) return;
+          const geometry = node.geometry;
+          if (!geometry.boundingBox) geometry.computeBoundingBox();
+          if (geometry.boundingBox) bounds.union(part.copy(geometry.boundingBox).applyMatrix4(node.matrixWorld));
+        });
         const size = bounds.getSize(new THREE.Vector3());
         const center = bounds.getCenter(new THREE.Vector3());
         if (!Number.isFinite(size.y) || size.y < 0.01) throw new Error('Empty GLB scene');
@@ -322,6 +330,7 @@ export class Assets {
       if (map) map.colorSpace = THREE.SRGBColorSpace;
       const mat = new THREE.MeshToonMaterial({
         map: map ?? null,
+        vertexColors: mesh.geometry.hasAttribute('color'),
         color: prev && 'color' in prev ? prev.color.clone() : new THREE.Color(0xffffff),
         gradientMap: toonGradient(),
         emissive: new THREE.Color(opts.color ?? 0xffffff),

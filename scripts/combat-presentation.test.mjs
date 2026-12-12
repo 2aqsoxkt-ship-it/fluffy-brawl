@@ -3,6 +3,12 @@ import { test } from 'node:test';
 import { StrikeRead } from '../src/game/combat-presentation.ts';
 
 const lead = { id: 'local', action: 'skill1', skill: 'duo_s1', castId: 4, frame: 0, releaseAt: 5 };
+test('the first cast id can confirm a sequence without replaying its release', () => {
+  const beats = new StrikeRead();
+  assert.equal(beats.sample({ ...lead, seq: 13, castId: undefined, frame: 5 }), 'release');
+  assert.equal(beats.sample({ ...lead, seq: 13, castId: 8, frame: 6 }), null);
+  assert.equal(beats.sample({ ...lead, seq: 13, castId: 9, frame: 0 }), 'windup');
+});
 test('an authoritative attack cue plays its own preparation and contact exactly once', () => {
   const beats = new StrikeRead();
   assert.equal(beats.sample(lead), 'windup');

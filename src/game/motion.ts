@@ -36,6 +36,15 @@ export function sampleAction<T extends ActionTime>(a: T, b: T, alpha: number): T
   return { ...a, actT: a.actT + (b.actT - a.actT) * alpha };
 }
 
+// Start immediately, then ease through the last part of an unconfirmed windup.
+// Only the authoritative clock can advance through a strike. Dodges stay free.
+export function previewActionTime(elapsedTicks: number, contact: number | null): number {
+  const t = Math.max(0, elapsedTicks);
+  if (contact === null || t <= contact * .6) return t;
+  const tail = contact * .4;
+  return contact - tail / (1 + (t - contact * .6) / tail);
+}
+
 // Preserve a displayed windup across acknowledgement; never replay it from frame zero.
 // If that clock was ahead of the server, hold briefly while the server catches up.
 export function continueActionTime(previous: ActionTime | null, target: ActionTime): number {

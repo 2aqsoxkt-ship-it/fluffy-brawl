@@ -52,6 +52,8 @@ test('all 21 mechanic entries have a distinct articulated tell, strike and recov
         const tell = clip.at(clip.timing.windup * .29);
         const recovery = clip.at(clip.a.actDur * .84);
         assert.equal(at.beat, 0, id);
+        assert.equal(at.releaseAge, 0, id);
+        assert.ok(clip.at(clip.contact - .2).releaseAge < 0, id);
         assert.equal(at.from, at.to, id);
         assert.equal(clip.at(clip.contact - .2).phase, 'anticipation', id + ' no premature contact');
         assert.ok(delta(jointTracks(actor, tell), jointTracks(actor, end)) > .35, id + ' articulated tell');
@@ -65,6 +67,11 @@ test('all 21 mechanic entries have a distinct articulated tell, strike and recov
     const strikes = [ult.contact, ult.contact + 6, ult.contact + 12].map(tick => ult.at(tick));
     for (const [i, st] of strikes.entries()) {
       assert.equal(st.beat, i, c.id);
+      assert.equal(st.releaseAge, 0, c.id);
+      assert.equal(st.releaseIndex, i, c.id);
+      const before = ult.at(ult.contact + 6 * i - .25);
+      assert.equal(before.releaseIndex, Math.max(0, i - 1), c.id);
+      assert.equal(before.releaseAge, i ? 5.75 : -.25, c.id);
       assert.equal(st.from, st.to, c.id);
       for (const earlier of strikes.slice(0, i))
         assert.ok(delta(jointTracks(actor, st), jointTracks(actor, earlier)) > .50, actor + ' separated ult beat alphabets');

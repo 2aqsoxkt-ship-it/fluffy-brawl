@@ -3,6 +3,7 @@
   z-index: 81;
   inset: 0;
   display: grid;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
   place-items: center;
   padding: max(9px, var(--safe-t)) max(10px, var(--safe-r)) max(9px, var(--safe-b)) max(10px, var(--safe-l));
   background: rgba(4, 7, 16, 0.78);
@@ -11,8 +12,10 @@
 .loadout-panel {
   width: min(716px, 100%);
   max-height: 100%;
-  overflow: auto;
+  min-height: 0;
+  overflow: hidden;
   display: grid;
+  grid-template-rows: auto auto minmax(0, 1fr) auto;
   gap: 8px;
   padding: clamp(8px, calc(3 * var(--vh)), 16px);
   overscroll-behavior: contain;
@@ -46,7 +49,14 @@
 .loadout-slots button span { color: #b9cfe5; font-size: 9px; }
 .loadout-slots button strong { overflow-wrap: anywhere; font-size: 11px; }
 .loadout-slots button[aria-pressed="true"] { border-color: #79c9cc; background: #234352; }
-.loadout-choices { grid-template-columns: repeat(2,minmax(0,1fr)); }
+.loadout-choices {
+  grid-template-columns: repeat(2,minmax(0,1fr));
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  touch-action: pan-y;
+  padding: 3px;
+}
 @media (min-width: 600px) {
   .loadout-choices.has-support { grid-template-columns: repeat(3,minmax(0,1fr)); }
 }

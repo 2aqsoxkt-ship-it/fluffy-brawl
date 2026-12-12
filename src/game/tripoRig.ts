@@ -19,6 +19,7 @@ export interface TripoBipedBones {
   armR?: THREE.Object3D;
   foreArmR?: THREE.Object3D;
   handR?: THREE.Object3D;
+  sling?: THREE.Object3D;
   thighL?: THREE.Object3D;
   calfL?: THREE.Object3D;
   footL?: THREE.Object3D;
@@ -540,6 +541,7 @@ export function buildTripoRig(skeleton: THREE.Skeleton, wrapper: THREE.Object3D,
     armR: pick('R_Upperarm', 'R_Clavicle'),
     foreArmR: pick('R_Forearm'),
     handR: pick('R_Hand'),
+    sling: pick('Sling'),
     thighL: pick('L_Thigh', 'L_ThighTwist01'),
     calfL: pick('L_Calf', 'L_CalfTwist01'),
     footL: pick('L_Foot'),
@@ -602,6 +604,7 @@ export function poseTripoRig(rig: TripoRig, a: LimbAnimInput) {
       applyModelRot(rig.foreArmR, cue.right[2], 0, 0);
       applyModelRot(rig.handL, ...cue.handL);
       applyModelRot(rig.handR, ...cue.handR);
+      applyModelRot(rig.sling, ...cue.sling);
       if (a.charId === 'office') {
         poseSeat(rig, cue.legL, cue.legR);
       } else {
@@ -727,11 +730,12 @@ export function poseTripoRig(rig: TripoRig, a: LimbAnimInput) {
       applyModelRot(rig.spine2, .04 - .02 * s, .04 + .055 * survey, 0);
       applyModelRot(rig.head, -.06 + s * .04, -.087 + Math.sin(t * 1.6) * .14, -.036 * survey);
       // 模型默认已是自然 A-Pose，只需轻微收拢并屈肘做格斗架势，避免穿插躯干
-      applyModelRot(rig.armL, -.42 + s * .05, .09, -.23);
-      applyModelRot(rig.foreArmL, -.67 + survey * .04, .02 * survey, 0);
+      applyModelRot(rig.sling, -.043 + s * .031, -.043 * survey, -.018 * survey);
+      applyModelRot(rig.armL, -.66 + s * .05, -.19, -.40);
+      applyModelRot(rig.foreArmL, -1.04 + survey * .04, .02 * survey, 0);
       applyModelRot(rig.handL, .095, .05, -.065 * survey);
-      applyModelRot(rig.armR, -.27 - s * .06, -.07, .21);
-      applyModelRot(rig.foreArmR, -.49 - survey * .05, -.025 * survey, 0);
+      applyModelRot(rig.armR, -.45 - s * .06, .14, .36);
+      applyModelRot(rig.foreArmR, -.86 - survey * .05, -.025 * survey, 0);
       applyModelRot(rig.handR, .067, -.06, -.047 * survey);
       applyModelRot(rig.thighL, -.14, 0, .045);
       applyModelRot(rig.thighR, .12, 0, -.061);
@@ -756,6 +760,7 @@ export function poseTripoRig(rig: TripoRig, a: LimbAnimInput) {
         break;
       }
       const left = bootStep(phase), right = bootStep(phase, .5);
+      applyModelRot(rig.sling, (-.13 + Math.sin(phase - .55) * .10) * traction, -.17 * s * traction, .07 * s * traction);
       const thighL = -left.forward * amp, thighR = -right.forward * amp;
       const kneeL = (.10 + .94 * left.lift) * traction, kneeR = (.10 + .94 * right.lift) * traction;
       applyModelRot(rig.hip, .03 * traction, s * .09 * traction, .035 * s * traction);

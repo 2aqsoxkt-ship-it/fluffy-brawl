@@ -98,6 +98,11 @@ function inspect(c: Scenario) {
     throw Error(c.name+' missing real original rig');
   }
 
+  // A KO hides the floor ring and shadow. Count the actual skins, not unrelated draw calls.
+  const drawn = new Set<number>();
+  models.forEach((model, index) => model.traverse(node => {
+    if ((node as THREE.SkinnedMesh).isSkinnedMesh) node.onAfterRender = () => { drawn.add(index); };
+  }));
   const info = { x:0, y:0, z:0, face:0, groundY:0, skill:c.skill ?? '', actT:0, actDur:c.duration,
     action:c.action, braced:c.braced, lead:c.lead, comboIndex:c.combo ?? 1, loadout:c.loadout,
     hitstun:0, alive: true, invuln:0, actionSeq:2, actionCastId:2 };
@@ -172,8 +177,9 @@ function inspect(c: Scenario) {
     if (draw || drawAll) {
       camera.position.x=2.6+snap.x;
       camera.lookAt(snap.x,.72,0);
+      drawn.clear();
       gl.render(scene,camera);
-      if (gl.info.render.calls<=2) throw Error(c.name+' failed to draw skinned models');
+      if (drawn.size !== models.length) throw Error(c.name+' failed to draw skinned models');
       draws++;
     }
     elapsed+=DT; fnum++;

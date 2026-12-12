@@ -190,11 +190,11 @@ function paintSurface(stage: StageDefinition, theme: Theme): HTMLCanvasElement {
 
 // Rematches can reuse the immutable painted deck. Each arena still owns and frees its GPU texture.
 let lastSurface: { stage: StageDefinition; canvas: HTMLCanvasElement } | undefined;
-function surfaceTexture(stage: StageDefinition, theme: Theme): THREE.Texture {
+function surfaceTexture(stage: StageDefinition, theme: Theme, simple: boolean): THREE.Texture {
   if (lastSurface?.stage !== stage) lastSurface = { stage, canvas: paintSurface(stage, theme) };
   const tex = new THREE.CanvasTexture(lastSurface.canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
-  tex.anisotropy = 4;
+  tex.anisotropy = simple ? 1 : 4;
   return tex;
 }
 
@@ -225,7 +225,7 @@ function boxBatch(boxes: readonly Box[], material: THREE.Material): THREE.Instan
   return mesh;
 }
 
-function terrainMesh(stage: StageDefinition, triangles: readonly TerrainTriangle[], theme: Theme): THREE.Mesh {
+function terrainMesh(stage: StageDefinition, triangles: readonly TerrainTriangle[], theme: Theme, simple: boolean): THREE.Mesh {
   const points = [], uvs = [], colors = [];
   for (const triangle of triangles) {
     const [a,b,c]=triangle;
@@ -241,8 +241,11 @@ function terrainMesh(stage: StageDefinition, triangles: readonly TerrainTriangle
       colors.push(exposure,exposure,exposure);
     }
   }
-  const mat = new THREE.MeshStandardMaterial({
-    map: surfaceTexture(stage,theme), vertexColors: true, roughness: 0.79, metalness: stage.id === 'forge' ? 0.34 : 0.16,
+  // The deck covers most of the frame. Its painted markings and per-vertex
+  // slope shading suffice when WebGL rasterizes on the CPU.
+  const map = surfaceTexture(stage, theme, simple);
+  const mat = simple ? new THREE.MeshBasicMaterial({ map, vertexColors: true, toneMapped: false }) : new THREE.MeshStandardMaterial({
+    map, vertexColors: true, roughness: 0.79, metalness: stage.id === 'forge' ? 0.34 : 0.16,
     emissive: stage.id === 'forge' ? 0x5a4141 : 0x445963, emissiveIntensity: stage.id === 'forge' ? 0.26 : 0.18,
   });
   const mesh = meshOf(points,mat);
@@ -319,7 +322,7 @@ export class Arena {
   private readonly clearHorizon: THREE.Color;
   private readonly mistHorizon = new THREE.Color(0x889eac);
 
-  constructor(readonly stage: StageDefinition = DEFAULT_STAGE) {
+  constructor(readonly stage: StageDefinition = DEFAULT_STAGE, simpleDeck = false) {
     this.theme = THEMES[stage.id];
     this.lighting = this.theme.lighting;
     this.fog = new THREE.Fog(this.theme.horizon, 24*STAGE_HORIZONTAL_SCALE, 100*STAGE_HORIZONTAL_SCALE);
@@ -328,7 +331,7 @@ export class Arena {
     this.group.name = 'arena/' + stage.id;
     const boundaryCells: TerrainTriangle[] = [];
     const terrain = terrainTriangles(stage, boundaryCells);
-    this.group.add(terrainMesh(stage,deckSurface(stage, terrain),this.theme));
+    this.group.add(terrainMesh(stage,deckSurface(stage, terrain),this.theme,simpleDeck));
     this.encounters = new ArenaEncountersView(stage,terrain);
     this.group.add(this.encounters.group);
     this.buildBorder(borderEdges(stage, boundaryCells));

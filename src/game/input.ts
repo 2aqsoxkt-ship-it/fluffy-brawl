@@ -429,7 +429,7 @@ export class TouchInput {
     if (kind !== 's1' && kind !== 's2' && kind !== 's3') return undefined;
     const kit = this.skillKit ?? resolveLoadout(this.charId);
     const skill = kit.skills[kind === 's1' ? 0 : kind === 's2' ? 1 : 2];
-    return skill.aim && !this.skillBlocks.has(kind) ? skill : undefined;
+    return skill.aim && this.canPress(kind) ? skill : undefined;
   }
 
   private bindButton(el: HTMLButtonElement, kind: ActionKind) {
@@ -808,7 +808,7 @@ export class TouchInput {
       const title = '强化' + definition.name;
       if (upgrade.getAttribute('aria-label') !== title) upgrade.setAttribute('aria-label', title);
     }
-    if (this.aim && (!this.canPress(this.aim.kind) || this.skillBlocks.has(this.aim.kind))) this.cancelAim();
+    if (this.aim && !this.canPress(this.aim.kind)) this.cancelAim();
     for (let i = this.pending.length - 1; i >= 0; i -= 1) {
       if (!this.canPress(this.pending[i].kind)) this.pending.splice(i, 1);
     }

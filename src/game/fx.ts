@@ -134,6 +134,7 @@ function geometryForTrace(charId: CharId, kind: CombatTraceKind) {
 export class Fx {
   group = new THREE.Group();
   private items: Item[] = [];
+  private readonly idleGlows: THREE.Sprite[] = [];
   private readonly idleMaterials: Record<EffectSurface, THREE.MeshBasicMaterial[]> = { flat: [], additive: [], beam: [] };
   private warmStep = 0;
   private readonly warningDisposers = new Set<() => void>();
@@ -241,6 +242,8 @@ export class Fx {
   dispose() {
     for (const dispose of this.warningDisposers) dispose();
     this.clear();
+    for (const glow of this.idleGlows) glow.material.dispose();
+    this.idleGlows.length = 0;
     for (const idle of Object.values(this.idleMaterials)) {
       for (const material of idle) material.dispose();
       idle.length = 0;
@@ -323,13 +326,19 @@ export class Fx {
   }
 
   glow(pos: THREE.Vector3, color: number, size: number, dur = 0.25) {
-    const s = glowSprite(color, size, 0.9);
+    const s = this.idleGlows.pop() ?? glowSprite(color, size, 0.9);
+    s.material.color.setHex(color);
+    s.material.opacity = .9;
+    s.scale.set(size, size, 1);
     s.position.copy(pos);
     this.add(s, dur, (o, k) => {
       const m = (o as THREE.Sprite).material as THREE.SpriteMaterial;
       m.opacity = (1 - k) * 0.9;
       o.scale.setScalar(size * (0.7 + k * 1.3));
-    }, () => s.material.dispose());
+    }, () => {
+      if (this.idleGlows.length < 12) this.idleGlows.push(s);
+      else s.material.dispose();
+    });
   }
 
   hitSpark(pos: THREE.Vector3, color: number, heavy = false) {

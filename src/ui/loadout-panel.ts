@@ -87,6 +87,7 @@ export function openLoadoutPanel(options: LoadoutPanelOptions): () => void {
     choices.setAttribute('aria-label', `${SLOT_NAMES[slot]}方案`);
     closeSkillVideos(overlay);
     choices.replaceChildren();
+    choices.scrollTop = 0;
     const defs = skillPicks(char.id, slot);
     choices.classList.toggle('has-support', defs.some(p => p.variant === 'support'));
     for (const { variant: pick, skill } of defs) {

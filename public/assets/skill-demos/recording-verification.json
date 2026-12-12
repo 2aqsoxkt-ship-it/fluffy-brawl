@@ -9,7 +9,7 @@
     ],
     "defense": "roll",
     "duration": 5.083333,
-    "bytes": 135819
+    "bytes": 145515
   },
   "duo-1-base": {
     "frames": 122,
@@ -21,7 +21,7 @@
     ],
     "defense": "roll",
     "duration": 5.083333,
-    "bytes": 155199
+    "bytes": 153947
   },
   "duo-1-support": {
     "frames": 170,
@@ -33,7 +33,7 @@
     ],
     "defense": "distance",
     "duration": 7.083333,
-    "bytes": 137978
+    "bytes": 148240
   },
   "duo-2-alt": {
     "frames": 137,
@@ -45,7 +45,7 @@
     ],
     "defense": "roll",
     "duration": 5.708333,
-    "bytes": 192639
+    "bytes": 198238
   },
   "duo-2-base": {
     "frames": 122,
@@ -57,7 +57,7 @@
     ],
     "defense": "roll",
     "duration": 5.083333,
-    "bytes": 127651
+    "bytes": 140740
   },
   "duo-3-alt": {
     "frames": 132,
@@ -70,7 +70,7 @@
     ],
     "defense": "roll",
     "duration": 5.5,
-    "bytes": 158068
+    "bytes": 157225
   },
   "duo-3-base": {
     "frames": 131,
@@ -82,7 +82,7 @@
     ],
     "defense": "roll",
     "duration": 5.458333,
-    "bytes": 157861
+    "bytes": 158647
   },
   "duo-ult": {
     "frames": 185,
@@ -94,7 +94,7 @@
     ],
     "defense": "back",
     "duration": 7.708333,
-    "bytes": 275394
+    "bytes": 302120
   },
   "girl-1-alt": {
     "frames": 122,
@@ -106,7 +106,7 @@
     ],
     "defense": "roll",
     "duration": 5.083333,
-    "bytes": 118491
+    "bytes": 130504
   },
   "girl-1-base": {
     "frames": 121,
@@ -118,7 +118,7 @@
     ],
     "defense": "roll",
     "duration": 5.041667,
-    "bytes": 146932
+    "bytes": 150725
   },
   "girl-1-support": {
     "frames": 170,
@@ -130,7 +130,7 @@
     ],
     "defense": "distance",
     "duration": 7.083333,
-    "bytes": 160913
+    "bytes": 172245
   },
   "girl-2-alt": {
     "frames": 122,
@@ -142,7 +142,7 @@
     ],
     "defense": "block",
     "duration": 5.083333,
-    "bytes": 135252
+    "bytes": 151574
   },
   "girl-2-base": {
     "frames": 122,
@@ -154,7 +154,7 @@
     ],
     "defense": "roll",
     "duration": 5.083333,
-    "bytes": 136438
+    "bytes": 152045
   },
   "girl-3-alt": {
     "frames": 131,
@@ -167,7 +167,7 @@
     ],
     "defense": "roll",
     "duration": 5.458333,
-    "bytes": 138315
+    "bytes": 150220
   },
   "girl-3-base": {
     "frames": 131,
@@ -179,7 +179,7 @@
     ],
     "defense": "roll",
     "duration": 5.458333,
-    "bytes": 133091
+    "bytes": 147354
   },
   "girl-ult": {
     "frames": 186,
@@ -191,7 +191,7 @@
     ],
     "defense": "back",
     "duration": 7.75,
-    "bytes": 291092
+    "bytes": 308488
   },
   "office-1-alt": {
     "frames": 127,
@@ -203,7 +203,7 @@
     ],
     "defense": "roll",
     "duration": 5.291667,
-    "bytes": 132715
+    "bytes": 156980
   },
   "office-1-base": {
     "frames": 128,
@@ -213,7 +213,7 @@
     "cues": [],
     "defense": "roll",
     "duration": 5.333333,
-    "bytes": 144999
+    "bytes": 175903
   },
   "office-2-alt": {
     "frames": 137,
@@ -226,7 +226,7 @@
     ],
     "defense": "roll",
     "duration": 5.708333,
-    "bytes": 127929
+    "bytes": 142342
   },
   "office-2-base": {
     "frames": 122,
@@ -238,7 +238,7 @@
     ],
     "defense": "roll",
     "duration": 5.083333,
-    "bytes": 119477
+    "bytes": 131242
   },
   "office-2-support": {
     "frames": 170,
@@ -250,7 +250,7 @@
     ],
     "defense": "distance",
     "duration": 7.083333,
-    "bytes": 89589
+    "bytes": 102390
   },
   "office-3-alt": {
     "frames": 158,
@@ -263,7 +263,7 @@
     ],
     "defense": "roll",
     "duration": 6.583333,
-    "bytes": 209276
+    "bytes": 222628
   },
   "office-3-base": {
     "frames": 138,
@@ -275,7 +275,7 @@
     ],
     "defense": "roll",
     "duration": 5.75,
-    "bytes": 182116
+    "bytes": 192680
   },
   "office-ult": {
     "frames": 169,
@@ -287,6 +287,6 @@
     ],
     "defense": "roll",
     "duration": 7.041667,
-    "bytes": 285052
+    "bytes": 300095
   }
 }

@@ -14,6 +14,7 @@ export interface MoveBiped {
   right?: MoveArm;
   handL?: MoveVec;
   handR?: MoveVec;
+  sling?: MoveVec;
   legL?: MoveLeg;
   legR?: MoveLeg;
 }

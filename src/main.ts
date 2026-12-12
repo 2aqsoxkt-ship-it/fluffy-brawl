@@ -790,6 +790,7 @@ class App {
       },
       this.input,
       stage,
+      this.softwareWebGL || (this.lowPowerGpuHint && this.preferences.renderMode !== 'sharp'),
     );
     if (session instanceof LocalSession) {
       const pauseButton = document.querySelector<HTMLElement>('#hud-root .hud-actions [data-a=settings]');
@@ -938,6 +939,8 @@ class App {
 
   private applyRenderBudget() {
     const { pixelRatio, shadows, effects } = this.renderBudget.quality;
+    document.getElementById('app')?.classList.toggle('light-controls',
+      this.softwareWebGL || this.lowPowerGpuHint || this.preferences.renderMode === 'smooth' || effects <= .36);
     const gl = this.renderer.domElement;
     const w = this.renderWidth, h = this.renderHeight;
     if (this.renderer.getPixelRatio() !== pixelRatio || gl.width !== Math.floor(w * pixelRatio) || gl.height !== Math.floor(h * pixelRatio)) {

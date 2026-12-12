@@ -94,6 +94,9 @@ export interface CombatMotion {
   readonly gaitCarry?: number;
   readonly phase: 'anticipation' | 'contact' | 'follow' | 'recovery' | 'hold';
   readonly beat: number;
+  /** Signed ticks from the last release, independent of the pose preparing the next beat. */
+  readonly releaseAge?: number;
+  readonly releaseIndex?: number;
 }
 
 const ZERO: V3 = [0, 0, 0];
@@ -296,6 +299,8 @@ export function sampleCombatMotion(a: CombatMotionInput): CombatMotion | null {
   const t = Math.max(0, Math.min(total, a.actT));
   const yaw = TAU * (clip.turns ?? 0) * smooth((t - timing.windup) / Math.max(1, timing.active));
   const maxBeat = timing.interval > 0 ? Math.max(0, Math.min(timing.hits - 1, Math.floor((activeEnd - contactAt) / timing.interval))) : 0;
+  const beat = maxBeat ? Math.min(maxBeat, Math.floor(Math.max(0, t - contactAt) / timing.interval)) : 0;
+  const last = contactAt + beat * timing.interval;
   const first = clip.beatContacts?.[0] ?? clip.contact;
   const second = clip.alternateContact ?? (timing.slot === 'ult' && a.charId !== 'office' ? clip.follow : first);
   const atBeat = (n: number) => clip.beatContacts?.[n] ??
@@ -305,12 +310,13 @@ export function sampleCombatMotion(a: CombatMotionInput): CombatMotion | null {
   const gaitCarry = t < prepAt ? 1 - smooth(t / Math.max(.001, prepAt))
     : t > activeEnd ? smooth((t - activeEnd) / Math.max(.001, total - activeEnd)) : 0;
   const out = (from: Key, to: Key, start: number, end: number, phase: CombatMotion['phase'],
-    beat = -1, segment?: Segment, before?: TimedKey, after?: TimedKey): CombatMotion => {
+    poseBeat = -1, segment?: Segment, before?: TimedKey, after?: TimedKey): CombatMotion => {
     const duration = Math.max(.001, end - start);
     const p = bounded((t - start) / duration);
     const q = 1 - p;
-    return { from, to, amount: phase === 'contact' ? 1 : smooth(p), yaw, phase, beat, actor: a.charId,
-      stance: stance[a.charId], gaitCarry, route: segment ? routeFor(a, timing.slot, segment, Math.max(0, beat), equipped) : undefined,
+    return { from, to, amount: phase === 'contact' ? 1 : smooth(p), yaw, phase, beat: poseBeat, actor: a.charId,
+      releaseAge: t - last, releaseIndex: beat,
+      stance: stance[a.charId], gaitCarry, route: segment ? routeFor(a, timing.slot, segment, Math.max(0, poseBeat), equipped) : undefined,
       flow: before || after ? { before: before?.[0], after: after?.[0], enter: p * q * q, leave: -p * p * q,
         prevRate: before && start > before[1] ? duration / (start - before[1]) : 0,
         nextRate: after && after[1] > end ? duration / (after[1] - end) : 0 } : undefined };
@@ -325,8 +331,6 @@ export function sampleCombatMotion(a: CombatMotionInput): CombatMotion | null {
   if (t < contactAt) {
     return out(clip.prepare, first, prepAt, contactAt, 'anticipation', -1, 'deliver', [tell?.key ?? REST, tellAt]);
   }
-  const beat = maxBeat ? Math.min(maxBeat, Math.floor((t - contactAt) / timing.interval)) : 0;
-  const last = contactAt + beat * timing.interval;
   const hold = Math.min(phrase.hold ?? .8, (maxBeat ? timing.interval : total - contactAt) * .26);
   const heldUntil = last + hold;
   const current = atBeat(beat);
@@ -424,6 +428,7 @@ export function combatBiped(s: CombatMotion) {
     right: blendArm(s, a?.right ?? r.right ?? ARM_REST, b?.right ?? r.right ?? ARM_REST, p?.right ?? r.right ?? ARM_REST, q?.right ?? r.right ?? ARM_REST),
     handL: blend3(s, wrist(a, 'left'), wrist(b, 'left'), wrist(p, 'left'), wrist(q, 'left')),
     handR: blend3(s, wrist(a, 'right'), wrist(b, 'right'), wrist(p, 'right'), wrist(q, 'right')),
+    sling: blend3(s, a?.sling ?? ZERO, b?.sling ?? ZERO, p?.sling ?? ZERO, q?.sling ?? ZERO),
     legL: blendLeg(s, a?.legL ?? r.legL ?? LEG_REST, b?.legL ?? r.legL ?? LEG_REST, p?.legL ?? r.legL ?? LEG_REST, q?.legL ?? r.legL ?? LEG_REST),
     legR: blendLeg(s, a?.legR ?? r.legR ?? LEG_REST, b?.legR ?? r.legR ?? LEG_REST, p?.legR ?? r.legR ?? LEG_REST, q?.legR ?? r.legR ?? LEG_REST),
   };

@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { assets, disposeModelInstance, setMaterialFlash, glowSprite, ORIGINAL_MODELS } from './assets.js';
 import type { ModelInfo } from './assets.js';
 import { computePose } from './anim.js';
+import { SkillTrail } from './skill-trail.js';
 import type { AnimInput } from './anim.js';
 import { updateRigBones } from './rig.js';
 import type { RigBones } from './rig.js';
@@ -56,6 +57,8 @@ export class FighterView {
   private modelSources: (ModelInfo | null)[] = [];
   private ring: THREE.Mesh;
   private aura: THREE.Sprite;
+  readonly trail: SkillTrail;
+  private supportTrail: { id: string; age: number } | null = null;
   private shield: THREE.Sprite;
   private blob: THREE.Sprite;
   private flash = 0;
@@ -86,6 +89,8 @@ export class FighterView {
     const scale = charId === 'duo' ? 1.38 : 1.18;
     this.root.scale.setScalar(scale);
     this.root.add(this.body);
+    this.trail = new SkillTrail(charId);
+    this.root.add(this.trail.mesh);
 
     this.syncModels();
     const ringMat = new THREE.MeshBasicMaterial({
@@ -169,6 +174,7 @@ export class FighterView {
 
   dispose() {
     this.root.removeFromParent();
+    this.trail.dispose();
     for (const m of this.models) disposeModelInstance(m.group);
     this.ring.geometry.dispose();
     (this.ring.material as THREE.Material).dispose();
@@ -188,6 +194,13 @@ export class FighterView {
     this.roleElapsed = Infinity;
     this.formationReady = false;
     this.utilityCue = null;
+    this.supportTrail = null;
+    this.trail.mesh.visible = false;
+  }
+
+  // Support effects can commit outside a normal cast, including an immediate cleanse.
+  showSupport(id: string) {
+    this.supportTrail = { id, age: 0 };
   }
 
   showMotionAccent(id: EventAccentId) {
@@ -234,7 +247,7 @@ export class FighterView {
     else if (gap > 0) point.lerp(desired, reach / gap);
   }
 
-  update(snap: ViewSnap, dt: number, now: number) {
+  update(snap: ViewSnap, dt: number, now: number, predicted = false) {
     this.syncModels();
     if (this.independentLead) {
       this.independentLead.position.copy(this.leadLocal);
@@ -387,10 +400,23 @@ export class FighterView {
     }
 
     const ult = act.action === 'ult';
+    const slot = act.action === 'skill1' ? 0 : act.action === 'skill2' ? 1 : act.action === 'skill3' ? 2 : -1;
+    const age = anim.motion?.releaseAge;
+    const special = age !== undefined && (slot !== -1 || ult);
+    if (!act.alive || (special && !predicted && age >= 0)) this.supportTrail = null;
+    if (this.supportTrail) {
+      this.trail.update(this.supportTrail.id, false, this.supportTrail.age, 0, this.root.scale.x);
+      this.supportTrail.age += dt * 30;
+      if (this.supportTrail.age >= 6) this.supportTrail = null;
+    } else if (special && !predicted) {
+      this.trail.update(act.skill, slot !== -1 && act.loadout?.[slot] === 'alt',
+        age, anim.motion?.releaseIndex ?? 0, this.root.scale.x);
+    } else this.trail.mesh.visible = false;
+    const gather = special && age < 0 ? Math.max(0, 1 + age / 6) : 0;
     const auraMat = this.aura.material as THREE.SpriteMaterial;
-    auraMat.opacity = ult ? 0.5 + Math.sin(now * 20) * 0.18 : Math.max(0, auraMat.opacity - dt * 3);
+    auraMat.opacity = ult ? .29 + Math.sin(now * 12) * .08 : gather > 0 ? .39 * gather : Math.max(0, auraMat.opacity - dt * 5);
     this.aura.visible = auraMat.opacity > 0;
-    this.aura.scale.setScalar(ult ? 2.7 + Math.sin(now * 12) * 0.35 : 2.3);
+    this.aura.scale.setScalar(ult ? 2.7 + Math.sin(now * 12) * 0.35 : 2.2 - gather);
 
     this.root.position.set(snap.x, snap.y, snap.z);
     this.root.rotation.y = initialized && snap.alive && dt > 0

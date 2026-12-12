@@ -130,6 +130,21 @@ test('overdrag remains saturated and short button presses retain their own direc
   assert.equal(third.dodge || third.s2 || input.hasPendingPress, false);
 });
 
+test('waiting for an acknowledgement keeps predicted strikes in motion before contact', async () => {
+  const { previewActionTime } = await loadTs('../src/game/motion.ts');
+  assert.equal(previewActionTime(-1, 3), 0);
+  assert.equal(previewActionTime(1, 3), 1);
+  assert.equal(previewActionTime(7, null), 7);
+  for (const contact of [2, 3, 5, 14]) {
+    let previous = 0;
+    for (let frame = 1; frame <= 15; frame++) {
+      const next = previewActionTime(frame / 2, contact);
+      assert.ok(next > previous && next < contact, 'prediction cannot strike or freeze');
+      previous = next;
+    }
+  }
+});
+
 test('displayed action timeline keeps skill identity and gait advances only when travelling', async () => {
   const { sameAction, continueActionTime, sampleAction, advanceStride, turnStep, strikePose, travelStride } = await loadTs('../src/game/motion.ts');
   const action = { action: 'skill1', skill: 'girl_s1', actionSeq: 12, actT: 4, actDur: 14 };

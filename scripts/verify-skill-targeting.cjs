@@ -74,7 +74,10 @@ const free=async()=>{const s=net.createServer();await new Promise(r=>s.listen(0,
         await tap('.select [data-a=loadout]');
         await tap('[data-loadout-slot="3"]');
         await tap('.loadout-option input[value=alt]');
+        assert.ok(await run("(()=>{const b=document.querySelector('.loadout-apply'),r=b.getBoundingClientRect();return r.bottom<=innerHeight && document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)===b;})()"),
+          'the apply button must fit on a landscape phone and receive touches');
         await tap('[data-loadout-action=apply]');
+        await wait("!document.querySelector('.loadout-panel')");
       }
       await run("(()=>{const e=document.querySelector('.practice-bot-picker select');e.value='stationary';e.dispatchEvent(new Event('change',{bubbles:true}));return true;})()");
       await tap('.select [data-a=confirm]');

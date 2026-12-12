@@ -23,11 +23,11 @@ export class StrikeRead {
       return null;
     }
     const last = this.tracks.get(read.id);
-    const identity = read.castId ?? read.seq;
-    const oldIdentity = last?.castId ?? last?.seq;
+    // Cast ids and input sequence numbers use different counters.
+    const comparableCast = read.castId !== undefined && last?.castId !== undefined;
+    const comparableSeq = read.seq !== undefined && last?.seq !== undefined;
     const fresh = !last || last.action !== read.action || last.skill !== read.skill ||
-      (identity !== undefined && oldIdentity !== undefined && identity !== oldIdentity) ||
-      (identity === undefined && oldIdentity === undefined && read.frame + 2 < last.frame);
+      (comparableCast ? read.castId !== last.castId : comparableSeq ? read.seq !== last.seq : read.frame + 2 < last.frame);
     const release = read.frame >= Math.max(0, read.releaseAt);
     if (fresh) {
       this.tracks.set(read.id, { ...read, released: release });

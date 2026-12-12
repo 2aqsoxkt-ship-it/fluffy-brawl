@@ -25,6 +25,8 @@ test('a formation pose does not add an absolute partner scale as a motion-layer 
       const pose = computePose({ ...standing, action, time,
         actDur: 18, actT: 9, alive: action !== 'ko', strideSpeed: 5 });
       assert.equal(pose.subScale, .96, action);
+      assert.ok(Math.abs(pose.subX + .61) < .08 && Math.abs(pose.subZ + .16) < .10,
+        action + ' must not add the partner rest translation a second time');
     }
   }
 });

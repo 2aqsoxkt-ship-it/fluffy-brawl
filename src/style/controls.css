@@ -592,6 +592,29 @@
 .btn.skill-no-mana .skill-meta { color: #f2f3f7; background: #33343c; }
 .controls.dim .pad > .btn { filter: grayscale(.9) brightness(.72); }
 
+/* Avoid re-rasterizing filtered button groups when their cooldowns move. */
+.light-controls .controls, .light-controls .controls .btn, .light-controls .controls .ico {
+  filter: none;
+}
+.light-controls .controls .btn {
+  box-shadow: 0 2px 0 #07102399, inset 0 1px 0 #ffffff36;
+  transition-property: transform;
+}
+.light-controls .controls .btn:is(.skill-unavailable, .skill-no-mana),
+.light-controls .controls .btn-utility[aria-disabled="true"],
+.light-controls .controls.dim .pad > .btn {
+  background: #253449;
+  border-color: #657790;
+}
+.light-controls .controls .btn.skill-no-mana { border-color: #8cb4da; }
+.light-controls .controls .btn.press { border-color: #fff; }
+.light-controls .controls .btn .ico { text-shadow: 0 1px 1px #050917; }
+.light-controls .controls .btn-ult.ready { animation: none; }
+.light-controls .cd.on { will-change: transform; }
+.light-controls .cdt { text-shadow: 0 1px 1px #030711; }
+.light-controls .float { text-shadow: 0 2px 1px #120e20; }
+.light-controls .screen-flash { mix-blend-mode: normal; }
+
 .btn .tag {
   position: absolute;
   top: -7px;

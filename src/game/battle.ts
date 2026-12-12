@@ -23,7 +23,7 @@ import type { StageDefinition } from '../shared/stages.js';
 import { separateFighters } from '../shared/fighter-contact.js';
 import type { ContactBody } from '../shared/fighter-contact.js';
 import { SKILL_MECHANICS } from '../shared/skill-mechanics.js';
-import { continueActionTime, sameAction, sampleAction, turnStep } from './motion.js';
+import { continueActionTime, previewActionTime, sameAction, sampleAction, turnStep } from './motion.js';
 import { combatMotionTiming } from './choreography.js';
 import { CombatOverlay } from './combat-overlay.js';
 import type { CombatOutcomeKind, CombatOutcomeLane } from './combat-overlay.js';
@@ -101,13 +101,14 @@ export class Battle {
   private slowmo = 0;
   private shake = 0;
   private fovKick = 0;
-  private override: (ActionTime & { comboIndex: number; startsAt: number; face: number | null }) | null = null;
+  private override: (ActionTime & { comboIndex: number; startsAt: number; face: number | null; contact: number | null }) | null = null;
   private localAction: ActionTime | null = null;
   private projViews = new Map<number, THREE.Group>();
   private readonly idleProjectiles = new Map<string, THREE.Group>();
   private zoneViews = new Map<number, THREE.Mesh<THREE.CircleGeometry, THREE.MeshBasicMaterial>>();
   private readonly idleZones = { ground: [] as THREE.MeshBasicMaterial[], delayed: [] as THREE.MeshBasicMaterial[] };
   private zoneWarmStep = 0;
+  private trailWarmed = false;
   private healthyCountdownDraws = 0;
   private neutralWarmDrawTarget = 12;
   private waitForProgramsUntil = 0;
@@ -138,6 +139,7 @@ export class Battle {
     cb: BattleCallbacks,
     input: TouchInput,
     public readonly stage: StageDefinition = DEFAULT_STAGE,
+    simpleDeck = false,
   ) {
     this.localId = localId;
     this.roster = roster;
@@ -152,7 +154,7 @@ export class Battle {
     this.input.setFocusLostHandler((mode) => this.sendReleasedInput(mode === 'reset'));
     this.input.setImmediatePressHandler(() => this.sendPendingInput());
     this.input.setUpgradeHandler((slot) => this.session.upgradeSkill?.(slot));
-    this.arena = new Arena(stage);
+    this.arena = new Arena(stage, simpleDeck);
 
     this.scene.fog = this.arena.fog;
     this.camera = new THREE.PerspectiveCamera(40, 16 / 9, 0.1, 220);
@@ -303,6 +305,16 @@ export class Battle {
       this.latest.world?.monsters.length && this.arena.warmNeutralGraphics(renderer, this.camera, this.scene)) return;
     if (this.basicGuide.warm(renderer, this.camera, this.scene)) return;
     if (this.fx.warmNext(renderer, this.camera, this.scene)) return;
+    if (!this.trailWarmed) {
+      const trail = this.views.get(this.localId)?.trail.mesh;
+      if (trail) {
+        this.trailWarmed = true;
+        try {
+          void renderer.compileAsync(trail, this.camera, this.scene).catch(() => {});
+        } catch { /* Drivers can fall back to compiling on first use. */ }
+        return;
+      }
+    }
     if (!this.canSpawnZones || this.zoneWarmStep >= 2) return;
     const delayed = this.zoneWarmStep++ > 0;
     // Zone materials depend on the presence of the coffee texture, not on radius or opacity.
@@ -450,8 +462,8 @@ export class Battle {
       });
       if (!phase) continue;
       this.sfx.skill(p.charId, this.resolveAudioSkill(p, p.skill), phase, p.id === this.localId);
-      if (phase === 'release') {
-        const reach = p.action === 'attack' ? .55 : .8;
+      if (phase === 'release' && p.action === 'attack') {
+        const reach = .55;
         const pos = new THREE.Vector3(p.x + Math.sin(p.face) * reach, p.y + .55, p.z + Math.cos(p.face) * reach);
         this.fx.combatTrace({ charId: p.charId, kind: 'swing', position: pos, face: p.face, heavy: p.skill === 'charge' });
       }
@@ -690,6 +702,7 @@ export class Battle {
           } as const;
           const cue = cues[e.kind];
           if (!cue) break;
+          this.views.get(e.src)?.showSupport(cue.id);
           if (e.kind === 'desk-cleanse' && !actor.skill.startsWith('support_'))
             this.views.get(e.src)?.showMotionAccent('cleanse');
           this.fx.ringShock(v3.set(e.x, e.y + .07, e.z), cue.radius, cue.color, .31);
@@ -1005,7 +1018,9 @@ export class Battle {
     const face = act === 'dodge'
       ? magnitude >= .2 ? Math.atan2(mx, mz) : me.face + Math.PI
       : magnitude > (basicAim ? .001 : .15) ? Math.atan2(mx, mz) : null;
-    this.override = { action: act, actionSeq: f.seq, actT: 0, actDur: dur, startsAt: now, skill, comboIndex, face };
+    const preview = { action: act, actionSeq: f.seq, actT: 0, actDur: dur, startsAt: now, skill, comboIndex, face };
+    const timing = combatMotionTiming({ ...preview, charId: me.charId, loadout: me.loadout, alive: true });
+    this.override = { ...preview, contact: timing ? timing.windup + timing.firstHit : null };
   }
 
   private updatePrediction(dt: number, now: number) {
@@ -1138,7 +1153,7 @@ export class Battle {
         const dash = mv.dash && (p.stamina ?? 100) > .75 && !p.sprintLocked;
         const freeAction = moving ? (dash ? 'dash' : 'run') : 'idle';
         const action: ActionTime = preview
-          ? { ...preview, actT: Math.max(0, (now - preview.startsAt) * 30) }
+          ? { ...preview, actT: previewActionTime((now - preview.startsAt) * 30, preview.contact) }
           : { ...p, action: free ? freeAction : p.action, actT: p.actT + elapsedTicks };
         action.actT = continueActionTime(this.localAction, action);
         this.localAction = action;
@@ -1171,7 +1186,7 @@ export class Battle {
       const floor = groundHeight(this.stage, base.x, base.z);
       base.groundY = floor;
       if (base.alive) base.y = floor + above;
-      view.update(base, dt, this.poseClock);
+      view.update(base, dt, this.poseClock, view.id === this.localId && !!this.override && !exact);
       if (this.cb.perfInput && view.id === this.localId) this.perfPoseSequence = base.actionSeq;
       const fall = this.fallViews.get(view.id);
       if (fall !== undefined) view.root.position.y = floor - fall * fall * 26;

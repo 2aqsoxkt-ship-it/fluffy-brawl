@@ -108,6 +108,21 @@ test('橘总自旋边走边点按，不能出现远程标记或发送落点', ()
   assert.ok(input.moveVector().x>0.9, 'left thumb still moves');
 });
 
+test('提前按住冷却即将结束的技能时，拖动瞄准能跨越状态同步并在松手后生效', () => {
+  const { input, user, btn } = fixture();
+  const snapshot = cd3 => input.update({phase:'fight',players:[{id:'self',charId:'office',
+    x:0,y:0,z:0,alive:true,action:'idle',energy:100,mana:100,stamina:100,
+    dodgeCharges:2,cd1:0,cd2:0,cd3,skillWaitTicks:0}]},'self');
+  snapshot(.1);
+  user(btn('s3'), 'pointerdown', {clientX: 750, clientY: 270});
+  assert.equal(input.hasPendingPress, false);
+  snapshot(.06);
+  user(btn('s3'), 'pointerup', {clientX: 460, clientY: 210});
+  const manual = input.buildFrame(1);
+  assert.deepEqual([manual.s3, manual.aimX, manual.aimZ], [true, 23, 10.5]);
+  assert.equal(input.hasPendingPress, false);
+});
+
 test('final flick coordinates determine manual aim even without an intermediate pointermove', () => {
   const { input, user, btn } = fixture();
   user(btn('s3'), 'pointerdown', {clientX: 750, clientY: 270});
